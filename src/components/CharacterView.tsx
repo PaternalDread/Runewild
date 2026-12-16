@@ -114,7 +114,7 @@ export function CharacterView({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs font-mono-num">
-            <div>
+            <div title={`Across ${Object.keys(activeChar.skills).length} skills`}>
               <span className="text-[var(--text-secondary)]">Total Skill Lv </span>
               <strong className="text-[var(--text-primary)]">{totalSkillLevel}</strong>
             </div>

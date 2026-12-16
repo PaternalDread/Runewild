@@ -60,20 +60,38 @@ export const PASSIVE_SLOT_UNLOCK_RULES: readonly PassiveSlotUnlockRule[] = [
   },
 ];
 
+const PASSIVE_PROGRESSION_SKILL_BASELINE = 8;
+
+/**
+ * Effective Total Skill Level for passive slot & automation unlock progression.
+ * Anchored to the 8-core-skill Lv 1 baseline (8 + total levels gained above Lv 1 across all skills)
+ * so adding new post-MVP skills never auto-unlocks Lv 1 progression gates prematurely.
+ */
 export function getCharacterTotalSkillLevel(char: CharacterState): number {
+  let gainedAboveOne = 0;
+  const skills = char.skills;
+  for (const key in skills) {
+    const lv = skills[key]?.level ?? 1;
+    if (lv > 1) gainedAboveOne += lv - 1;
+  }
+  return PASSIVE_PROGRESSION_SKILL_BASELINE + gainedAboveOne;
+}
+
+export function getRawTotalSkillLevel(char: CharacterState): number {
   let total = 0;
-  for (const prog of Object.values(char.skills)) {
-    total += prog?.level ?? 1;
+  const skills = char.skills;
+  for (const key in skills) {
+    total += skills[key]?.level ?? 1;
   }
   return total;
 }
 
 export function getCharacterMaxClassLevel(char: CharacterState): number {
   let maxLv = 1;
-  for (const prog of Object.values(char.classLevels)) {
-    if (prog && prog.level > maxLv) {
-      maxLv = prog.level;
-    }
+  const classes = char.classLevels;
+  for (const key in classes) {
+    const lv = classes[key]?.level ?? 1;
+    if (lv > maxLv) maxLv = lv;
   }
   return maxLv;
 }

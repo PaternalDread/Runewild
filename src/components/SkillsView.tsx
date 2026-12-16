@@ -4,6 +4,7 @@ import {
   ListOrdered,
   Lock,
   Play,
+  Search,
   Sparkles,
   Trash2,
   Unlock,
@@ -11,6 +12,7 @@ import {
 import { AssetCrest } from './AssetCrest';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatTicksDuration } from '../sim/clock';
+import { formatMechanicLabel } from '../sim/mechanics';
 import {
   formatPassiveActivityRequirement,
   formatPassiveSlotRequirement,
@@ -57,16 +59,33 @@ export function SkillsView({
 }: SkillsViewProps) {
   const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const [selectedCategory, setSelectedCategory] = useState<'all' | SkillCategory>('all');
+  const [skillSearch, setSkillSearch] = useState('');
+  const [passiveScope, setPassiveScope] = useState<'selected' | 'all'>('all');
   const [selectedSkillId, setSelectedSkillId] = useState<ContentId>(
     initialSkillId ?? allSkills[0]?.id ?? 'woodcutting'
   );
   const [queueStopType, setQueueStopType] = useState<QueueStopCondition['type']>('count');
   const [queueStopValue, setQueueStopValue] = useState<number>(10);
 
+  const categoryCounts = useMemo(() => {
+    const counts = { all: allSkills.length, gathering: 0, processing: 0, combat: 0 };
+    for (const s of allSkills) {
+      if (s.category === 'gathering') counts.gathering++;
+      else if (s.category === 'processing') counts.processing++;
+      else if (s.category === 'combat') counts.combat++;
+    }
+    return counts;
+  }, [allSkills]);
+
   const visibleSkills = useMemo(() => {
-    if (selectedCategory === 'all') return allSkills;
-    return allSkills.filter((s) => s.category === selectedCategory);
-  }, [allSkills, selectedCategory]);
+    const q = skillSearch.trim().toLowerCase();
+    return allSkills.filter((s) => {
+      if (selectedCategory !== 'all' && s.category !== selectedCategory) return false;
+      if (!q) return true;
+      const name = contentRegistry.strings.t(s.nameKey).toLowerCase();
+      return name.includes(q) || s.id.toLowerCase().includes(q);
+    });
+  }, [allSkills, selectedCategory, skillSearch]);
 
   const effectiveSkillId = visibleSkills.some((s) => s.id === selectedSkillId)
     ? selectedSkillId
@@ -113,7 +132,7 @@ export function SkillsView({
       : 0;
 
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
-  const totalSkillLevel = Object.values(activeChar.skills).reduce((s, p) => s + p.level, 0);
+  const totalSkillLevel = getCharacterTotalSkillLevel(activeChar);
   const canUnlockQueueNow = totalSkillLevel >= 12 || activeChar.carriedGold >= 50;
 
   const xpCurve = selectedSkillDef?.xpCurve ?? {
@@ -174,38 +193,53 @@ export function SkillsView({
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold">Skills</h2>
+            <h2 className="font-display text-base font-bold">
+              Skills ({allSkills.length})
+            </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Select a skill to train actions, inspect mastery caps, and unlock milestones
+              Select a skill to train actions, inspect mastery caps, mechanics, and unlock milestones
             </p>
           </div>
-          <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'gathering', label: 'Gathering' },
-                { id: 'processing', label: 'Processing' },
-                { id: 'combat', label: 'Combat' },
-              ] as const
-            ).map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors ${
-                  selectedCategory === cat.id
-                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[160px] flex-1 sm:flex-initial">
+              <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                aria-label="Search skills"
+                value={skillSearch}
+                onChange={(e) => setSkillSearch(e.target.value)}
+                placeholder="Search skills..."
+                className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+              {(
+                [
+                  { id: 'all', label: `All (${categoryCounts.all})` },
+                  { id: 'gathering', label: `Gathering (${categoryCounts.gathering})` },
+                  { id: 'processing', label: `Processing (${categoryCounts.processing})` },
+                  { id: 'combat', label: `Combat (${categoryCounts.combat})` },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                    selectedCategory === cat.id
+                      ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Skill Selector Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
           {visibleSkills.map((sk) => {
             const prog = activeChar.skills[sk.id] ?? { level: 1, xp: 0 };
             const selected = sk.id === effectiveSkillId;
@@ -291,6 +325,32 @@ export function SkillsView({
                 style={{ transform: `scaleX(${xpPct / 100})` }}
               />
             </div>
+
+            {/* Phase 0 Skill Mechanic & Synergy Details */}
+            {(selectedSkillDef.mechanicType || (selectedSkillDef.synergyEdges?.length ?? 0) > 0) && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+                {selectedSkillDef.mechanicType && (
+                  <span>
+                    <strong className="text-[var(--accent-gold)]">Mechanic:</strong>{' '}
+                    {formatMechanicLabel(selectedSkillDef.mechanicType)}
+                  </span>
+                )}
+                {(selectedSkillDef.synergyEdges?.length ?? 0) > 0 && (
+                  <span>
+                    <strong className="text-[var(--text-primary)]">Synergies:</strong>{' '}
+                    {selectedSkillDef.synergyEdges
+                      .map((syn) => {
+                        const target = contentRegistry.skills.get(syn.targetSkillId);
+                        const targetName = target
+                          ? contentRegistry.strings.t(target.nameKey)
+                          : syn.targetSkillId;
+                        return `+${syn.effect.value}% to ${targetName} / ${syn.perLevels} lv`;
+                      })
+                      .join(' · ')}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Milestones Row */}
             {selectedSkillMilestones.length > 0 && (
@@ -690,68 +750,106 @@ export function SkillsView({
                   })}
                 </div>
 
-                {lockedPassives.length > 0 && (
-                  <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                      Locked Passive Activities ({lockedPassives.length})
-                    </div>
-                    <div className="space-y-1.5">
-                      {lockedPassives.map((p) => {
-                        const earnedFree = isPassiveActivityEarnedByProgression(
-                          p,
-                          activeChar,
-                          saveState.world
-                        );
-                        const cost = p.goldUnlockCost ?? 0;
-                        const canBuy = cost > 0 && spendableGold >= cost;
-                        return (
-                          <div
-                            key={p.id}
-                            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                {lockedPassives.length > 0 && (() => {
+                  const displayedLocked =
+                    passiveScope === 'selected'
+                      ? lockedPassives.filter((p) => p.skillId === effectiveSkillId)
+                      : lockedPassives;
+                  return (
+                    <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                          Locked Passive Activities ({displayedLocked.length}/{lockedPassives.length})
+                        </div>
+                        <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setPassiveScope('selected')}
+                            className={`px-2 py-0.5 rounded-md font-semibold ${
+                              passiveScope === 'selected'
+                                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
                           >
-                            <div className="min-w-0">
-                              <div className="font-semibold truncate">
-                                {contentRegistry.strings.t(p.nameKey)}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {formatPassiveActivityRequirement(p, contentRegistry)}
-                              </div>
-                            </div>
-                            {earnedFree ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  sendIntent({
-                                    type: 'UNLOCK_PASSIVE_ACTIVITY',
-                                    passiveId: p.id,
-                                  })
-                                }
-                                className="min-h-[36px] px-2.5 rounded-lg bg-emerald-500 text-slate-950 text-[11px] font-bold"
-                              >
-                                Unlock
-                              </button>
-                            ) : cost > 0 ? (
-                              <button
-                                type="button"
-                                disabled={!canBuy}
-                                onClick={() =>
-                                  sendIntent({
-                                    type: 'UNLOCK_PASSIVE_ACTIVITY',
-                                    passiveId: p.id,
-                                    useGold: true,
-                                  })
-                                }
-                                className="min-h-[36px] px-2.5 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-                              >
-                                Buy ({cost}g)
-                              </button>
-                            ) : null}
+                            This Skill
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPassiveScope('all')}
+                            className={`px-2 py-0.5 rounded-md font-semibold ${
+                              passiveScope === 'all'
+                                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            All
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-1">
+                        {displayedLocked.length === 0 ? (
+                          <div className="text-[11px] text-[var(--text-secondary)] py-1">
+                            All passives for this skill are unlocked.
                           </div>
-                        );
-                      })}
+                        ) : (
+                          displayedLocked.map((p) => {
+                            const earnedFree = isPassiveActivityEarnedByProgression(
+                              p,
+                              activeChar,
+                              saveState.world
+                            );
+                            const cost = p.goldUnlockCost ?? 0;
+                            const canBuy = cost > 0 && spendableGold >= cost;
+                            return (
+                              <div
+                                key={p.id}
+                                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-semibold truncate">
+                                    {contentRegistry.strings.t(p.nameKey)}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-secondary)]">
+                                    {formatPassiveActivityRequirement(p, contentRegistry)}
+                                  </div>
+                                </div>
+                                {earnedFree ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      sendIntent({
+                                        type: 'UNLOCK_PASSIVE_ACTIVITY',
+                                        passiveId: p.id,
+                                      })
+                                    }
+                                    className="min-h-[36px] px-2.5 rounded-lg bg-emerald-500 text-slate-950 text-[11px] font-bold"
+                                  >
+                                    Unlock
+                                  </button>
+                                ) : cost > 0 ? (
+                                  <button
+                                    type="button"
+                                    disabled={!canBuy}
+                                    onClick={() =>
+                                      sendIntent({
+                                        type: 'UNLOCK_PASSIVE_ACTIVITY',
+                                        passiveId: p.id,
+                                        useGold: true,
+                                      })
+                                    }
+                                    className="min-h-[36px] px-2.5 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+                                  >
+                                    Buy ({cost}g)
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {selectedSkillPassives.length > 0 && (
                   <p className="text-[11px] text-[var(--text-secondary)]">

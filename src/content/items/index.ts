@@ -1,4 +1,5 @@
 import type { ItemDef, ToolDef } from '../../types/schema';
+import { MEGA_BATCH_1_ITEMS, MEGA_BATCH_1_TOOLS } from './megaBatch1Items';
 
 export const ITEMS: ItemDef[] = [
   // Wood & Fuel
@@ -54,6 +55,7 @@ export const ITEMS: ItemDef[] = [
   { id: 'item_birch_tonic', nameKey: 'item.birch_tonic.name', descriptionKey: 'item.birch_tonic.desc', imageKey: 'item_birch_tonic', kind: 'consumable', baseStats: {}, baseDurability: 0, baseValue: 14, stackable: true, consumeEffect: { healHp: 12, cooldownTicks: 20 }, tags: ['food', 'drink'] },
   { id: 'item_hearth_ration', nameKey: 'item.hearth_ration.name', descriptionKey: 'item.hearth_ration.desc', imageKey: 'item_food_cooked', kind: 'consumable', baseStats: {}, baseDurability: 0, baseValue: 18, stackable: true, consumeEffect: { healHp: 25, cooldownTicks: 20 }, tags: ['food'] },
   { id: 'item_charred_scraps', nameKey: 'item.charred_scraps.name', descriptionKey: 'item.charred_scraps.desc', imageKey: 'item_waste', kind: 'raw', baseStats: {}, baseDurability: 0, baseValue: 1, stackable: true, tags: ['waste'] },
+  ...MEGA_BATCH_1_ITEMS,
 ];
 
 export const TOOLS: ToolDef[] = [
@@ -67,4 +69,5 @@ export const TOOLS: ToolDef[] = [
   { id: 'tool_iron_hammer', itemId: 'item_iron_hammer', toolType: 'hammer', tier: 3, speedBonusPct: 18, qsBonus: 0.45, failReductionPct: 4, maxDurability: 160 },
   { id: 'tool_copper_spit', itemId: 'item_copper_spit', toolType: 'spit', tier: 1, speedBonusPct: 5, qsBonus: 0.15, failReductionPct: 2, maxDurability: 60 },
   { id: 'tool_iron_spit', itemId: 'item_iron_spit', toolType: 'spit', tier: 3, speedBonusPct: 18, qsBonus: 0.45, failReductionPct: 6, maxDurability: 160 },
+  ...MEGA_BATCH_1_TOOLS,
 ];

@@ -333,27 +333,49 @@ const raceClassSkillBonusCache = new WeakMap<
   ContentRegistry,
   Map<ContentId, Map<ContentId, Map<ContentId, RaceClassSkillBonus>>>
 >();
+let lastRcReg: ContentRegistry | undefined;
+let lastRcRace: ContentId | undefined;
+let lastRcClass: ContentId | undefined;
+let lastRcBySkill: Map<ContentId, RaceClassSkillBonus> | undefined;
 
 export function computeRaceClassSkillBonuses(
   character: CharacterState,
   skillId: ContentId,
   registry: ContentRegistry = contentRegistry
 ): RaceClassSkillBonus {
-  let byRace = raceClassSkillBonusCache.get(registry);
-  if (!byRace) {
-    byRace = new Map();
-    raceClassSkillBonusCache.set(registry, byRace);
+  const raceId = character.raceId;
+  const classId = character.classId;
+  let bySkill: Map<ContentId, RaceClassSkillBonus> | undefined;
+
+  if (
+    registry === lastRcReg &&
+    raceId === lastRcRace &&
+    classId === lastRcClass &&
+    lastRcBySkill !== undefined
+  ) {
+    bySkill = lastRcBySkill;
+  } else {
+    let byRace = raceClassSkillBonusCache.get(registry);
+    if (!byRace) {
+      byRace = new Map();
+      raceClassSkillBonusCache.set(registry, byRace);
+    }
+    let byClass = byRace.get(raceId);
+    if (!byClass) {
+      byClass = new Map();
+      byRace.set(raceId, byClass);
+    }
+    bySkill = byClass.get(classId);
+    if (!bySkill) {
+      bySkill = new Map();
+      byClass.set(classId, bySkill);
+    }
+    lastRcReg = registry;
+    lastRcRace = raceId;
+    lastRcClass = classId;
+    lastRcBySkill = bySkill;
   }
-  let byClass = byRace.get(character.raceId);
-  if (!byClass) {
-    byClass = new Map();
-    byRace.set(character.raceId, byClass);
-  }
-  let bySkill = byClass.get(character.classId);
-  if (!bySkill) {
-    bySkill = new Map();
-    byClass.set(character.classId, bySkill);
-  }
+
   const cached = bySkill.get(skillId);
   if (cached) return cached;
 
@@ -362,7 +384,7 @@ export function computeRaceClassSkillBonuses(
   let racialQsBonus = 0;
   let classQsBonus = 0;
 
-  const raceDef = registry.races.get(character.raceId);
+  const raceDef = registry.races.get(raceId);
   if (raceDef) {
     for (let i = 0; i < raceDef.skillBonuses.length; i++) {
       const sb = raceDef.skillBonuses[i];
@@ -374,7 +396,7 @@ export function computeRaceClassSkillBonuses(
     }
   }
 
-  const classDef = registry.classes.get(character.classId);
+  const classDef = registry.classes.get(classId);
   if (classDef) {
     for (let i = 0; i < classDef.skillBonuses.length; i++) {
       const sb = classDef.skillBonuses[i];
@@ -385,7 +407,7 @@ export function computeRaceClassSkillBonuses(
     }
   }
 
-  const synergy = getRaceClassSynergy(character.raceId, character.classId);
+  const synergy = getRaceClassSynergy(raceId, classId);
   if (synergy) {
     classQsBonus += synergy.craftingQsBonus;
     for (let i = 0; i < synergy.skillXpBonuses.length; i++) {

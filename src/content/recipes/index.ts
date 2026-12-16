@@ -1,4 +1,5 @@
 import type { RecipeDef } from '../../types/schema';
+import { MEGA_BATCH_1_RECIPES } from './megaBatch1Recipes';
 
 const BASE_TIER_WEIGHTS = {
   poor: 15,
@@ -556,4 +557,5 @@ export const RECIPES: RecipeDef[] = [
     unlockConditions: [],
     tags: ['cooking', 'food'],
   },
+  ...MEGA_BATCH_1_RECIPES,
 ];

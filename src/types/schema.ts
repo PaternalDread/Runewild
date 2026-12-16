@@ -138,6 +138,35 @@ export interface SynergyEdge {
   descriptionKey: string;
 }
 
+export type SkillMechanicType =
+  | 'node_quality_and_tool'
+  | 'passive_workshop_cycle'
+  | 'heat_or_window'
+  | 'breeding_or_crop_cycle'
+  | 'recipe_discovery'
+  | 'risk_backlash'
+  | 'tiered_tool_wear'
+  | 'combat_stat_scaling';
+
+export interface SkillMechanicParams {
+  rareNodeChance?: number;
+  rareYieldBonus?: number;
+  rareQsBonus?: number;
+  windowPeriodCycles?: number;
+  windowQsBonus?: number;
+  windowXpMult?: number;
+  cycleStages?: number;
+  matureYieldBonus?: number;
+  rareByproductItemId?: ContentId;
+  rareByproductChance?: number;
+  discoveryChance?: number;
+  discoverableRecipeIds?: ContentId[];
+  backlashChance?: number;
+  backlashDamageRatio?: number;
+  workshopEfficiencyPct?: number;
+  toolTierWearReductionPerTier?: number;
+}
+
 export interface SkillDef {
   id: ContentId;
   nameKey: string;
@@ -145,7 +174,8 @@ export interface SkillDef {
   category: SkillCategory;
   imageKey: string;
   xpCurve: XpCurveDef;
-  mechanicType: string;
+  mechanicType: SkillMechanicType;
+  mechanicParams?: SkillMechanicParams;
   actionIds: ContentId[];
   passiveIds: ContentId[];
   milestoneIds: ContentId[];
@@ -173,6 +203,8 @@ export interface ActionDef {
   };
   stationReq?: { stationId: ContentId; minTier: number };
   toolReq?: { toolType: string; minTier: number };
+  mechanicType?: SkillMechanicType;
+  mechanicParams?: SkillMechanicParams;
   unlockConditions: UnlockCondition[];
   masteryId: ContentId;
   isPassiveEligible: boolean;
@@ -219,9 +251,13 @@ export interface PassiveDef {
   slotCost: 1;
   cycleMultiplierTicks: number;
   stationReq?: { stationId: ContentId; minTier: number };
+  mechanicType?: SkillMechanicType;
+  mechanicParams?: SkillMechanicParams;
   unlockConditions: UnlockCondition[];
   altUnlockConditions?: UnlockCondition[];
   goldUnlockCost?: number;
+  tags?: string[];
+  requiredBiomes?: string[];
 }
 
 // ============================================================================
@@ -366,6 +402,8 @@ export interface RecipeDef {
   };
   allowsHighTierCraft: boolean;
   tierRollWeights: Record<ItemTierId, number>;
+  mechanicType?: SkillMechanicType;
+  mechanicParams?: SkillMechanicParams;
   unlockConditions: UnlockCondition[];
   tags: string[];
 }
@@ -608,6 +646,10 @@ export interface RegionDef {
   dungeonIds: ContentId[];
   npcIds: ContentId[];
   adjacentRegionIds: ContentId[];
+  tags?: string[];
+  unlockConditions?: UnlockCondition[];
+  biomeHazards?: string[];
+  dominantLadders?: MaterialDef['ladder'][];
 }
 
 export interface FactionDef {
@@ -625,6 +667,9 @@ export interface FactionDef {
   }[];
   relationships: Record<ContentId, 'ally' | 'neutral' | 'hostile' | 'war'>;
   vendorItemIds: ContentId[];
+  tags?: string[];
+  unlockConditions?: UnlockCondition[];
+  biomeAffinities?: string[];
 }
 
 export interface NPCDef {
@@ -765,6 +810,8 @@ export interface ActionSnapshot {
   toolTierSnapshot?: number;
   stationTierSnapshot?: number;
   avgInputTierRank?: number;
+  mechanicType?: SkillMechanicType;
+  mechanicParams?: SkillMechanicParams;
 }
 
 export interface ActiveTaskState {
@@ -944,6 +991,9 @@ export interface WorldState {
   generatedFrontierRegions: Record<ContentId, RegionDef>;
   storyFlags: Record<string, string | boolean | number>;
   inWorldDay: number;
+  discoveredRegionIds?: ContentId[];
+  activeBiomeTags?: string[];
+  factionStandingsGlobal?: Record<ContentId, number>;
 }
 
 export interface SettingsState {
@@ -1052,6 +1102,11 @@ export type SimEvent =
       milestoneId: ContentId;
       skillId: ContentId;
       level: number;
+    }
+  | {
+      type: 'RECIPE_DISCOVERED';
+      recipeId: ContentId;
+      skillId: ContentId;
     }
   | {
       type: 'QUEUE_ADVANCED';

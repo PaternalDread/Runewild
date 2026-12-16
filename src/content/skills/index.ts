@@ -7,6 +7,14 @@ import type {
   XpCurveDef,
 } from '../../types/schema';
 import { RECIPES } from '../recipes';
+import {
+  EXTRA_ACTIONS_FOR_EXISTING_SKILLS,
+  EXTRA_PASSIVES_FOR_EXISTING_SKILLS,
+  MEGA_BATCH_1_ACTIONS,
+  MEGA_BATCH_1_MILESTONES,
+  MEGA_BATCH_1_PASSIVES,
+  MEGA_BATCH_1_SKILLS,
+} from './megaBatch1Skills';
 
 const STANDARD_XP_CURVE: XpCurveDef = {
   baseXp: 80,
@@ -30,9 +38,17 @@ export const SKILLS: SkillDef[] = [
     category: 'gathering',
     imageKey: 'skill_woodcutting',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'node_quality',
-    actionIds: ['act_chop_birch', 'act_chop_oak'],
-    passiveIds: ['passive_lumber_camp'],
+    mechanicType: 'node_quality_and_tool',
+    mechanicParams: { rareNodeChance: 0.08, rareYieldBonus: 1, rareQsBonus: 0.2 },
+    actionIds: [
+      'act_chop_birch',
+      'act_chop_oak',
+      'act_chop_ash',
+      'act_chop_yew',
+      'act_chop_elderwood',
+      'act_chop_ironwood',
+    ],
+    passiveIds: ['passive_lumber_camp', 'passive_timber_mill_crew'],
     milestoneIds: ['ms_woodcutting_10'],
     synergyEdges: [
       {
@@ -58,9 +74,16 @@ export const SKILLS: SkillDef[] = [
     category: 'gathering',
     imageKey: 'skill_mining',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'vein_purity',
-    actionIds: ['act_mine_copper', 'act_mine_tin', 'act_mine_iron'],
-    passiveIds: ['passive_clockwork_mining_rig'],
+    mechanicType: 'node_quality_and_tool',
+    mechanicParams: { rareNodeChance: 0.08, rareYieldBonus: 1, rareQsBonus: 0.25 },
+    actionIds: [
+      'act_mine_copper',
+      'act_mine_tin',
+      'act_mine_iron',
+      'act_mine_silver',
+      'act_mine_gold',
+    ],
+    passiveIds: ['passive_clockwork_mining_rig', 'passive_deep_bore_drill'],
     milestoneIds: ['ms_mining_10'],
     synergyEdges: [
       {
@@ -79,7 +102,8 @@ export const SKILLS: SkillDef[] = [
     category: 'processing',
     imageKey: 'skill_smithing',
     xpCurve: { ...STANDARD_XP_CURVE, baseXp: 95 },
-    mechanicType: 'heat_window',
+    mechanicType: 'heat_or_window',
+    mechanicParams: { windowPeriodCycles: 4, windowQsBonus: 0.2, windowXpMult: 1.15 },
     actionIds: ['act_smelt_copper_bar', 'act_forge_copper_blade'],
     passiveIds: ['passive_blast_furnace'],
     milestoneIds: ['ms_smithing_15'],
@@ -107,7 +131,8 @@ export const SKILLS: SkillDef[] = [
     category: 'processing',
     imageKey: 'skill_cooking',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'hearth_heat_curve',
+    mechanicType: 'heat_or_window',
+    mechanicParams: { windowPeriodCycles: 4, windowQsBonus: 0.18, windowXpMult: 1.12 },
     actionIds: ['act_cook_hearth_ration'],
     passiveIds: ['passive_hearth_slow_cooker'],
     milestoneIds: ['ms_cooking_10'],
@@ -129,7 +154,7 @@ export const SKILLS: SkillDef[] = [
     category: 'combat',
     imageKey: 'skill_attack',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'accuracy_cadence',
+    mechanicType: 'combat_stat_scaling',
     actionIds: ['act_drill_attack_stance'],
     passiveIds: ['passive_sparring_dummy'],
     milestoneIds: ['ms_attack_10'],
@@ -150,7 +175,7 @@ export const SKILLS: SkillDef[] = [
     category: 'combat',
     imageKey: 'skill_strength',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'impact_force',
+    mechanicType: 'combat_stat_scaling',
     actionIds: ['act_drill_strength_lifts'],
     passiveIds: ['passive_stone_lift_rig'],
     milestoneIds: ['ms_strength_10'],
@@ -163,7 +188,7 @@ export const SKILLS: SkillDef[] = [
     category: 'combat',
     imageKey: 'skill_defense',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'guard_mitigation',
+    mechanicType: 'combat_stat_scaling',
     actionIds: ['act_drill_defense_guard'],
     passiveIds: ['passive_shield_wall_frame'],
     milestoneIds: ['ms_defense_10'],
@@ -176,12 +201,13 @@ export const SKILLS: SkillDef[] = [
     category: 'combat',
     imageKey: 'skill_constitution',
     xpCurve: STANDARD_XP_CURVE,
-    mechanicType: 'vital_endurance',
+    mechanicType: 'combat_stat_scaling',
     actionIds: ['act_drill_constitution_endurance'],
     passiveIds: ['passive_endurance_march'],
     milestoneIds: ['ms_constitution_10'],
     synergyEdges: [],
   },
+  ...MEGA_BATCH_1_SKILLS,
 ];
 
 export const ACTIONS: ActionDef[] = [
@@ -420,6 +446,8 @@ export const ACTIONS: ActionDef[] = [
     isPassiveEligible: true,
     tags: ['combat_drill'],
   },
+  ...EXTRA_ACTIONS_FOR_EXISTING_SKILLS,
+  ...MEGA_BATCH_1_ACTIONS,
 ];
 
 export const MASTERIES: MasteryDef[] = [
@@ -522,6 +550,7 @@ export const MILESTONES: MilestoneDef[] = [
     nameKey: 'milestone.constitution_10.name',
     rewards: { modifiers: [{ stat: 'maxHp', op: 'add', value: 25 }] },
   },
+  ...MEGA_BATCH_1_MILESTONES,
 ];
 
 export const PASSIVES: PassiveDef[] = [
@@ -608,4 +637,6 @@ export const PASSIVES: PassiveDef[] = [
     unlockConditions: [{ type: 'skill_level', targetId: 'constitution', amount: 5 }],
     goldUnlockCost: 100,
   },
+  ...EXTRA_PASSIVES_FOR_EXISTING_SKILLS,
+  ...MEGA_BATCH_1_PASSIVES,
 ];

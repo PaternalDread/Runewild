@@ -1,3 +1,4 @@
+import { SKILLS } from '../content/skills';
 import { createSeedState } from './rng';
 import {
   getDefaultResourcesForClass,
@@ -26,6 +27,10 @@ export function createInitialCharacter(params: {
 }): CharacterState {
   const raceBonusHp = params.raceId === 'dweorg' ? 15 : 0;
   const maxHp = 100 + raceBonusHp;
+  const initialSkills: CharacterState['skills'] = {};
+  for (const sk of SKILLS) {
+    initialSkills[sk.id] = { level: 1, xp: 0 };
+  }
   return {
     id: params.id,
     name: params.name,
@@ -34,16 +39,7 @@ export function createInitialCharacter(params: {
     classLevels: {
       [params.classId]: { level: 1, xp: 0 },
     },
-    skills: {
-      woodcutting: { level: 1, xp: 0 },
-      mining: { level: 1, xp: 0 },
-      smithing: { level: 1, xp: 0 },
-      cooking: { level: 1, xp: 0 },
-      attack: { level: 1, xp: 0 },
-      strength: { level: 1, xp: 0 },
-      defense: { level: 1, xp: 0 },
-      constitution: { level: 1, xp: 0 },
-    },
+    skills: initialSkills,
     hp: maxHp,
     maxHp,
     resources: getDefaultResourcesForClass(params.classId),
@@ -147,6 +143,9 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       generatedFrontierRegions: {},
       storyFlags: {},
       inWorldDay: 1,
+      discoveredRegionIds: ['oakhaven_reach'],
+      activeBiomeTags: ['temperate_forest'],
+      factionStandingsGlobal: {},
     },
     settings: {
       theme: 'dark',

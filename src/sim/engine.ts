@@ -79,6 +79,7 @@ import {
 } from './passives';
 import { nextFloatInPlace } from './rng';
 import {
+  buildSnapshotHotPlan,
   canStartAction,
   computeEffectiveDurationTicks,
   computeSkillBonuses,
@@ -86,8 +87,9 @@ import {
   consumeInventoryInputsWithMeta,
   createActionSnapshot,
   isQueueStopMet,
-  resolveSnapshotCycle,
+  resolveSnapshotCycleFast,
   startPassiveFromDef,
+  type SnapshotHotPlan,
 } from './skills';
 import type {
   ActionSnapshot,
@@ -409,7 +411,8 @@ function tryStartNextQueueEntry(
     const snapshot = createActionSnapshot(
       actionDef,
       effectiveDuration,
-      equippedTool?.toolDef.tier ?? 0
+      equippedTool?.toolDef.tier ?? 0,
+      registry
     );
 
     if (!consumeInventoryInputs(char.inventory, snapshot.inputs)) {
@@ -457,7 +460,8 @@ function prepareNextActiveCycle(
   draft: SaveState,
   registry: ContentRegistry,
   lastSpeedPct: number,
-  toolBroken: boolean
+  toolBroken: boolean,
+  plan?: SnapshotHotPlan
 ): boolean {
   const snap = char.activeTask.actionSnapshot;
   if (!snap) return false;
@@ -520,7 +524,7 @@ function prepareNextActiveCycle(
     return true;
   }
 
-  const latestDef = registry.actions.get(snap.actionId);
+  const latestDef = plan ? plan.latestActionDef : registry.actions.get(snap.actionId);
   if (latestDef) {
     if (toolBroken || (latestDef.toolReq && latestDef.toolReq.minTier >= 2)) {
       if (!canStartAction(latestDef, char, draft.account, registry)) {
@@ -533,13 +537,18 @@ function prepareNextActiveCycle(
       nextDur !== snap.durationTicks ||
       toolBroken ||
       latestDef.xp !== snap.xp ||
-      latestDef.durationTicks !== snap.durationTicks && nextDur !== snap.durationTicks
+      (latestDef.durationTicks !== snap.durationTicks && nextDur !== snap.durationTicks)
     ) {
       const resolvedToolTier =
         toolBroken || !latestDef.toolReq
           ? 0
           : findEquippedTool(char, latestDef.toolReq.toolType, registry)?.toolDef.tier ?? 0;
-      char.activeTask.actionSnapshot = createActionSnapshot(latestDef, nextDur, resolvedToolTier);
+      char.activeTask.actionSnapshot = createActionSnapshot(
+        latestDef,
+        nextDur,
+        resolvedToolTier,
+        registry
+      );
       char.activeTask.durationTicks = nextDur;
     } else if (nextToolTier !== snap.toolTierSnapshot) {
       snap.toolTierSnapshot = nextToolTier;
@@ -601,20 +610,44 @@ export function advanceState(
     draft.settings.autoEquipBestGearEnabled &&
       draft.account.unlockedAutomationIds.includes(AUTO_EQUIP_AUTOMATION_ID)
   );
-  // Pre-normalize slot.unlocked once outside hot loop for O(1) boolean checks
+  // Pre-normalize slot.unlocked and check activeQuests/waiting passives once outside hot loop
+  const charHasActiveQuest = new Uint8Array(charCount);
+  let waitingPassiveCount = 0;
+  // Per-batch snapshot plan cache (only used for multi-cycle batches; keyed by snapshot object ref)
+  const useHotPlan = ticks >= 100;
+  const hotPlans = useHotPlan ? new Map<ActionSnapshot, SnapshotHotPlan>() : null;
+  const getHotPlan = (
+    snap: ActionSnapshot,
+    ch: CharacterState
+  ): SnapshotHotPlan | undefined => {
+    if (!hotPlans) return undefined;
+    let p = hotPlans.get(snap);
+    if (!p) {
+      p = buildSnapshotHotPlan(snap, ch, registry);
+      hotPlans.set(snap, p);
+    }
+    return p;
+  };
   for (let c = 0; c < charCount; c++) {
     const ch = chars[c];
+    for (const _ in ch.activeQuests) {
+      charHasActiveQuest[c] = 1;
+      break;
+    }
     for (let s = 0; s < ch.passiveSlots.length; s++) {
       const slot = ch.passiveSlots[s];
       if (slot.unlocked === undefined) {
         slot.unlocked = isPassiveSlotUnlocked(slot.slotIndex, ch);
+      }
+      if (slot.unlocked && slot.passiveId && slot.waitingForInputs) {
+        waitingPassiveCount++;
       }
     }
   }
 
   while (remaining > 0) {
     // Wake any passive slots or paused tasks waiting on inputs/space if inventory changed
-    if (inventoryDirty || spaceDirty) {
+    if (spaceDirty || (inventoryDirty && waitingPassiveCount > 0)) {
       const checkSpace = spaceDirty;
       inventoryDirty = false;
       spaceDirty = false;
@@ -641,11 +674,14 @@ export function advanceState(
               slot.waitingForInputs = false;
               slot.inputsConsumedForCycle = true;
               slot.progressTicks = 0;
+              waitingPassiveCount = Math.max(0, waitingPassiveCount - 1);
               spaceDirty = true;
             }
           }
         }
       }
+    } else if (inventoryDirty) {
+      inventoryDirty = false;
     }
 
     // Find smallest delta to the next completion event across all characters
@@ -722,16 +758,21 @@ export function advanceState(
 
           if (char.activeTask.actionSnapshot) {
             const snap = char.activeTask.actionSnapshot;
-            const res = resolveSnapshotCycle({
-              snapshot: snap,
-              character: char,
-              account: draft.account,
-              state: draft,
+            const snapPlan = getHotPlan(snap, char);
+            const res = resolveSnapshotCycleFast(
+              snap,
+              char,
+              draft.account,
+              draft,
               rng,
               registry,
               events,
               emitCycleEvents,
-            });
+              char.activeTask.cyclesCompleted,
+              false,
+              charHasActiveQuest[c] === 1,
+              snapPlan
+            );
             if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
               inventoryDirty = true;
             }
@@ -781,7 +822,9 @@ export function advanceState(
                   label: char.activeTask.label ?? snap.actionId,
                   reason: 'inventory_full',
                 });
-              } else if (!prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken)) {
+              } else if (
+                !prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken, snapPlan)
+              ) {
                 char.actionQueue.shift();
                 events.push({
                   type: 'QUEUE_ADVANCED',
@@ -803,7 +846,9 @@ export function advanceState(
                   label: char.activeTask.label ?? snap.actionId,
                   reason: 'inventory_full',
                 });
-              } else if (!prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken)) {
+              } else if (
+                !prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken, snapPlan)
+              ) {
                 char.activeTask = {
                   kind: 'idle',
                   progressTicks: 0,
@@ -849,16 +894,20 @@ export function advanceState(
 
           if (slot.actionSnapshot) {
             const snap = slot.actionSnapshot;
-            const res = resolveSnapshotCycle({
-              snapshot: snap,
-              character: char,
-              account: draft.account,
-              state: draft,
+            const res = resolveSnapshotCycleFast(
+              snap,
+              char,
+              draft.account,
+              draft,
               rng,
               registry,
               events,
               emitCycleEvents,
-            });
+              slot.cyclesCompleted,
+              true,
+              charHasActiveQuest[c] === 1,
+              getHotPlan(snap, char)
+            );
             if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
               inventoryDirty = true;
             }
@@ -912,9 +961,10 @@ export function advanceState(
               continue;
             }
 
-            if (!consumeInventoryInputs(char.inventory, snap.inputs)) {
+            if (snap.inputs.length > 0 && !consumeInventoryInputs(char.inventory, snap.inputs)) {
               slot.waitingForInputs = true;
               slot.inputsConsumedForCycle = false;
+              waitingPassiveCount++;
             }
           } else {
             nextFloatInPlace(rng);
@@ -1047,7 +1097,8 @@ export function dispatchIntent(
         const snapshot = createActionSnapshot(
           actionDef,
           effectiveDuration,
-          equippedTool?.toolDef.tier ?? 0
+          equippedTool?.toolDef.tier ?? 0,
+          registry
         );
         if (!consumeInventoryInputs(char.inventory, snapshot.inputs)) {
           return { state, events: [] };

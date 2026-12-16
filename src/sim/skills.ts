@@ -6,14 +6,17 @@ import type {
   ActionSnapshot,
   CharacterState,
   ContentId,
+  ItemDef,
   ItemInstance,
+  ItemTierDef,
   ItemTierId,
+  MasteryDef,
   PassiveDef,
   QueueStopCondition,
   RngStateTuple,
   SaveState,
   SimEvent,
-  SynergyEdge,
+  SkillDef,
 } from '../types/schema';
 import {
   BASE_INVENTORY_SLOTS,
@@ -23,20 +26,31 @@ import {
 } from './inventoryRules';
 import {
   DEFAULT_RAW_GATHER_TIER_WEIGHTS,
-  computeQualityScore,
+  computeQualityScoreFast,
   findEquippedTool,
+  findEquippedToolDef,
   getMilestoneQsBonus,
   getStationQsBonus,
   getTierRank,
-  rollCraftedItemTier,
+  rollCraftedItemTierFast,
+  rollCraftedItemTierWithMaxRank,
 } from './itemTiers';
 import {
   computeRaceClassSkillBonuses,
   getDweorgMasterSmithUpgradeChance,
+  type RaceClassSkillBonus,
 } from './raceClass';
 import { recordQuestProgressOnDraft } from './quests';
+import {
+  CYCLE_MECHANIC_SCRATCH,
+  resolveCycleMechanicsInto,
+} from './mechanics';
 import { nextFloatInPlace, nextIntInPlace } from './rng';
-import { applyXpGainInPlaceFast, getEffectiveMasteryLevel } from './xp';
+import {
+  applyXpGainInPlaceFast,
+  getEffectiveMasteryLevel,
+  getXpCurveTable,
+} from './xp';
 
 export interface SkillBonusSummary {
   speedPct: number;
@@ -49,31 +63,69 @@ export interface SkillBonusSummary {
   classQsBonus: number;
 }
 
+interface CompiledSynergyEdge {
+  sourceSkillId: ContentId;
+  perLevels: number;
+  value: number;
+  /** 0 = yield, 1 = speed, 2 = xp, -1 = other */
+  statKind: number;
+}
+
 const incomingSynergyCache = new WeakMap<
   ContentRegistry,
-  Map<ContentId, readonly SynergyEdge[]>
+  Map<ContentId, readonly CompiledSynergyEdge[]>
 >();
+let lastSynReg: ContentRegistry | undefined;
+let lastSynMap: Map<ContentId, readonly CompiledSynergyEdge[]> | undefined;
+
+const EMPTY_SYNERGIES: readonly CompiledSynergyEdge[] = [];
 
 function getIncomingSynergies(
   registry: ContentRegistry,
   targetSkillId: ContentId
-): readonly SynergyEdge[] {
-  let byTarget = incomingSynergyCache.get(registry);
-  if (!byTarget) {
-    byTarget = new Map();
-    for (const sourceSkill of registry.skills.all()) {
-      for (const edge of sourceSkill.synergyEdges) {
-        let list = byTarget.get(edge.targetSkillId);
-        if (!list) {
-          list = [];
-          byTarget.set(edge.targetSkillId, list);
+): readonly CompiledSynergyEdge[] {
+  let byTarget: Map<ContentId, readonly CompiledSynergyEdge[]> | undefined;
+  if (registry === lastSynReg && lastSynMap) {
+    byTarget = lastSynMap;
+  } else {
+    byTarget = incomingSynergyCache.get(registry);
+    if (!byTarget) {
+      byTarget = new Map();
+      const allSkills = registry.skills.all();
+      for (let s = 0; s < allSkills.length; s++) {
+        const edges = allSkills[s].synergyEdges;
+        for (let e = 0; e < edges.length; e++) {
+          const edge = edges[e];
+          if (edge.perLevels <= 0) continue;
+          const stat = edge.effect.stat;
+          let statKind = -1;
+          if (stat.includes('Yield') || stat.includes('yield')) {
+            statKind = 0;
+          } else if (stat.includes('Efficiency') || stat.includes('efficiency')) {
+            statKind = 1;
+          } else if (stat.includes('Xp') || stat.includes('xp')) {
+            statKind = 2;
+          }
+          if (statKind === -1) continue;
+          let list = byTarget.get(edge.targetSkillId) as CompiledSynergyEdge[] | undefined;
+          if (!list) {
+            list = [];
+            byTarget.set(edge.targetSkillId, list);
+          }
+          list.push({
+            sourceSkillId: edge.sourceSkillId,
+            perLevels: edge.perLevels,
+            value: edge.effect.value,
+            statKind,
+          });
         }
-        (list as SynergyEdge[]).push(edge);
       }
+      incomingSynergyCache.set(registry, byTarget);
     }
-    incomingSynergyCache.set(registry, byTarget);
+    lastSynReg = registry;
+    lastSynMap = byTarget;
   }
-  return byTarget.get(targetSkillId) ?? [];
+  return byTarget.get(targetSkillId) ?? EMPTY_SYNERGIES;
 }
 
 export function computeSkillBonusesInto(
@@ -112,32 +164,29 @@ export function computeSkillBonusesInto(
     }
   }
 
-  // Equipped unbroken tool speed + fail-reduction bonuses
+  // Equipped unbroken tool speed + fail-reduction bonuses (zero-allocation)
   let toolTier = 0;
   if (toolType) {
-    const equippedTool = findEquippedTool(character, toolType, registry);
-    if (equippedTool) {
-      toolTier = equippedTool.toolDef.tier;
-      speedPct += equippedTool.toolDef.speedBonusPct;
-      failReductionPct += equippedTool.toolDef.failReductionPct;
+    const toolDef = findEquippedToolDef(character, toolType, registry);
+    if (toolDef) {
+      toolTier = toolDef.tier;
+      speedPct += toolDef.speedBonusPct;
+      failReductionPct += toolDef.failReductionPct;
     }
   }
 
-  // Evaluate incoming data-driven synergy edges targeting skillId
+  // Evaluate incoming pre-compiled synergy edges targeting skillId
   const incoming = getIncomingSynergies(registry, skillId);
   for (let i = 0; i < incoming.length; i++) {
     const edge = incoming[i];
-    if (edge.perLevels <= 0) continue;
     const sourceLevel = character.skills[edge.sourceSkillId]?.level ?? 1;
     if (sourceLevel < edge.perLevels) continue;
-    const steps = Math.floor(sourceLevel / edge.perLevels);
-    const bonus = steps * edge.effect.value;
-    const stat = edge.effect.stat;
-    if (stat.includes('Yield') || stat.includes('yield')) {
+    const bonus = ((sourceLevel / edge.perLevels) | 0) * edge.value;
+    if (edge.statKind === 0) {
       yieldPct += bonus;
-    } else if (stat.includes('Efficiency') || stat.includes('efficiency')) {
+    } else if (edge.statKind === 1) {
       speedPct += bonus;
-    } else if (stat.includes('Xp') || stat.includes('xp')) {
+    } else {
       xpPct += bonus;
     }
   }
@@ -207,9 +256,15 @@ export function computeEffectiveDurationTicks(
 export function createActionSnapshot(
   action: ActionDef,
   durationTicks: number,
-  toolTierSnapshot = 0
+  toolTierSnapshot = 0,
+  registry: ContentRegistry = contentRegistry
 ): ActionSnapshot {
-  const isRawGather = action.skillId === 'woodcutting' || action.skillId === 'mining';
+  const skillDef = registry.skills.get(action.skillId);
+  const isRawGather =
+    skillDef?.category === 'gathering' ||
+    (action.inputs.length === 0 && action.outputs.length > 0);
+  const mechanicType = action.mechanicType ?? skillDef?.mechanicType;
+  const mechanicParams = action.mechanicParams ?? skillDef?.mechanicParams;
   return {
     actionId: action.id,
     skillId: action.skillId,
@@ -228,6 +283,8 @@ export function createActionSnapshot(
     toolType: action.toolReq?.toolType,
     minToolTierReq: action.toolReq?.minTier,
     toolTierSnapshot,
+    mechanicType,
+    mechanicParams,
   };
 }
 
@@ -439,7 +496,129 @@ export function resolveSnapshotCycle(params: {
   registry: ContentRegistry;
   events: SimEvent[];
   emitCycleEvents?: boolean;
-}): {
+  cycleNumber?: number;
+  isPassive?: boolean;
+}) {
+  return resolveSnapshotCycleFast(
+    params.snapshot,
+    params.character,
+    params.account,
+    params.state,
+    params.rng,
+    params.registry,
+    params.events,
+    params.emitCycleEvents ?? true,
+    params.cycleNumber ?? 1,
+    params.isPassive ?? false
+  );
+}
+
+export interface SnapshotHotPlan {
+  skillDef: SkillDef | undefined;
+  skillXpTable: Float64Array | undefined;
+  masteryDef: MasteryDef | undefined;
+  masteryXpTable: Float64Array | undefined;
+  incomingSynergies: readonly CompiledSynergyEdge[];
+  raceClassBonus: RaceClassSkillBonus;
+  raceLuck: number;
+  smithShiftChance: number;
+  tiers: readonly ItemTierDef[];
+  outputDefs: readonly (ItemDef | undefined)[];
+  outputFastStackable: readonly boolean[];
+  outputMaxRanks: readonly number[];
+  outputInvHint: Int32Array;
+  byproductDefs: readonly (ItemDef | undefined)[];
+  byproductFastStackable: readonly boolean[];
+  byproductInvHint: Int32Array;
+  latestActionDef: ActionDef | undefined;
+}
+
+export function buildSnapshotHotPlan(
+  snapshot: ActionSnapshot,
+  character: CharacterState,
+  registry: ContentRegistry
+): SnapshotHotPlan {
+  const skillDef = registry.skills.get(snapshot.skillId);
+  const masteryDef = registry.masteries.get(snapshot.masteryId);
+  const incomingSynergies = getIncomingSynergies(registry, snapshot.skillId);
+  const raceClassBonus = computeRaceClassSkillBonuses(character, snapshot.skillId, registry);
+  const raceLuck = registry.races.get(character.raceId)?.attributeMods.luck ?? 0;
+  const smithShiftChance = snapshot.recipeId
+    ? getDweorgMasterSmithUpgradeChance(character, registry)
+    : 0;
+  const tiers = registry.itemTiers.all();
+  const epicRank = getTierRank('epic', registry);
+
+  const outLen = snapshot.outputs.length;
+  const outputDefs: (ItemDef | undefined)[] = new Array(outLen);
+  const outputFastStackable: boolean[] = new Array(outLen);
+  const outputMaxRanks: number[] = new Array(outLen);
+  const outputInvHint = new Int32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const outDef = registry.items.get(snapshot.outputs[i].itemId);
+    outputDefs[i] = outDef;
+    outputFastStackable[i] = Boolean(
+      outDef && outDef.stackable && outDef.kind !== 'equipment' && outDef.kind !== 'tool'
+    );
+    const matDef = outDef?.materialId ? registry.materials.get(outDef.materialId) : undefined;
+    const ceiling = matDef?.maxItemTierCeiling ?? 'common';
+    const ceilingRank = getTierRank(ceiling, registry);
+    outputMaxRanks[i] = snapshot.allowsHighTierCraft
+      ? ceilingRank
+      : ceilingRank < epicRank
+        ? ceilingRank
+        : epicRank;
+    outputInvHint[i] = -1;
+  }
+
+  const bypLen = snapshot.byproducts.length;
+  const byproductDefs: (ItemDef | undefined)[] = new Array(bypLen);
+  const byproductFastStackable: boolean[] = new Array(bypLen);
+  const byproductInvHint = new Int32Array(bypLen);
+  for (let i = 0; i < bypLen; i++) {
+    const bypDef = registry.items.get(snapshot.byproducts[i].itemId);
+    byproductDefs[i] = bypDef;
+    byproductFastStackable[i] = Boolean(
+      bypDef && bypDef.stackable && bypDef.kind !== 'equipment' && bypDef.kind !== 'tool'
+    );
+    byproductInvHint[i] = -1;
+  }
+
+  return {
+    skillDef,
+    skillXpTable: skillDef ? getXpCurveTable(skillDef.xpCurve) : undefined,
+    masteryDef,
+    masteryXpTable: masteryDef ? getXpCurveTable(masteryDef.xpCurve) : undefined,
+    incomingSynergies,
+    raceClassBonus,
+    raceLuck,
+    smithShiftChance,
+    tiers,
+    outputDefs,
+    outputFastStackable,
+    outputMaxRanks,
+    outputInvHint,
+    byproductDefs,
+    byproductFastStackable,
+    byproductInvHint,
+    latestActionDef: snapshot.recipeId ? undefined : registry.actions.get(snapshot.actionId),
+  };
+}
+
+export function resolveSnapshotCycleFast(
+  snapshot: ActionSnapshot,
+  character: CharacterState,
+  account: AccountState,
+  state: SaveState | undefined,
+  rng: RngStateTuple,
+  registry: ContentRegistry,
+  events: SimEvent[],
+  emitCycleEvents = true,
+  cycleNumber = 1,
+  isPassive = false,
+  hasActiveQuestHint?: boolean,
+  plan?: SnapshotHotPlan
+): {
   rng: RngStateTuple;
   succeeded: boolean;
   rollSample: number;
@@ -450,28 +629,99 @@ export function resolveSnapshotCycle(params: {
   leveledUp: boolean;
   craftedEquipmentOrTool: boolean;
 } {
-  const {
-    snapshot,
-    character,
-    account,
-    state,
-    rng,
-    registry,
-    events,
-    emitCycleEvents = true,
-  } = params;
   let leveledUp = false;
   let craftedEquipmentOrTool = false;
 
-  const bonuses = computeSkillBonusesInto(
-    BONUS_SCRATCH,
-    character,
-    account,
-    snapshot.skillId,
-    snapshot.masteryId,
-    snapshot.toolType,
-    registry
-  );
+  const skillLevelNow = character.skills[snapshot.skillId]?.level ?? 1;
+  let speedPct: number;
+  let yieldPct: number;
+  let xpPct: number;
+  let failReductionPct: number;
+  let effectiveMasteryLevel: number;
+  let toolTier: number;
+  let racialQsBonus: number;
+  let classQsBonus: number;
+
+  if (plan) {
+    const rawMasteryLevel = account.masteryTracks[snapshot.masteryId]?.level ?? 0;
+    effectiveMasteryLevel = getEffectiveMasteryLevel(rawMasteryLevel, skillLevelNow);
+    const mDef = plan.masteryDef;
+    if (mDef) {
+      speedPct = effectiveMasteryLevel * mDef.bonusesPerLevel.speedPct;
+      yieldPct = effectiveMasteryLevel * mDef.bonusesPerLevel.yieldPct;
+      xpPct = effectiveMasteryLevel * mDef.bonusesPerLevel.xpPct;
+      failReductionPct = effectiveMasteryLevel * mDef.bonusesPerLevel.failReductionPct;
+      if (effectiveMasteryLevel > 0) {
+        const cps = mDef.checkpoints;
+        for (let i = 0; i < cps.length; i++) {
+          const cp = cps[i];
+          if (effectiveMasteryLevel >= cp.level) {
+            const mods = cp.modifiers;
+            for (let j = 0; j < mods.length; j++) {
+              const mod = mods[j];
+              if (mod.stat === 'actionSpeedPct' && mod.op === 'add') {
+                speedPct += mod.value;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      speedPct = 0;
+      yieldPct = 0;
+      xpPct = 0;
+      failReductionPct = 0;
+    }
+
+    toolTier = 0;
+    if (snapshot.toolType) {
+      const toolDef = findEquippedToolDef(character, snapshot.toolType, registry);
+      if (toolDef) {
+        toolTier = toolDef.tier;
+        speedPct += toolDef.speedBonusPct;
+        failReductionPct += toolDef.failReductionPct;
+      }
+    }
+
+    const incoming = plan.incomingSynergies;
+    for (let i = 0; i < incoming.length; i++) {
+      const edge = incoming[i];
+      const sourceLevel = character.skills[edge.sourceSkillId]?.level ?? 1;
+      if (sourceLevel < edge.perLevels) continue;
+      const bonus = ((sourceLevel / edge.perLevels) | 0) * edge.value;
+      if (edge.statKind === 0) {
+        yieldPct += bonus;
+      } else if (edge.statKind === 1) {
+        speedPct += bonus;
+      } else {
+        xpPct += bonus;
+      }
+    }
+
+    const rcb = plan.raceClassBonus;
+    xpPct += rcb.xpPct;
+    yieldPct += rcb.yieldPct;
+    racialQsBonus = rcb.racialQsBonus;
+    classQsBonus = rcb.classQsBonus;
+  } else {
+    const bonuses = computeSkillBonusesInto(
+      BONUS_SCRATCH,
+      character,
+      account,
+      snapshot.skillId,
+      snapshot.masteryId,
+      snapshot.toolType,
+      registry
+    );
+    speedPct = bonuses.speedPct;
+    yieldPct = bonuses.yieldPct;
+    xpPct = bonuses.xpPct;
+    failReductionPct = bonuses.failReductionPct;
+    effectiveMasteryLevel = bonuses.effectiveMasteryLevel;
+    toolTier = bonuses.toolTier;
+    racialQsBonus = bonuses.racialQsBonus;
+    classQsBonus = bonuses.classQsBonus;
+  }
 
   const stationTier = snapshot.stationTierSnapshot ?? 0;
   const stationFailReduction = stationTier * 0.01; // +1% fail reduction per station tier
@@ -479,7 +729,7 @@ export function resolveSnapshotCycle(params: {
   // Completion failure check
   const effectiveFailChance = Math.max(
     0,
-    Math.min(1, snapshot.failureChance - bonuses.failReductionPct / 100 - stationFailReduction)
+    Math.min(1, snapshot.failureChance - failReductionPct / 100 - stationFailReduction)
   );
   const rollValue = nextFloatInPlace(rng);
   const succeeded = rollValue >= effectiveFailChance;
@@ -487,26 +737,51 @@ export function resolveSnapshotCycle(params: {
   let xpGained = 0;
   let masteryXpGained = 0;
 
+  // Phase 0 Generic Skill Mechanic Hook (zero-allocation scratch resolution)
+  const resolvedToolTier = snapshot.toolTierSnapshot ?? toolTier;
+  const mech =
+    snapshot.mechanicType && snapshot.mechanicType !== 'combat_stat_scaling'
+      ? resolveCycleMechanicsInto(
+          CYCLE_MECHANIC_SCRATCH,
+          snapshot.mechanicType,
+          snapshot.mechanicParams,
+          cycleNumber,
+          resolvedToolTier,
+          stationTier,
+          skillLevelNow,
+          isPassive,
+          rng,
+          account
+        )
+      : null;
+
   // Compute QS lazily only when rolling tiered items on success
   let qs = 0;
   if (succeeded && snapshot.tierRollWeights && snapshot.outputs.length > 0) {
-    const toolTier = snapshot.toolTierSnapshot ?? bonuses.toolTier;
-    const raceLuck = registry.races.get(character.raceId)?.attributeMods.luck ?? 0;
-    qs = computeQualityScore({
-      skillLevel: character.skills[snapshot.skillId]?.level ?? 1,
-      levelReq: snapshot.levelReq ?? 1,
-      effectiveMasteryLevel: bonuses.effectiveMasteryLevel,
-      toolTier,
-      stationTier,
-      racialBonus: bonuses.racialQsBonus,
-      classBonus: bonuses.classQsBonus,
-      luck: raceLuck,
-      milestoneQsBonus: getMilestoneQsBonus(account, registry),
-      avgInputTierRank: snapshot.avgInputTierRank ?? 1,
-    });
+    const raceLuck = plan
+      ? plan.raceLuck
+      : (registry.races.get(character.raceId)?.attributeMods.luck ?? 0);
+    qs =
+      computeQualityScoreFast(
+        skillLevelNow,
+        snapshot.levelReq ?? 1,
+        effectiveMasteryLevel,
+        resolvedToolTier,
+        stationTier,
+        racialQsBonus,
+        classQsBonus,
+        raceLuck,
+        getMilestoneQsBonus(account, registry),
+        snapshot.avgInputTierRank ?? 1
+      ) + (mech ? mech.bonusQs : 0);
   }
 
   if (succeeded) {
+    const canFastDiscardCheck =
+      state !== undefined &&
+      !state.settings.autoDiscardPoorLoot &&
+      !state.settings.autoDiscardCommonLoot;
+
     // Outputs
     for (let i = 0; i < snapshot.outputs.length; i++) {
       const out = snapshot.outputs[i];
@@ -517,31 +792,53 @@ export function resolveSnapshotCycle(params: {
             ? out.minQty
             : nextIntInPlace(rng, out.minQty, out.maxQty);
 
-        if (bonuses.yieldPct > 0) {
-          if (nextFloatInPlace(rng) < Math.min(1, bonuses.yieldPct / 100)) {
+        if (i === 0 && mech && mech.bonusYield > 0) {
+          qty += mech.bonusYield;
+        }
+
+        if (yieldPct > 0) {
+          if (nextFloatInPlace(rng) < Math.min(1, yieldPct / 100)) {
             qty += 1;
           }
         }
 
+        const outDef = plan ? plan.outputDefs[i] : registry.items.get(out.itemId);
         let outputTier: ItemTierId = 'common';
         if (snapshot.tierRollWeights) {
-          const itemDef = registry.items.get(out.itemId);
-          const matDef = itemDef?.materialId
-            ? registry.materials.get(itemDef.materialId)
-            : undefined;
-          const materialCeiling = matDef?.maxItemTierCeiling ?? 'common';
-          outputTier = rollCraftedItemTier({
-            qs,
-            baseWeights: snapshot.tierRollWeights,
-            materialCeiling,
-            allowsHighTierCraft: !!snapshot.allowsHighTierCraft,
-            rng,
-            registry,
-          });
+          let maxAllowedRank: number;
+          if (plan) {
+            maxAllowedRank = plan.outputMaxRanks[i];
+            outputTier = rollCraftedItemTierWithMaxRank(
+              qs,
+              snapshot.tierRollWeights,
+              maxAllowedRank,
+              rng,
+              plan.tiers
+            );
+          } else {
+            const matDef = outDef?.materialId
+              ? registry.materials.get(outDef.materialId)
+              : undefined;
+            const materialCeiling = matDef?.maxItemTierCeiling ?? 'common';
+            outputTier = rollCraftedItemTierFast(
+              qs,
+              snapshot.tierRollWeights,
+              materialCeiling,
+              !!snapshot.allowsHighTierCraft,
+              rng,
+              registry
+            );
+            const ceilingRank = getTierRank(materialCeiling, registry);
+            maxAllowedRank = snapshot.allowsHighTierCraft
+              ? ceilingRank
+              : Math.min(ceilingRank, getTierRank('epic', registry));
+          }
 
-          const smithShiftChance = snapshot.recipeId
-            ? getDweorgMasterSmithUpgradeChance(character, registry)
-            : 0;
+          const smithShiftChance = plan
+            ? plan.smithShiftChance
+            : snapshot.recipeId
+              ? getDweorgMasterSmithUpgradeChance(character, registry)
+              : 0;
           if (smithShiftChance > 0 && nextFloatInPlace(rng) < smithShiftChance) {
             const tierOrder: ItemTierId[] = [
               'poor',
@@ -552,10 +849,6 @@ export function resolveSnapshotCycle(params: {
               'artifact',
               'transcendent',
             ];
-            const ceilingRank = getTierRank(materialCeiling, registry);
-            const maxAllowedRank = snapshot.allowsHighTierCraft
-              ? ceilingRank
-              : Math.min(ceilingRank, getTierRank('epic', registry));
             const curIdx = tierOrder.indexOf(outputTier);
             if (curIdx >= 0 && curIdx + 1 < tierOrder.length) {
               const candidateTier = tierOrder[curIdx + 1];
@@ -566,33 +859,50 @@ export function resolveSnapshotCycle(params: {
           }
         }
 
-        const outDef = registry.items.get(out.itemId);
         if (outDef && (outDef.kind === 'equipment' || outDef.kind === 'tool')) {
           craftedEquipmentOrTool = true;
         }
 
         if (state) {
           let fastMerged = false;
-          if (
-            outDef &&
-            outDef.stackable &&
-            outDef.kind !== 'equipment' &&
-            outDef.kind !== 'tool' &&
-            !state.settings.autoDiscardPoorLoot &&
-            !state.settings.autoDiscardCommonLoot
-          ) {
+          const isFastStackable = plan
+            ? plan.outputFastStackable[i]
+            : Boolean(
+                outDef && outDef.stackable && outDef.kind !== 'equipment' && outDef.kind !== 'tool'
+              );
+          if (canFastDiscardCheck && isFastStackable) {
             const inv = character.inventory;
-            for (let k = inv.length - 1; k >= 0; k--) {
-              const slotItem = inv[k];
-              if (
-                slotItem.itemId === out.itemId &&
-                slotItem.tier === outputTier &&
-                !slotItem.locked &&
-                slotItem.quantity + qty <= STACKABLE_MAX_STACK
-              ) {
-                slotItem.quantity += qty;
-                fastMerged = true;
-                break;
+            if (plan) {
+              const hint = plan.outputInvHint[i];
+              if (hint >= 0 && hint < inv.length) {
+                const hinted = inv[hint];
+                if (
+                  hinted.itemId === out.itemId &&
+                  hinted.tier === outputTier &&
+                  !hinted.locked &&
+                  hinted.quantity + qty <= STACKABLE_MAX_STACK
+                ) {
+                  hinted.quantity += qty;
+                  fastMerged = true;
+                }
+              }
+            }
+            if (!fastMerged) {
+              for (let k = inv.length - 1; k >= 0; k--) {
+                const slotItem = inv[k];
+                if (
+                  slotItem.itemId === out.itemId &&
+                  slotItem.tier === outputTier &&
+                  !slotItem.locked &&
+                  slotItem.quantity + qty <= STACKABLE_MAX_STACK
+                ) {
+                  slotItem.quantity += qty;
+                  if (plan && outputTier === 'common') {
+                    plan.outputInvHint[i] = k;
+                  }
+                  fastMerged = true;
+                  break;
+                }
               }
             }
             if (
@@ -632,10 +942,12 @@ export function resolveSnapshotCycle(params: {
           addItemToInventory(character.inventory, out.itemId, qty, registry, undefined, outputTier);
         }
 
-        let hasActiveQuest = false;
-        for (const _ in character.activeQuests) {
-          hasActiveQuest = true;
-          break;
+        let hasActiveQuest = hasActiveQuestHint === true;
+        if (hasActiveQuestHint === undefined) {
+          for (const _ in character.activeQuests) {
+            hasActiveQuest = true;
+            break;
+          }
         }
         if (hasActiveQuest) {
           recordQuestProgressOnDraft({
@@ -668,21 +980,48 @@ export function resolveSnapshotCycle(params: {
       if (nextFloatInPlace(rng) < byp.chance) {
         if (state) {
           let fastMerged = false;
-          if (!state.settings.autoDiscardPoorLoot && !state.settings.autoDiscardCommonLoot) {
-            const bypDef = registry.items.get(byp.itemId);
-            if (bypDef && bypDef.stackable && bypDef.kind !== 'equipment' && bypDef.kind !== 'tool') {
+          if (canFastDiscardCheck) {
+            const isFastByp = plan
+              ? plan.byproductFastStackable[i]
+              : (() => {
+                  const bypDef = registry.items.get(byp.itemId);
+                  return Boolean(
+                    bypDef && bypDef.stackable && bypDef.kind !== 'equipment' && bypDef.kind !== 'tool'
+                  );
+                })();
+            if (isFastByp) {
               const inv = character.inventory;
-              for (let k = inv.length - 1; k >= 0; k--) {
-                const slotItem = inv[k];
-                if (
-                  slotItem.itemId === byp.itemId &&
-                  slotItem.tier === 'common' &&
-                  !slotItem.locked &&
-                  slotItem.quantity + byp.quantity <= STACKABLE_MAX_STACK
-                ) {
-                  slotItem.quantity += byp.quantity;
-                  fastMerged = true;
-                  break;
+              if (plan) {
+                const hint = plan.byproductInvHint[i];
+                if (hint >= 0 && hint < inv.length) {
+                  const hinted = inv[hint];
+                  if (
+                    hinted.itemId === byp.itemId &&
+                    hinted.tier === 'common' &&
+                    !hinted.locked &&
+                    hinted.quantity + byp.quantity <= STACKABLE_MAX_STACK
+                  ) {
+                    hinted.quantity += byp.quantity;
+                    fastMerged = true;
+                  }
+                }
+              }
+              if (!fastMerged) {
+                for (let k = inv.length - 1; k >= 0; k--) {
+                  const slotItem = inv[k];
+                  if (
+                    slotItem.itemId === byp.itemId &&
+                    slotItem.tier === 'common' &&
+                    !slotItem.locked &&
+                    slotItem.quantity + byp.quantity <= STACKABLE_MAX_STACK
+                  ) {
+                    slotItem.quantity += byp.quantity;
+                    if (plan) {
+                      plan.byproductInvHint[i] = k;
+                    }
+                    fastMerged = true;
+                    break;
+                  }
                 }
               }
               if (
@@ -725,7 +1064,39 @@ export function resolveSnapshotCycle(params: {
       }
     }
 
-    xpGained = Math.floor(snapshot.xp * (1 + bonuses.xpPct / 100));
+    // Phase 0 mechanic rare byproduct & recipe discovery hooks
+    if (mech?.bonusByproductItemId) {
+      if (state) {
+        routeItemWithSpillover({
+          state,
+          character,
+          spec: { itemId: mech.bonusByproductItemId, tier: 'common', quantity: 1 },
+          source: snapshot.recipeId ? 'craft' : 'skill',
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      } else {
+        addItemToInventory(character.inventory, mech.bonusByproductItemId, 1, registry);
+      }
+    }
+    if (mech?.discoveredRecipeId) {
+      if (!account.discoveredRecipeIds.includes(mech.discoveredRecipeId)) {
+        account.discoveredRecipeIds.push(mech.discoveredRecipeId);
+        events.push({
+          type: 'RECIPE_DISCOVERED',
+          recipeId: mech.discoveredRecipeId,
+          skillId: snapshot.skillId,
+        });
+      }
+    }
+    if (mech && mech.backlashHpLossRatio > 0) {
+      const hpLoss = Math.max(1, Math.floor(character.maxHp * mech.backlashHpLossRatio));
+      character.hp = Math.max(1, character.hp - hpLoss);
+    }
+
+    const mechXpMult = mech ? mech.xpMult : 1;
+    xpGained = Math.floor(snapshot.xp * (1 + xpPct / 100) * mechXpMult);
     masteryXpGained = snapshot.masteryXp;
   } else {
     xpGained = Math.floor(snapshot.xp * snapshot.failureRule.partialXpRatio);
@@ -749,7 +1120,7 @@ export function resolveSnapshotCycle(params: {
 
   // Tool wear on both completion and failure; permanent break at 0 durability
   let toolBroken = false;
-  if (snapshot.toolType) {
+  if (snapshot.toolType && !(succeeded && mech?.skipToolWear)) {
     const equippedInst = character.toolBelt[snapshot.toolType];
     if (equippedInst && (equippedInst.durability ?? 0) > 0) {
       const wearAmount = succeeded
@@ -778,14 +1149,14 @@ export function resolveSnapshotCycle(params: {
   }
 
   // Apply Skill XP in-place on cloned draft
-  const skillDef = registry.skills.get(snapshot.skillId);
+  const skillDef = plan ? plan.skillDef : registry.skills.get(snapshot.skillId);
   if (skillDef && xpGained > 0) {
     let prog = character.skills[snapshot.skillId];
     if (!prog) {
       prog = { level: 1, xp: 0 };
       character.skills[snapshot.skillId] = prog;
     }
-    const oldLevel = applyXpGainInPlaceFast(prog, xpGained, skillDef.xpCurve);
+    const oldLevel = applyXpGainInPlaceFast(prog, xpGained, skillDef.xpCurve, plan?.skillXpTable);
     if (oldLevel > 0) {
       leveledUp = true;
       const newLevel = prog.level;
@@ -804,14 +1175,19 @@ export function resolveSnapshotCycle(params: {
   }
 
   // Apply Per-Action Mastery XP in-place on cloned draft
-  const masteryDef = registry.masteries.get(snapshot.masteryId);
+  const masteryDef = plan ? plan.masteryDef : registry.masteries.get(snapshot.masteryId);
   if (masteryDef && masteryXpGained > 0) {
     let mProg = account.masteryTracks[snapshot.masteryId];
     if (!mProg) {
       mProg = { level: 0, xp: 0 };
       account.masteryTracks[snapshot.masteryId] = mProg;
     }
-    const oldMastLevel = applyXpGainInPlaceFast(mProg, masteryXpGained, masteryDef.xpCurve);
+    const oldMastLevel = applyXpGainInPlaceFast(
+      mProg,
+      masteryXpGained,
+      masteryDef.xpCurve,
+      plan?.masteryXpTable
+    );
     if (oldMastLevel > 0) {
       events.push({
         type: 'MASTERY_LEVELED_UP',
@@ -829,7 +1205,7 @@ export function resolveSnapshotCycle(params: {
     : 0;
   SNAPSHOT_CYCLE_RESULT_SCRATCH.xpGained = xpGained;
   SNAPSHOT_CYCLE_RESULT_SCRATCH.masteryXpGained = masteryXpGained;
-  SNAPSHOT_CYCLE_RESULT_SCRATCH.speedPct = bonuses.speedPct;
+  SNAPSHOT_CYCLE_RESULT_SCRATCH.speedPct = speedPct;
   SNAPSHOT_CYCLE_RESULT_SCRATCH.toolBroken = toolBroken;
   SNAPSHOT_CYCLE_RESULT_SCRATCH.leveledUp = leveledUp;
   SNAPSHOT_CYCLE_RESULT_SCRATCH.craftedEquipmentOrTool = craftedEquipmentOrTool;
@@ -926,8 +1302,15 @@ export function startPassiveFromDef(
   const snapshot = createActionSnapshot(
     action,
     effectiveDuration,
-    equippedTool?.toolDef.tier ?? 0
+    equippedTool?.toolDef.tier ?? 0,
+    registry
   );
+  if (passive.mechanicType) {
+    snapshot.mechanicType = passive.mechanicType;
+  }
+  if (passive.mechanicParams) {
+    snapshot.mechanicParams = passive.mechanicParams;
+  }
   const hasInputs = consumeInventoryInputs(character.inventory, snapshot.inputs);
   return {
     slotIndex,

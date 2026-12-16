@@ -36,8 +36,8 @@ interface CraftingDagViewerProps {
 }
 
 type DagViewMode = 'graph' | 'list';
-type DagSkillFilter = 'all' | 'smithing' | 'cooking';
-type DagTierFilter = 'all' | '1' | '2' | '3' | '4';
+type DagSkillFilter = 'all' | ContentId;
+type DagTierFilter = 'all' | '1' | '2' | '3' | '4' | '5' | '6';
 
 interface DagNodeData {
   itemId: ContentId;
@@ -66,10 +66,37 @@ function getItemTierIndex(itemDef: ItemDef): number {
     return contentRegistry.materials.get(itemDef.materialId)?.tierIndex ?? 1;
   }
   const id = itemDef.id;
-  if (id.includes('steel') || id.includes('feast') || id.includes('coal')) return 4;
+  if (
+    id.includes('gold') ||
+    id.includes('ironwood') ||
+    id.includes('sturgeon') ||
+    id.includes('bloodmoss') ||
+    id.includes('wyvern') ||
+    id.includes('runesilk') ||
+    id.includes('obsidian') ||
+    id.includes('diamond')
+  ) {
+    return 6;
+  }
+  if (
+    id.includes('silver') ||
+    id.includes('yew') ||
+    id.includes('barracuda') ||
+    id.includes('frostleaf') ||
+    id.includes('drake') ||
+    id.includes('gossamer') ||
+    id.includes('marble') ||
+    id.includes('amethyst')
+  ) {
+    return 5;
+  }
+  if (id.includes('steel') || id.includes('feast') || id.includes('coal') || id.includes('maple')) {
+    return 4;
+  }
   if (id.includes('iron') || id.includes('ash') || id.includes('stew')) return 3;
-  if (id.includes('bronze') || id.includes('tin') || id.includes('oak') || id.includes('skewer'))
+  if (id.includes('bronze') || id.includes('tin') || id.includes('oak') || id.includes('skewer')) {
     return 2;
+  }
   return 1;
 }
 
@@ -167,6 +194,12 @@ export function CraftingDagViewer({
     }
     return map;
   }, [saveState.sharedBank.items]);
+
+  const craftingSkills = useMemo(() => {
+    const ids = new Set<ContentId>();
+    for (const r of contentRegistry.recipes.all()) ids.add(r.skillId);
+    return contentRegistry.skills.all().filter((s) => ids.has(s.id));
+  }, []);
 
   const { nodeMap, recipeByOutput } = useMemo(() => {
     const recipes = contentRegistry.recipes.all();
@@ -549,7 +582,8 @@ export function CraftingDagViewer({
           <div>
             <h2 className="font-display text-base font-bold">Crafting Dependency Tree</h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Trace raw materials through smelting, smithing, and hearth cooking chains
+              Trace raw materials across all {craftingSkills.length} artisan professions and T1–T6
+              crafting chains
             </p>
           </div>
         </div>
@@ -584,28 +618,19 @@ export function CraftingDagViewer({
 
       {/* Filters Row */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-          {(
-            [
-              { id: 'all', label: 'All Skills' },
-              { id: 'smithing', label: 'Smithing' },
-              { id: 'cooking', label: 'Cooking' },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setSkillFilter(f.id)}
-              className={`min-h-[36px] px-2.5 rounded-lg text-xs font-medium ${
-                skillFilter === f.id
-                  ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {f.label}
-            </button>
+        <select
+          aria-label="Filter DAG by skill"
+          value={skillFilter}
+          onChange={(e) => setSkillFilter(e.target.value)}
+          className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs font-medium"
+        >
+          <option value="all">All Professions ({craftingSkills.length})</option>
+          {craftingSkills.map((sk) => (
+            <option key={sk.id} value={sk.id}>
+              {contentRegistry.strings.t(sk.nameKey)}
+            </option>
           ))}
-        </div>
+        </select>
 
         <select
           aria-label="Filter DAG by tier"
@@ -613,11 +638,13 @@ export function CraftingDagViewer({
           onChange={(e) => setTierFilter(e.target.value as DagTierFilter)}
           className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
         >
-          <option value="all">All Tiers (T1–T4)</option>
-          <option value="1">Tier 1 · Copper &amp; Birch</option>
-          <option value="2">Tier 2 · Bronze &amp; Oak</option>
-          <option value="3">Tier 3 · Iron &amp; Ash</option>
-          <option value="4">Tier 4 · Steel &amp; Feasts</option>
+          <option value="all">All Tiers (T1–T6)</option>
+          <option value="1">Tier 1 · Copper, Birch &amp; Basics</option>
+          <option value="2">Tier 2 · Bronze, Oak &amp; Linen</option>
+          <option value="3">Tier 3 · Iron, Ash &amp; Wool</option>
+          <option value="4">Tier 4 · Steel, Maple &amp; Feasts</option>
+          <option value="5">Tier 5 · Silver, Yew &amp; Drake</option>
+          <option value="6">Tier 6 · Gold, Ironwood &amp; Wyvern</option>
         </select>
 
         <label className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] inline-flex items-center gap-2 text-xs cursor-pointer">

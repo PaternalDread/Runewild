@@ -1,4 +1,9 @@
 import type { StringTable } from '../../types/schema';
+import { EXPANDED_MATERIAL_STRINGS } from '../materials';
+import { MEGA_BATCH_1_ITEM_STRINGS } from '../items/megaBatch1Items';
+import { EXPANDED_STATION_STRINGS } from '../stations';
+import { MEGA_BATCH_1_SKILL_STRINGS } from '../skills/megaBatch1Skills';
+import { MEGA_BATCH_1_RECIPE_STRINGS } from '../recipes/megaBatch1Recipes';
 
 export const STRINGS_EN: StringTable = {
   // 7 Item Tiers
@@ -454,5 +459,12 @@ export const STRINGS_EN: StringTable = {
   'recovery.action.backup': 'Load Backup Slot',
   'recovery.action.export': 'Export Raw Save Data',
   'recovery.action.reset': 'Reset to New Save',
+
+  // Mega-Batch 1 Generated Strings (Materials, Items, Tools, Stations, Skills, Actions, Milestones, Passives, Recipes)
+  ...EXPANDED_MATERIAL_STRINGS,
+  ...MEGA_BATCH_1_ITEM_STRINGS,
+  ...EXPANDED_STATION_STRINGS,
+  ...MEGA_BATCH_1_SKILL_STRINGS,
+  ...MEGA_BATCH_1_RECIPE_STRINGS,
 };
 

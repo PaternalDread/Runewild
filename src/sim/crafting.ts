@@ -137,10 +137,49 @@ export function getDefaultToolTypeForSkill(skillId: ContentId): string | undefin
       return 'axe';
     case 'mining':
       return 'pickaxe';
+    case 'quarrying':
+    case 'spelunking':
+      return 'chisel';
+    case 'fishing':
+      return 'rod';
+    case 'farming':
+    case 'foraging':
+      return 'hoe';
+    case 'ranching':
+    case 'weaving':
+    case 'tailoring':
+      return 'shears';
+    case 'herbalism':
+      return 'sickle';
+    case 'hunting':
+    case 'butchery':
+    case 'tanning':
+    case 'leatherworking':
+    case 'fletching':
+      return 'knife';
+    case 'trapping':
+      return 'snare';
+    case 'scavenging':
+    case 'salvaging':
+      return 'crowbar';
+    case 'insect_catching':
+    case 'diving':
+      return 'net';
+    case 'beekeeping':
+      return 'smoker';
+    case 'smelting':
+      return 'tongs';
     case 'smithing':
       return 'hammer';
     case 'cooking':
       return 'spit';
+    case 'carpentry':
+      return 'saw';
+    case 'milling':
+    case 'baking':
+    case 'brewing':
+    case 'herblore':
+      return 'mortar';
     default:
       return undefined;
   }
@@ -161,6 +200,7 @@ export function createRecipeSnapshot(params: {
   const stationTier = recipe.stationReq
     ? account.workshopStations[recipe.stationReq.stationId] ?? 0
     : 0;
+  const skillDef = reg.skills.get(recipe.skillId);
 
   const bonuses = computeSkillBonuses(
     character,
@@ -198,6 +238,8 @@ export function createRecipeSnapshot(params: {
     toolTierSnapshot: equippedTool?.toolDef.tier ?? 0,
     stationTierSnapshot: stationTier,
     avgInputTierRank,
+    mechanicType: recipe.mechanicType ?? skillDef?.mechanicType,
+    mechanicParams: recipe.mechanicParams ?? skillDef?.mechanicParams,
   };
 }
 

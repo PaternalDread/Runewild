@@ -435,14 +435,21 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
           })}
         </div>
 
-        {/* 4-Slot Tool Belt Quick View */}
+        {/* Dynamic Tool Belt Quick View */}
         <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
-          <div className="flex items-center gap-2">
-            <Wrench className="h-4 w-4 text-[var(--accent-gold)]" />
-            <h3 className="font-display text-sm font-bold">Tool Belt (4 Slots)</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wrench className="h-4 w-4 text-[var(--accent-gold)]" />
+              <h3 className="font-display text-sm font-bold">
+                Tool Belt ({TOOL_BELT_SLOTS.filter((t) => !!activeChar.toolBelt[t]).length}/
+                {TOOL_BELT_SLOTS.length} Equipped)
+              </h3>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {TOOL_BELT_SLOTS.map((toolType) => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
+            {[...TOOL_BELT_SLOTS]
+              .sort((a, b) => (activeChar.toolBelt[a] ? 0 : 1) - (activeChar.toolBelt[b] ? 0 : 1))
+              .map((toolType) => {
               const inst = activeChar.toolBelt[toolType];
               const itemDef = inst ? contentRegistry.items.get(inst.itemId) : undefined;
               const toolDef = inst

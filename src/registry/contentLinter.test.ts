@@ -13,9 +13,11 @@ describe('Runewild M2 — Content Registry, Query API & DAG Linter', () => {
     const report = lintContentBundle(SHIPPED_CONTENT_BUNDLE);
     expect(report.issues).toEqual([]);
     expect(report.ok).toBe(true);
-    expect(report.stats.skills).toBe(8); // woodcutting, mining, smithing, cooking + 4 canonical combat skills
-    expect(report.stats.recipes).toBe(23);
-    expect(report.stats.dagNodes).toBeGreaterThanOrEqual(10);
+    expect(report.stats.skills).toBe(34); // 16 gathering + 14 processing/artisan + 4 canonical combat skills
+    expect(report.stats.recipes).toBeGreaterThanOrEqual(80);
+    expect(report.stats.materials).toBe(96);
+    expect(report.stats.stations).toBe(12);
+    expect(report.stats.dagNodes).toBeGreaterThanOrEqual(40);
   });
 
   it('enforces immutable registry and exercises runtime Query API + alias resolution', () => {
@@ -35,7 +37,7 @@ describe('Runewild M2 — Content Registry, Query API & DAG Linter', () => {
     expect(contentRegistry.skills.get('combat')?.id).toBe('attack');
 
     // Query API: actions.bySkill, recipes.byStation, recipes.forItem, items.byMaterial
-    expect(contentRegistry.actions.bySkill('mining').length).toBe(3);
+    expect(contentRegistry.actions.bySkill('mining').length).toBeGreaterThanOrEqual(3);
     expect(contentRegistry.recipes.byStation('station_forge').length).toBeGreaterThanOrEqual(14);
     expect(contentRegistry.recipes.forItem('item_steel_longsword').map((r) => r.id)).toEqual([
       'recipe_steel_longsword',

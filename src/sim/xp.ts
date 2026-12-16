@@ -19,6 +19,8 @@ export interface XpApplyResult {
  */
 const xpCurveTableCache = new WeakMap<XpCurveDef, Float64Array>();
 const CACHE_LEVEL_LIMIT = 256;
+let lastXpCurve: XpCurveDef | undefined;
+let lastXpTable: Float64Array | undefined;
 
 function computeXpForLevelRaw(safeLevel: number, curve: XpCurveDef): number {
   if (safeLevel <= curve.softCapLevel) {
@@ -30,19 +32,33 @@ function computeXpForLevelRaw(safeLevel: number, curve: XpCurveDef): number {
   return Math.max(1, Math.floor(anchorXp * softFactor));
 }
 
+export function getXpCurveTable(curve: XpCurveDef): Float64Array | undefined {
+  if (curve === lastXpCurve && lastXpTable) {
+    return lastXpTable;
+  }
+  let table = xpCurveTableCache.get(curve);
+  if (!table && Object.isFrozen(curve)) {
+    table = new Float64Array(CACHE_LEVEL_LIMIT + 1);
+    xpCurveTableCache.set(curve, table);
+  }
+  if (table) {
+    lastXpCurve = curve;
+    lastXpTable = table;
+  }
+  return table;
+}
+
 export function xpForLevel(level: number, curve: XpCurveDef): number {
-  const safeLevel = Math.max(1, Math.floor(level));
-  if (safeLevel <= CACHE_LEVEL_LIMIT && Object.isFrozen(curve)) {
-    let table = xpCurveTableCache.get(curve);
-    if (!table) {
-      table = new Float64Array(CACHE_LEVEL_LIMIT + 1);
-      xpCurveTableCache.set(curve, table);
+  const safeLevel = level >= 1 ? (level | 0) : 1;
+  if (safeLevel <= CACHE_LEVEL_LIMIT) {
+    const table = getXpCurveTable(curve);
+    if (table) {
+      const cached = table[safeLevel];
+      if (cached !== 0) return cached;
+      const computed = computeXpForLevelRaw(safeLevel, curve);
+      table[safeLevel] = computed;
+      return computed;
     }
-    const cached = table[safeLevel];
-    if (cached !== 0) return cached;
-    const computed = computeXpForLevelRaw(safeLevel, curve);
-    table[safeLevel] = computed;
-    return computed;
   }
   return computeXpForLevelRaw(safeLevel, curve);
 }
@@ -87,14 +103,25 @@ export function applyXpGain(
 export function applyXpGainInPlaceFast(
   target: SkillProgress,
   xpGain: number,
-  curve: XpCurveDef
+  curve: XpCurveDef,
+  preloadedTable?: Float64Array
 ): number {
   const oldLevel = target.level >= 1 ? target.level : 1;
   const safeGain = xpGain > 0 ? Math.floor(xpGain) : 0;
   let level = oldLevel;
   let xp = (target.xp > 0 ? target.xp : 0) + safeGain;
 
-  let req = xpForLevel(level, curve);
+  let req: number;
+  if (preloadedTable && level <= CACHE_LEVEL_LIMIT) {
+    req = preloadedTable[level];
+    if (req === 0) {
+      req = computeXpForLevelRaw(level, curve);
+      preloadedTable[level] = req;
+    }
+  } else {
+    req = xpForLevel(level, curve);
+  }
+
   if (xp < req) {
     target.level = level;
     target.xp = xp;
@@ -104,7 +131,15 @@ export function applyXpGainInPlaceFast(
   while (xp >= req) {
     xp -= req;
     level += 1;
-    req = xpForLevel(level, curve);
+    if (preloadedTable && level <= CACHE_LEVEL_LIMIT) {
+      req = preloadedTable[level];
+      if (req === 0) {
+        req = computeXpForLevelRaw(level, curve);
+        preloadedTable[level] = req;
+      }
+    } else {
+      req = xpForLevel(level, curve);
+    }
   }
 
   target.level = level;

@@ -61,7 +61,25 @@ export const EQUIP_SLOTS: readonly EquipSlotId[] = [
   'talisman',
 ];
 
-export const TOOL_BELT_SLOTS = ['axe', 'pickaxe', 'hammer', 'spit'] as const;
+export const TOOL_BELT_SLOTS = [
+  'axe',
+  'pickaxe',
+  'hammer',
+  'spit',
+  'chisel',
+  'rod',
+  'hoe',
+  'shears',
+  'sickle',
+  'knife',
+  'snare',
+  'crowbar',
+  'net',
+  'smoker',
+  'saw',
+  'mortar',
+  'tongs',
+] as const;
 
 export interface DerivedCharacterStats {
   hp: number;

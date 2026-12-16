@@ -3,11 +3,10 @@ import {
   AlertTriangle,
   Anvil,
   CheckCircle2,
-  Flame,
   GitBranch,
   Hammer,
   Recycle,
-  Utensils,
+  Search,
   Wrench,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
@@ -42,18 +41,16 @@ interface WorkshopViewProps {
 }
 
 type WorkshopSubTab = 'craft' | 'dag';
-type RecipeFilter = 'all' | 'smelting' | 'gear' | 'tools' | 'cooking';
+type RecipeKindFilter = 'all' | 'refined' | 'equipment' | 'tool' | 'consumable';
 
-function matchesRecipeFilter(recipe: RecipeDef, filter: RecipeFilter): boolean {
+function matchesRecipeKindFilter(recipe: RecipeDef, filter: RecipeKindFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'cooking') return recipe.skillId === 'cooking';
-  if (filter === 'smelting') return recipe.stationReq?.stationId === 'station_smelter';
-  if (filter === 'tools') {
-    const outDef = contentRegistry.items.get(recipe.outputs[0]?.itemId ?? '');
-    return outDef?.kind === 'tool';
-  }
   const outDef = contentRegistry.items.get(recipe.outputs[0]?.itemId ?? '');
-  return outDef?.kind === 'equipment';
+  if (!outDef) return false;
+  if (filter === 'refined') {
+    return outDef.kind === 'refined' || outDef.kind === 'component';
+  }
+  return outDef.kind === filter;
 }
 
 export function WorkshopView({
@@ -63,13 +60,39 @@ export function WorkshopView({
   onJumpToSkillAction,
 }: WorkshopViewProps) {
   const [subTab, setSubTab] = useState<WorkshopSubTab>('craft');
-  const [recipeFilter, setRecipeFilter] = useState<RecipeFilter>('all');
+  const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>('all');
+  const [recipeSkillFilter, setRecipeSkillFilter] = useState<'all' | ContentId>('all');
+  const [recipeSearch, setRecipeSearch] = useState('');
 
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
   const allRecipes = useMemo(() => contentRegistry.recipes.all(), []);
-  const filteredRecipes = useMemo(
-    () => allRecipes.filter((r) => matchesRecipeFilter(r, recipeFilter)),
-    [allRecipes, recipeFilter]
+  const craftingSkills = useMemo(() => {
+    const skillIds = new Set<ContentId>();
+    for (const r of allRecipes) skillIds.add(r.skillId);
+    return contentRegistry.skills.all().filter((s) => skillIds.has(s.id));
+  }, [allRecipes]);
+
+  const filteredRecipes = useMemo(() => {
+    const q = recipeSearch.trim().toLowerCase();
+    return allRecipes.filter((r) => {
+      if (recipeSkillFilter !== 'all' && r.skillId !== recipeSkillFilter) return false;
+      if (!matchesRecipeKindFilter(r, recipeKindFilter)) return false;
+      if (!q) return true;
+      const name = contentRegistry.strings.t(r.nameKey).toLowerCase();
+      return name.includes(q) || r.skillId.toLowerCase().includes(q) || r.id.toLowerCase().includes(q);
+    });
+  }, [allRecipes, recipeSkillFilter, recipeKindFilter, recipeSearch]);
+
+  const sortedToolSlots = useMemo(() => {
+    return [...TOOL_BELT_SLOTS].sort((a, b) => {
+      const hasA = activeChar.toolBelt[a] ? 0 : 1;
+      const hasB = activeChar.toolBelt[b] ? 0 : 1;
+      return hasA - hasB;
+    });
+  }, [activeChar.toolBelt]);
+  const equippedToolCount = useMemo(
+    () => TOOL_BELT_SLOTS.filter((slot) => !!activeChar.toolBelt[slot]).length,
+    [activeChar.toolBelt]
   );
 
   const inventoryCounts = useMemo(() => {
@@ -99,7 +122,8 @@ export function WorkshopView({
         <div>
           <h2 className="font-display text-lg font-bold">Workshop</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Global stations, 4-tier Copper → Steel forging, tool upkeep, and dependency graph
+            {allStations.length} global stations, {craftingSkills.length} artisan professions, T1–T6
+            crafting chains, tool upkeep, and dependency graph
           </p>
         </div>
         <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
@@ -144,7 +168,9 @@ export function WorkshopView({
             <div className="flex items-center gap-2">
               <Anvil className="h-5 w-5 text-[var(--accent-gold)]" />
               <div>
-                <h3 className="font-display text-base font-bold">Workshop Stations</h3>
+                <h3 className="font-display text-base font-bold">
+                  Workshop Stations ({allStations.length})
+                </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   Account-wide unlocks that raise crafting Quality Score and unlock higher-tier
                   recipes
@@ -152,7 +178,7 @@ export function WorkshopView({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[380px] overflow-y-auto pr-1">
               {allStations.map((st) => {
                 const currentTier = saveState.account.workshopStations[st.id] ?? 0;
                 const nextTierDef = st.tiers.find((t) => t.tier === currentTier + 1);
@@ -165,12 +191,6 @@ export function WorkshopView({
                     (m) => (inventoryCounts.get(m.itemId) ?? 0) >= m.quantity
                   );
                 const canUpgrade = !!nextTierDef && canAffordGold && hasMaterials;
-                const StationIcon =
-                  st.id === 'station_smelter'
-                    ? Flame
-                    : st.id === 'station_hearth'
-                      ? Utensils
-                      : Anvil;
 
                 return (
                   <div
@@ -179,11 +199,15 @@ export function WorkshopView({
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-bold flex items-center gap-1.5">
-                          <StationIcon className="h-4 w-4 text-[var(--accent-gold)]" />
-                          {contentRegistry.strings.t(st.nameKey)}
+                        <span className="font-display text-sm font-bold flex items-center gap-2 min-w-0">
+                          <AssetCrest
+                            imageKey={st.imageKey}
+                            alt={contentRegistry.strings.t(st.nameKey)}
+                            sizeClass="w-7 h-7"
+                          />
+                          <span className="truncate">{contentRegistry.strings.t(st.nameKey)}</span>
                         </span>
-                        <span className="text-xs font-mono-num text-[var(--accent-gold)]">
+                        <span className="text-xs font-mono-num text-[var(--accent-gold)] shrink-0">
                           Tier {currentTier}/{st.tiers.length}
                         </span>
                       </div>
@@ -243,38 +267,66 @@ export function WorkshopView({
           <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-base font-bold">Recipes</h3>
+                <h3 className="font-display text-base font-bold">
+                  Recipes ({filteredRecipes.length}/{allRecipes.length})
+                </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   Quality Score scales tier output up to the material ceiling
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'smelting', label: 'Smelting' },
-                    { id: 'gear', label: 'Gear' },
-                    { id: 'tools', label: 'Tools' },
-                    { id: 'cooking', label: 'Cooking' },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setRecipeFilter(f.id)}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold ${
-                      recipeFilter === f.id
-                        ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[160px] flex-1 sm:flex-initial">
+                  <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    aria-label="Search recipes"
+                    value={recipeSearch}
+                    onChange={(e) => setRecipeSearch(e.target.value)}
+                    placeholder="Search recipes..."
+                    className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs"
+                  />
+                </div>
+                <select
+                  aria-label="Filter recipes by profession"
+                  value={recipeSkillFilter}
+                  onChange={(e) => setRecipeSkillFilter(e.target.value)}
+                  className="min-h-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+                >
+                  <option value="all">All Professions ({craftingSkills.length})</option>
+                  {craftingSkills.map((sk) => (
+                    <option key={sk.id} value={sk.id}>
+                      {contentRegistry.strings.t(sk.nameKey)}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'refined', label: 'Refined' },
+                      { id: 'equipment', label: 'Gear' },
+                      { id: 'tool', label: 'Tools' },
+                      { id: 'consumable', label: 'Consumables' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setRecipeKindFilter(f.id)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold ${
+                        recipeKindFilter === f.id
+                          ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1">
               {filteredRecipes.map((rec) => {
                 const status = getRecipeBlockingStatus(
                   rec,
@@ -404,15 +456,19 @@ export function WorkshopView({
             <div className="flex items-center gap-2">
               <Wrench className="h-5 w-5 text-[var(--accent-gold)]" />
               <div>
-                <h3 className="font-display text-base font-bold">Tool Belt &amp; Salvage Bench</h3>
+                <h3 className="font-display text-base font-bold">
+                  Tool Belt ({equippedToolCount}/{TOOL_BELT_SLOTS.length} Equipped) &amp; Salvage
+                  Bench
+                </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Maintain crafted tools and reclaim ingots from surplus gear
+                  Maintain crafted tools across all gathering &amp; artisan professions and reclaim
+                  materials from surplus gear
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {TOOL_BELT_SLOTS.map((toolType) => {
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+              {sortedToolSlots.map((toolType) => {
                 const inst = activeChar.toolBelt[toolType];
                 const itemDef = inst ? contentRegistry.items.get(inst.itemId) : undefined;
                 const toolDef = inst
