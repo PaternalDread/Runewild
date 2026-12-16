@@ -1,0 +1,301 @@
+{
+  "manifestVersion": 1,
+  "deprecatedAliases": {
+    "combat": "attack"
+  },
+  "shippedIds": {
+    "skills": [
+      "woodcutting",
+      "mining",
+      "smithing",
+      "cooking",
+      "attack",
+      "strength",
+      "defense",
+      "constitution"
+    ],
+    "actions": [
+      "act_chop_birch",
+      "act_chop_oak",
+      "act_mine_copper",
+      "act_mine_tin",
+      "act_mine_iron",
+      "act_smelt_copper_bar",
+      "act_forge_copper_blade",
+      "act_cook_hearth_ration",
+      "act_drill_attack_stance",
+      "act_drill_strength_lifts",
+      "act_drill_defense_guard",
+      "act_drill_constitution_endurance"
+    ],
+    "masteries": [
+      "mast_chop_birch",
+      "mast_chop_oak",
+      "mast_mine_copper",
+      "mast_mine_tin",
+      "mast_mine_iron",
+      "mast_smelt_copper",
+      "mast_forge_copper_blade",
+      "mast_cook_ration",
+      "mast_drill_attack",
+      "mast_drill_strength",
+      "mast_drill_defense",
+      "mast_drill_constitution",
+      "mast_recipe_charcoal_from_birch",
+      "mast_recipe_charcoal_from_oak",
+      "mast_recipe_copper_ingot",
+      "mast_recipe_copper_blade",
+      "mast_recipe_copper_axe",
+      "mast_recipe_copper_pickaxe",
+      "mast_recipe_copper_hammer",
+      "mast_recipe_copper_spit",
+      "mast_recipe_bronze_ingot",
+      "mast_recipe_bronze_blade",
+      "mast_recipe_bronze_pickaxe",
+      "mast_recipe_iron_ingot",
+      "mast_recipe_iron_cuirass",
+      "mast_recipe_iron_axe",
+      "mast_recipe_iron_pickaxe",
+      "mast_recipe_iron_hammer",
+      "mast_recipe_iron_spit",
+      "mast_recipe_steel_ingot",
+      "mast_recipe_steel_longsword",
+      "mast_recipe_steel_pickaxe",
+      "mast_recipe_runeforged_blade",
+      "mast_recipe_birch_tonic",
+      "mast_recipe_hearth_ration"
+    ],
+    "milestones": [
+      "ms_woodcutting_10",
+      "ms_mining_10",
+      "ms_smithing_15",
+      "ms_cooking_10",
+      "ms_attack_10",
+      "ms_strength_10",
+      "ms_defense_10",
+      "ms_constitution_10"
+    ],
+    "passives": [
+      "passive_lumber_camp",
+      "passive_clockwork_mining_rig",
+      "passive_blast_furnace",
+      "passive_hearth_slow_cooker",
+      "passive_sparring_dummy",
+      "passive_stone_lift_rig",
+      "passive_shield_wall_frame",
+      "passive_endurance_march"
+    ],
+    "itemTiers": [
+      "poor",
+      "common",
+      "uncommon",
+      "rare",
+      "epic",
+      "artifact",
+      "transcendent"
+    ],
+    "materials": [
+      "mat_copper",
+      "mat_bronze",
+      "mat_iron",
+      "mat_steel",
+      "mat_silver",
+      "mat_gold",
+      "mat_dusk_iron",
+      "mat_starmetal",
+      "mat_void_ore",
+      "mat_aetherium",
+      "mat_celestial_ore",
+      "mat_worldstone",
+      "mat_birch",
+      "mat_oak",
+      "mat_ash",
+      "mat_yew"
+    ],
+    "items": [
+      "item_birch_log",
+      "item_oak_log",
+      "item_charcoal",
+      "item_birch_sap",
+      "item_copper_ore",
+      "item_tin_ore",
+      "item_iron_ore",
+      "item_copper_ingot",
+      "item_bronze_ingot",
+      "item_iron_ingot",
+      "item_steel_ingot",
+      "item_slag_cinder",
+      "item_copper_axe",
+      "item_iron_axe",
+      "item_copper_pickaxe",
+      "item_bronze_pickaxe",
+      "item_iron_pickaxe",
+      "item_steel_pickaxe",
+      "item_copper_hammer",
+      "item_iron_hammer",
+      "item_copper_spit",
+      "item_iron_spit",
+      "item_copper_blade",
+      "item_bronze_blade",
+      "item_iron_cuirass",
+      "item_steel_longsword",
+      "item_runeforged_blade",
+      "item_wooden_buckler",
+      "item_oak_tower_shield",
+      "item_apprentice_wand",
+      "item_copper_helm",
+      "item_copper_greaves",
+      "item_leather_gloves",
+      "item_iron_boots",
+      "item_copper_ring",
+      "item_valerian_amulet",
+      "item_runic_talisman",
+      "item_dweorg_forge_ring",
+      "item_raw_venison",
+      "item_birch_tonic",
+      "item_hearth_ration",
+      "item_charred_scraps"
+    ],
+    "tools": [
+      "tool_copper_axe",
+      "tool_iron_axe",
+      "tool_copper_pickaxe",
+      "tool_bronze_pickaxe",
+      "tool_iron_pickaxe",
+      "tool_steel_pickaxe",
+      "tool_copper_hammer",
+      "tool_iron_hammer",
+      "tool_copper_spit",
+      "tool_iron_spit"
+    ],
+    "shops": [
+      "shop_oakhaven_outfitter"
+    ],
+    "stations": [
+      "station_smelter",
+      "station_forge",
+      "station_hearth"
+    ],
+    "recipes": [
+      "recipe_charcoal_from_birch",
+      "recipe_charcoal_from_oak",
+      "recipe_copper_ingot",
+      "recipe_copper_blade",
+      "recipe_copper_axe",
+      "recipe_copper_pickaxe",
+      "recipe_copper_hammer",
+      "recipe_copper_spit",
+      "recipe_bronze_ingot",
+      "recipe_bronze_blade",
+      "recipe_bronze_pickaxe",
+      "recipe_iron_ingot",
+      "recipe_iron_cuirass",
+      "recipe_iron_axe",
+      "recipe_iron_pickaxe",
+      "recipe_iron_hammer",
+      "recipe_iron_spit",
+      "recipe_steel_ingot",
+      "recipe_steel_longsword",
+      "recipe_steel_pickaxe",
+      "recipe_runeforged_blade",
+      "recipe_birch_tonic",
+      "recipe_hearth_ration"
+    ],
+    "races": [
+      "valeri",
+      "dweorg"
+    ],
+    "classes": [
+      "warrior",
+      "mage"
+    ],
+    "resources": [
+      "stamina",
+      "resolve",
+      "mana"
+    ],
+    "abilities": [
+      "ab_valeri_adapt",
+      "ab_dweorg_stone_form",
+      "ab_warrior_cleave",
+      "ab_warrior_shield_bash",
+      "ab_warrior_battle_cry",
+      "ab_warrior_second_wind",
+      "ab_mage_arcane_bolt",
+      "ab_mage_ember_burn",
+      "ab_mage_frost_ward",
+      "ab_mage_ley_mend",
+      "ab_vanguard_bulwark",
+      "ab_executioner_guillotine",
+      "ab_pyromancer_cinder_nova",
+      "ab_arcanist_ley_surge",
+      "ab_enemy_tusk_gore",
+      "ab_enemy_briar_volley",
+      "ab_enemy_ley_pulse",
+      "ab_enemy_shield_breaker",
+      "ab_enemy_molten_slam"
+    ],
+    "enemies": [
+      "enemy_forest_boar",
+      "enemy_briar_bowman",
+      "enemy_ley_wisp",
+      "enemy_ironcrag_marauder",
+      "boss_slagheart_forgemaster"
+    ],
+    "lootTables": [
+      "lt_forest_boar",
+      "lt_briar_bowman",
+      "lt_ley_wisp",
+      "lt_ironcrag_marauder",
+      "lt_slagheart_boss",
+      "lt_dungeon_armory",
+      "lt_dungeon_vault",
+      "lt_sunken_smeltery_clear"
+    ],
+    "statusEffects": [
+      "st_bleed",
+      "st_stunned",
+      "st_battle_fervor",
+      "st_regeneration",
+      "st_arcane_vulnerability",
+      "st_burn",
+      "st_frost_barrier",
+      "st_chilled",
+      "st_ley_bloom",
+      "st_stone_guard",
+      "st_adaptable_surge",
+      "st_slag_poison",
+      "st_molten_armor",
+      "st_vanguard_aegis",
+      "st_ley_surge"
+    ],
+    "dungeons": [
+      "dungeon_sunken_smeltery"
+    ],
+    "regions": [
+      "oakhaven_reach",
+      "ironcrag_foothills",
+      "runewild_threshold"
+    ],
+    "factions": [
+      "valerian_crown"
+    ],
+    "npcs": [
+      "npc_quartermaster_bren",
+      "npc_elder_torin"
+    ],
+    "dialogues": [
+      "dlg_bren_intro",
+      "dlg_torin_intro"
+    ],
+    "quests": [
+      "quest_oakhaven_provisioning",
+      "quest_ironcrag_cull",
+      "quest_sunken_smeltery"
+    ],
+    "loreEntries": [
+      "lore_kaeldrin_anchor",
+      "lore_the_runewild"
+    ]
+  }
+}

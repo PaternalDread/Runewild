@@ -1,0 +1,385 @@
+import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
+import type { CharacterState, SaveState } from '../types/schema';
+import {
+  BASE_INVENTORY_SLOTS,
+  addItemToContainerWithCap,
+  compactStacksInPlace,
+} from './inventoryRules';
+import { syncEarnedPassiveUnlocksInPlace } from './passives';
+import {
+  CURRENT_CONTENT_VERSION,
+  CURRENT_SCHEMA_VERSION,
+  createInitialSaveState,
+} from './stateFactory';
+
+export interface MigrationResult {
+  ok: boolean;
+  state?: SaveState;
+  migratedFromVersion?: number;
+  error?: string;
+}
+
+export interface ImportSaveResult {
+  ok: boolean;
+  state?: SaveState;
+  migratedFromVersion?: number;
+  error?: string;
+}
+
+export function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function canonicalizeValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map(canonicalizeValue);
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+      const v = (val as Record<string, unknown>)[k];
+      if (v !== undefined) {
+        out[k] = canonicalizeValue(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+export function computeSaveChecksum(state: SaveState): string {
+  return fnv1aHex(JSON.stringify(canonicalizeValue(state)));
+}
+
+function dedupeCombatLogInline(
+  entries: NonNullable<CharacterState['combatState']>['summaryLog']
+): NonNullable<CharacterState['combatState']>['summaryLog'] {
+  const seen = new Set<string>();
+  const out: NonNullable<CharacterState['combatState']>['summaryLog'] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e || !e.id || seen.has(e.id)) continue;
+    seen.add(e.id);
+    out.push(e);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+export function migrateV1ToV2(
+  raw: Record<string, unknown>,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const clone = JSON.parse(JSON.stringify(raw)) as SaveState;
+  const fallback = createInitialSaveState({ seed: 20261215, skipFirstRunModal: true });
+
+  clone.schemaVersion = CURRENT_SCHEMA_VERSION;
+  clone.contentVersion = CURRENT_CONTENT_VERSION;
+  clone.saveId = typeof clone.saveId === 'string' && clone.saveId ? clone.saveId : fallback.saveId;
+  clone.totalTicks = Number.isFinite(clone.totalTicks) ? Math.max(0, clone.totalTicks) : 0;
+  clone.lastSavedAtEpochMs = Number.isFinite(clone.lastSavedAtEpochMs)
+    ? Math.max(0, clone.lastSavedAtEpochMs)
+    : 0;
+  clone.activeDialogue = clone.activeDialogue ?? null;
+
+  clone.account = {
+    ...fallback.account,
+    ...(clone.account ?? {}),
+    hasCompletedFirstRunCreation:
+      clone.account?.hasCompletedFirstRunCreation ?? true,
+    unlockedClassIds: clone.account?.unlockedClassIds?.length
+      ? clone.account.unlockedClassIds
+      : ['warrior', 'mage'],
+    workshopStations: clone.account?.workshopStations ?? {},
+    discoveredLoreIds: clone.account?.discoveredLoreIds ?? [],
+    masteryTracks: clone.account?.masteryTracks ?? {},
+    nextCombatLogSeq: clone.account?.nextCombatLogSeq ?? 0,
+  };
+
+  clone.world = {
+    ...fallback.world,
+    ...(clone.world ?? {}),
+    storyFlags: clone.world?.storyFlags ?? {},
+    anchorRegionStates: clone.world?.anchorRegionStates ?? { oakhaven_reach: 'prosperous' },
+  };
+
+  clone.settings = {
+    ...fallback.settings,
+    ...(clone.settings ?? {}),
+    dismissedTipIds: Array.isArray(clone.settings?.dismissedTipIds)
+      ? clone.settings.dismissedTipIds
+      : [],
+    notifications: {
+      ...fallback.settings.notifications,
+      ...(clone.settings?.notifications ?? {}),
+    },
+  };
+
+  clone.sharedBank = {
+    maxSlots: clone.sharedBank?.maxSlots ?? 40,
+    tabs: clone.sharedBank?.tabs?.length ? clone.sharedBank.tabs : ['General', 'Materials', 'Gear'],
+    items: Array.isArray(clone.sharedBank?.items) ? clone.sharedBank.items : [],
+  };
+  clone.overflowStash = Array.isArray(clone.overflowStash) ? clone.overflowStash : [];
+
+  compactStacksInPlace(clone.sharedBank.items, registry, clone.account, 'bank');
+  compactStacksInPlace(clone.overflowStash, registry, clone.account, 'ovf');
+
+  let maxLogSeq = clone.account.nextCombatLogSeq ?? 0;
+  let spilledDuringMigration = false;
+  for (const ch of Object.values(clone.characters)) {
+    if (!ch) continue;
+    // Resolve deprecated 'combat' skill alias if present in pre-M2 snapshots
+    if (ch.skills && 'combat' in ch.skills && !ch.skills.attack) {
+      ch.skills.attack = ch.skills.combat;
+    }
+    if (ch.skills && 'combat' in ch.skills) {
+      delete ch.skills.combat;
+    }
+    for (const sk of registry.skills.all()) {
+      if (!ch.skills[sk.id]) {
+        ch.skills[sk.id] = { level: 1, xp: 0 };
+      }
+    }
+    ch.classLevels = ch.classLevels ?? { [ch.classId]: { level: 1, xp: 0 } };
+    if (!ch.classLevels[ch.classId]) {
+      ch.classLevels[ch.classId] = { level: 1, xp: 0 };
+    }
+    ch.factionReputation = ch.factionReputation ?? { valerian_crown: 0 };
+    ch.factionTokens = ch.factionTokens ?? { valerian_crown: 0 };
+    ch.npcStanding = ch.npcStanding ?? {};
+    ch.activeQuests = ch.activeQuests ?? {};
+    ch.completedQuestIds = ch.completedQuestIds ?? [];
+    ch.failedQuestIds = ch.failedQuestIds ?? [];
+    ch.equipment = ch.equipment ?? {};
+    ch.toolBelt = ch.toolBelt ?? {};
+    ch.inventory = Array.isArray(ch.inventory) ? ch.inventory : [];
+    ch.actionQueue = ch.actionQueue ?? [];
+    ch.passiveSlots = ch.passiveSlots ?? fallback.characters.char_primary.passiveSlots;
+    ch.unlockedPassiveIds = Array.isArray(ch.unlockedPassiveIds) ? ch.unlockedPassiveIds : [];
+
+    // Preserve any pre-patch actively assigned passive slot/activity so players never lose running automation
+    for (const slot of ch.passiveSlots) {
+      if (slot.passiveId) {
+        slot.unlocked = true;
+        if (!ch.unlockedPassiveIds.includes(slot.passiveId)) {
+          ch.unlockedPassiveIds.push(slot.passiveId);
+        }
+      }
+    }
+    // Auto-grant earned passive slots and activities from existing total skill levels, class levels, and completed quests
+    syncEarnedPassiveUnlocksInPlace(ch, clone.world, registry);
+
+    // Auto-compact legacy unstacked inventory bloat (e.g. 3,209+ identical gear stacks)
+    compactStacksInPlace(ch.inventory, registry, clone.account, 'inst');
+
+    // Enforce 40-slot Carried Inventory cap on migration with zero item loss (Bank -> Overflow Stash)
+    if (ch.inventory.length > BASE_INVENTORY_SLOTS) {
+      const excess = ch.inventory.splice(BASE_INVENTORY_SLOTS);
+      for (const extra of excess) {
+        const bankTry = addItemToContainerWithCap({
+          items: clone.sharedBank.items,
+          spec: {
+            itemId: extra.itemId,
+            tier: extra.tier,
+            quantity: extra.quantity,
+            durability: extra.durability,
+            maxDurability: extra.maxDurability,
+            enchantmentIds: extra.enchantmentIds,
+            uniqueEffectId: extra.uniqueEffectId,
+            upgradeLevel: extra.upgradeLevel,
+            locked: extra.locked,
+          },
+          maxSlots: clone.sharedBank.maxSlots,
+          account: clone.account,
+          idPrefix: 'bank',
+          registry,
+        });
+        if (bankTry.remainderQty > 0) {
+          addItemToContainerWithCap({
+            items: clone.overflowStash,
+            spec: {
+              itemId: extra.itemId,
+              tier: extra.tier,
+              quantity: bankTry.remainderQty,
+              durability: extra.durability,
+              maxDurability: extra.maxDurability,
+              enchantmentIds: extra.enchantmentIds,
+              uniqueEffectId: extra.uniqueEffectId,
+              upgradeLevel: extra.upgradeLevel,
+              locked: extra.locked,
+            },
+            maxSlots: undefined,
+            account: clone.account,
+            idPrefix: 'ovf',
+            registry,
+          });
+          spilledDuringMigration = true;
+        }
+      }
+    }
+
+    if (ch.activeTask?.targetId) {
+      ch.activeTask.targetId = registry.resolveId(ch.activeTask.targetId);
+    }
+    if (ch.combatState) {
+      ch.combatState.usedOncePerCombatAbilityIds =
+        ch.combatState.usedOncePerCombatAbilityIds ?? [];
+      ch.combatState.summaryLog = dedupeCombatLogInline(ch.combatState.summaryLog ?? []);
+      maxLogSeq = Math.max(
+        maxLogSeq,
+        ch.combatState.nextLogSeq ?? 0,
+        ch.combatState.summaryLog.length
+      );
+      ch.combatState.nextLogSeq = maxLogSeq;
+    }
+  }
+  clone.account.nextCombatLogSeq = maxLogSeq;
+  if (spilledDuringMigration || clone.overflowStash.length > 0) {
+    clone.account.needsOverflowResolutionModal =
+      clone.account.needsOverflowResolutionModal ?? spilledDuringMigration;
+  }
+
+  return clone;
+}
+
+export function migrateSaveState(
+  raw: unknown,
+  registry: ContentRegistry = contentRegistry
+): MigrationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Save payload is not a valid object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const version = obj.schemaVersion;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+    return { ok: false, error: 'Invalid or missing schemaVersion.' };
+  }
+  if (version > CURRENT_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `Incompatible future schemaVersion v${version} (supported max v${CURRENT_SCHEMA_VERSION}).`,
+    };
+  }
+  if (
+    !obj.characters ||
+    typeof obj.characters !== 'object' ||
+    typeof obj.activeCharacterId !== 'string' ||
+    !(obj.activeCharacterId in (obj.characters as Record<string, unknown>))
+  ) {
+    return { ok: false, error: 'Save payload is missing active character records.' };
+  }
+  if (
+    !Array.isArray(obj.rngState) ||
+    obj.rngState.length !== 4 ||
+    obj.rngState.some((n) => typeof n !== 'number' || !Number.isFinite(n))
+  ) {
+    return { ok: false, error: 'Save payload has invalid PRNG state tuple.' };
+  }
+
+  let current = obj;
+  if (version === 1) {
+    const upgraded = migrateV1ToV2(current, registry);
+    return { ok: true, state: upgraded, migratedFromVersion: 1 };
+  }
+
+  // v2 normalization/validation pass
+  const normalized = migrateV1ToV2(current, registry);
+  return { ok: true, state: normalized, migratedFromVersion: version };
+}
+
+const B64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_ALPHABET[(triplet >> 18) & 0x3f];
+    out += B64_ALPHABET[(triplet >> 12) & 0x3f];
+    out += i + 1 < bytes.length ? B64_ALPHABET[(triplet >> 6) & 0x3f] : '=';
+    out += i + 2 < bytes.length ? B64_ALPHABET[triplet & 0x3f] : '=';
+  }
+  return out;
+}
+
+function base64ToUtf8(b64: string): string | null {
+  const clean = b64.trim();
+  if (!clean || clean.length % 4 !== 0) return null;
+  const rev = new Map<string, number>();
+  for (let i = 0; i < B64_ALPHABET.length; i++) {
+    rev.set(B64_ALPHABET[i], i);
+  }
+
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = rev.get(clean[i]);
+    const c1 = rev.get(clean[i + 1]);
+    const p2 = clean[i + 2];
+    const p3 = clean[i + 3];
+    if (c0 === undefined || c1 === undefined) return null;
+    const c2 = p2 === '=' ? 0 : rev.get(p2);
+    const c3 = p3 === '=' ? 0 : rev.get(p3);
+    if (c2 === undefined || c3 === undefined) return null;
+    const triplet = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    bytes.push((triplet >> 16) & 0xff);
+    if (p2 !== '=') bytes.push((triplet >> 8) & 0xff);
+    if (p3 !== '=') bytes.push(triplet & 0xff);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+  } catch {
+    return null;
+  }
+}
+
+export const EXPORT_PREFIX = 'RW1';
+
+export function exportSaveToString(state: SaveState): string {
+  const json = JSON.stringify(state);
+  const checksum = fnv1aHex(json);
+  const payload = utf8ToBase64(json);
+  return `${EXPORT_PREFIX}:${checksum}:${payload}`;
+}
+
+export function importSaveFromString(
+  rawToken: string,
+  registry: ContentRegistry = contentRegistry
+): ImportSaveResult {
+  const trimmed = rawToken.trim();
+  const parts = trimmed.split(':');
+  if (parts.length !== 3 || parts[0] !== EXPORT_PREFIX) {
+    return { ok: false, error: 'Unrecognized save format. Expected RW1:<checksum>:<payload>.' };
+  }
+  const [, expectedChecksum, b64] = parts;
+  if (!/^[0-9a-f]{8}$/i.test(expectedChecksum)) {
+    return { ok: false, error: 'Malformed export checksum.' };
+  }
+  const json = base64ToUtf8(b64);
+  if (!json) {
+    return { ok: false, error: 'Corrupted base64 save payload.' };
+  }
+  const actualChecksum = fnv1aHex(json);
+  if (actualChecksum.toLowerCase() !== expectedChecksum.toLowerCase()) {
+    return {
+      ok: false,
+      error: `Checksum mismatch (expected ${expectedChecksum}, got ${actualChecksum}). Save may be tampered or truncated.`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return { ok: false, error: 'Save JSON failed to parse.' };
+  }
+  return migrateSaveState(parsed, registry);
+}

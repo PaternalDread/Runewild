@@ -1,0 +1,2014 @@
+import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
+import type {
+  AccountState,
+  BulkActionFilter,
+  CharacterState,
+  ContentId,
+  EquipSlotId,
+  ItemDef,
+  ItemInstance,
+  ItemSortMode,
+  ItemTierId,
+  RngStateTuple,
+  SaveState,
+  ShopDef,
+  ShopStockEntry,
+  SimEvent,
+} from '../types/schema';
+import { computeRepairCost, computeSalvageOutputs } from './crafting';
+import {
+  AUTO_EQUIP_AUTOMATION_ID,
+  AUTO_EQUIP_UNLOCK_REQUIREMENTS,
+  BASE_INVENTORY_SLOTS,
+  addItemToContainerWithCap,
+  allocateInstanceId,
+  canFitItemsInContainer,
+  canUnlockAutoEquipAutomation,
+  compactStacksInPlace,
+  compareCandidateTieBreak,
+  isItemProtectedFromBulk,
+  isToolTypeLockedByActiveOrPassive,
+  previewBulkSalvage,
+  previewBulkSell,
+  routeItemWithSpillover,
+  scoreEquipmentForCharacter,
+  scoreToolInstance,
+  type IncomingItemSpec,
+} from './inventoryRules';
+import { findEquippedTool, getTierRank } from './itemTiers';
+import {
+  computeRaceClassStatBonuses,
+  getDefaultResourcesForClass,
+  getDefaultSlottedAbilitiesForClass,
+  getRacialRuleValue,
+  getStarterKitForClass,
+} from './raceClass';
+import { nextFloatInPlace } from './rng';
+import { addItemToInventory, checkMilestonesForSkill, hasInventoryInputs } from './skills';
+import { createInitialCharacter } from './stateFactory';
+import { applyXpGainInPlace } from './xp';
+
+export const EQUIP_SLOTS: readonly EquipSlotId[] = [
+  'weapon',
+  'offhand',
+  'head',
+  'chest',
+  'legs',
+  'hands',
+  'feet',
+  'ring',
+  'amulet',
+  'talisman',
+];
+
+export const TOOL_BELT_SLOTS = ['axe', 'pickaxe', 'hammer', 'spit'] as const;
+
+export interface DerivedCharacterStats {
+  hp: number;
+  maxHp: number;
+  attack: number;
+  strength: number;
+  defense: number;
+  armor: number;
+  magicPower: number;
+  luck: number;
+  effectiveAttackPower: number;
+  effectiveDefenseRating: number;
+  equippedCount: number;
+  brokenEquippedSlots: EquipSlotId[];
+  toolBeltSummary: Record<
+    string,
+    {
+      itemId: ContentId;
+      tier: ItemTierId;
+      toolTier: number;
+      speedBonusPct: number;
+      qsBonus: number;
+      durability: number;
+      maxDurability: number;
+    } | null
+  >;
+}
+
+export interface EquipCheckResult {
+  canEquip: boolean;
+  reason?: string;
+}
+
+export function allocateInstanceSeq(account: AccountState): number {
+  const next = (account.nextInstanceSeq ?? 100) + 1;
+  account.nextInstanceSeq = next;
+  return next;
+}
+
+export function isToolTypeLockedByActiveCycle(
+  character: CharacterState,
+  toolType: string
+): boolean {
+  if (character.activeTask.kind === 'idle' || !character.activeTask.actionSnapshot) {
+    return false;
+  }
+  const snap = character.activeTask.actionSnapshot;
+  return snap.toolType === toolType && (snap.minToolTierReq ?? 0) > 0;
+}
+
+/**
+ * 7-tier item value formula:
+ * ItemDef.baseValue * ItemTierDef.valueMult * materialValueMult
+ */
+export function computeItemUnitValue(
+  itemId: ContentId,
+  tierId: ItemTierId,
+  registry: ContentRegistry = contentRegistry
+): number {
+  const itemDef = registry.items.get(itemId);
+  if (!itemDef) return 1;
+  const tierDef = registry.itemTiers.get(tierId);
+  const matDef = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
+  const materialValueMult = matDef
+    ? matDef.awakeningScale?.valueMult ?? 1 + (matDef.tierIndex - 1) * 0.15
+    : 1;
+  return Math.max(
+    1,
+    Math.round(itemDef.baseValue * (tierDef?.valueMult ?? 1) * materialValueMult)
+  );
+}
+
+export function getAppraisalSellMultiplier(
+  character: CharacterState,
+  shop: ShopDef,
+  registry: ContentRegistry = contentRegistry
+): number {
+  const appraisalLevel = character.skills.appraisal?.level ?? 1;
+  const appraisalBonus = Math.min(0.4, Math.max(0, appraisalLevel - 1) * 0.005);
+  const diplomatPct = getRacialRuleValue(character, 'diplomat_appraisal', 'sellAppraisalPct', registry) / 100;
+  const rawSell = shop.sellPriceMult * (1 + appraisalBonus + diplomatPct);
+  // Guarantee sell price stays strictly below buy price so buy/sell arbitrage cannot occur.
+  return Math.max(0.05, Math.min(shop.buyPriceMult - 0.05, rawSell));
+}
+
+export function computeShopBuyPrice(
+  shop: ShopDef,
+  entry: ShopStockEntry,
+  registry: ContentRegistry = contentRegistry
+): number {
+  if (entry.priceOverride !== undefined) {
+    return Math.max(1, Math.round(entry.priceOverride));
+  }
+  const unitVal = computeItemUnitValue(entry.itemId, entry.tier, registry);
+  return Math.max(1, Math.ceil(unitVal * shop.buyPriceMult));
+}
+
+export function computeShopSellPrice(
+  shop: ShopDef,
+  inst: ItemInstance,
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): number {
+  const unitVal = computeItemUnitValue(inst.itemId, inst.tier, registry);
+  const durRatio =
+    inst.maxDurability && inst.maxDurability > 0 && inst.durability !== undefined
+      ? Math.max(0.25, inst.durability / inst.maxDurability)
+      : 1;
+  return Math.max(
+    1,
+    Math.floor(unitVal * getAppraisalSellMultiplier(character, shop, registry) * durRatio)
+  );
+}
+
+export function checkEquipEligibility(
+  itemDef: ItemDef,
+  inst: ItemInstance,
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): EquipCheckResult {
+  if (itemDef.kind !== 'equipment' || !itemDef.equipSlot) {
+    return { canEquip: false, reason: 'Item is not equippable gear.' };
+  }
+  if (itemDef.baseDurability > 0 && (inst.durability ?? itemDef.baseDurability) <= 0) {
+    return { canEquip: false, reason: 'Broken gear cannot be equipped until repaired.' };
+  }
+  if (itemDef.allowedClassIds && itemDef.allowedClassIds.length > 0) {
+    if (!itemDef.allowedClassIds.includes(character.classId)) {
+      return {
+        canEquip: false,
+        reason: `Requires class: ${itemDef.allowedClassIds.join(' / ')}.`,
+      };
+    }
+  }
+  if (itemDef.allowedRaceIds && itemDef.allowedRaceIds.length > 0) {
+    if (!itemDef.allowedRaceIds.includes(character.raceId)) {
+      return {
+        canEquip: false,
+        reason: `Requires race: ${itemDef.allowedRaceIds.join(' / ')}.`,
+      };
+    }
+  }
+  if (itemDef.requiredSkillLevels) {
+    for (const req of itemDef.requiredSkillLevels) {
+      const lvl = character.skills[req.skillId]?.level ?? 1;
+      if (lvl < req.level) {
+        return {
+          canEquip: false,
+          reason: `Requires ${req.skillId} Lv ${req.level}.`,
+        };
+      }
+    }
+  }
+
+  // Evaluate ClassDef weapon/armor rules automatically once M8 populates classes
+  const classDef = registry.classes.get(character.classId);
+  if (classDef) {
+    if (itemDef.weaponClass === 'shield' && !classDef.allowShield) {
+      return { canEquip: false, reason: `${character.classId} cannot wield shields.` };
+    }
+    if (
+      itemDef.weaponClass &&
+      itemDef.weaponClass !== 'shield' &&
+      !classDef.allowedWeaponClasses.includes(itemDef.weaponClass)
+    ) {
+      return {
+        canEquip: false,
+        reason: `${character.classId} cannot wield ${itemDef.weaponClass}.`,
+      };
+    }
+    if (itemDef.armorWeight && !classDef.allowedArmorWeights.includes(itemDef.armorWeight)) {
+      return {
+        canEquip: false,
+        reason: `${character.classId} cannot wear ${itemDef.armorWeight} armor.`,
+      };
+    }
+  }
+
+  return { canEquip: true };
+}
+
+export function computeCharacterDerivedStats(
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): DerivedCharacterStats {
+  const constitutionLv = character.skills.constitution?.level ?? 1;
+  const attackLv = character.skills.attack?.level ?? 1;
+  const strengthLv = character.skills.strength?.level ?? 1;
+  const defenseLv = character.skills.defense?.level ?? 1;
+
+  let bonusMaxHp = 0;
+  let bonusAttack = 0;
+  let bonusStrength = 0;
+  let bonusDefense = 0;
+  let bonusArmor = 0;
+  let bonusMagic = 0;
+  let bonusLuck = 0;
+  let equippedCount = 0;
+  const brokenEquippedSlots: EquipSlotId[] = [];
+
+  for (const slot of EQUIP_SLOTS) {
+    const inst = character.equipment[slot];
+    if (!inst) continue;
+    const itemDef = registry.items.get(inst.itemId);
+    if (!itemDef) continue;
+    if (inst.maxDurability && inst.maxDurability > 0 && (inst.durability ?? 0) <= 0) {
+      brokenEquippedSlots.push(slot);
+      continue;
+    }
+    equippedCount += 1;
+    const statMult = registry.itemTiers.get(inst.tier)?.statMult ?? 1;
+    bonusAttack += Math.round((itemDef.baseStats.attack ?? 0) * statMult);
+    bonusStrength += Math.round((itemDef.baseStats.strength ?? 0) * statMult);
+    bonusDefense += Math.round((itemDef.baseStats.defense ?? 0) * statMult);
+    bonusArmor += Math.round((itemDef.baseStats.armor ?? 0) * statMult);
+    bonusMagic += Math.round((itemDef.baseStats.magicPower ?? 0) * statMult);
+    bonusLuck += Math.round((itemDef.baseStats.luck ?? 0) * statMult);
+    bonusMaxHp += Math.round((itemDef.baseStats.maxHp ?? 0) * statMult);
+  }
+
+  const rcBonus = computeRaceClassStatBonuses(character, registry);
+  const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp;
+  const attack = attackLv + bonusAttack + rcBonus.attack;
+  const strength = strengthLv + bonusStrength + rcBonus.strength;
+  const defense = defenseLv + bonusDefense + rcBonus.defense;
+  const armor = bonusArmor + rcBonus.armor;
+  const magicPower = bonusMagic + rcBonus.magicPower;
+  const luck = bonusLuck + rcBonus.luck;
+
+  const toolBeltSummary: DerivedCharacterStats['toolBeltSummary'] = {};
+  for (const toolType of TOOL_BELT_SLOTS) {
+    const info = findEquippedTool(character, toolType, registry);
+    if (info) {
+      toolBeltSummary[toolType] = {
+        itemId: info.instance.itemId,
+        tier: info.instance.tier,
+        toolTier: info.toolDef.tier,
+        speedBonusPct: info.toolDef.speedBonusPct,
+        qsBonus: info.toolDef.qsBonus,
+        durability: info.instance.durability ?? info.toolDef.maxDurability,
+        maxDurability: info.instance.maxDurability ?? info.toolDef.maxDurability,
+      };
+    } else {
+      toolBeltSummary[toolType] = null;
+    }
+  }
+
+  return {
+    hp: Math.min(character.hp, maxHp),
+    maxHp,
+    attack,
+    strength,
+    defense,
+    armor,
+    magicPower,
+    luck,
+    effectiveAttackPower: Math.round(attack * 1.1 + strength * 1.25 + magicPower * 0.6),
+    effectiveDefenseRating: Math.round(defense * 1.15 + armor * 1.0),
+    equippedCount,
+    brokenEquippedSlots,
+    toolBeltSummary,
+  };
+}
+
+export function syncCharacterMaxHp(
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): void {
+  const stats = computeCharacterDerivedStats(character, registry);
+  character.maxHp = stats.maxHp;
+  if (character.hp > character.maxHp) {
+    character.hp = character.maxHp;
+  }
+}
+
+export function equipItemOnDraft(params: {
+  instanceId: string;
+  character: CharacterState;
+  account: AccountState;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { instanceId, character, account, registry, events } = params;
+  const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = character.inventory[idx];
+  const itemDef = registry.items.get(inst.itemId);
+  if (!itemDef || !itemDef.equipSlot) return false;
+
+  const eligibility = checkEquipEligibility(itemDef, inst, character, registry);
+  if (!eligibility.canEquip) return false;
+
+  const slot = itemDef.equipSlot;
+  const prevEquipped = character.equipment[slot];
+  const willFreeSlot = inst.quantity <= 1;
+
+  if (prevEquipped && !willFreeSlot) {
+    const canFitPrev = canFitItemsInContainer(
+      character.inventory,
+      [
+        {
+          itemId: prevEquipped.itemId,
+          tier: prevEquipped.tier,
+          quantity: 1,
+          durability: prevEquipped.durability,
+          maxDurability: prevEquipped.maxDurability,
+          enchantmentIds: prevEquipped.enchantmentIds,
+          uniqueEffectId: prevEquipped.uniqueEffectId,
+          upgradeLevel: prevEquipped.upgradeLevel,
+          locked: prevEquipped.locked,
+        },
+      ],
+      BASE_INVENTORY_SLOTS,
+      registry
+    );
+    if (!canFitPrev) {
+      events.push({
+        type: 'INVENTORY_FULL_BLOCKED',
+        action: 'EQUIP_ITEM',
+        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      });
+      return false;
+    }
+  }
+
+  if (willFreeSlot) {
+    character.inventory.splice(idx, 1);
+  } else {
+    inst.quantity -= 1;
+  }
+
+  if (prevEquipped) {
+    addItemToContainerWithCap({
+      items: character.inventory,
+      spec: {
+        itemId: prevEquipped.itemId,
+        tier: prevEquipped.tier,
+        quantity: 1,
+        durability: prevEquipped.durability,
+        maxDurability: prevEquipped.maxDurability,
+        enchantmentIds: prevEquipped.enchantmentIds,
+        uniqueEffectId: prevEquipped.uniqueEffectId,
+        upgradeLevel: prevEquipped.upgradeLevel,
+        locked: prevEquipped.locked,
+      },
+      maxSlots: BASE_INVENTORY_SLOTS,
+      account,
+      idPrefix: 'inst',
+      registry,
+    });
+  }
+
+  const tierDurMult = registry.itemTiers.get(inst.tier)?.durabilityMult ?? 1;
+  const maxDur =
+    inst.maxDurability ??
+    (itemDef.baseDurability > 0
+      ? Math.max(1, Math.round(itemDef.baseDurability * tierDurMult))
+      : undefined);
+
+  const equippedInst: ItemInstance = {
+    ...inst,
+    instanceId: willFreeSlot
+      ? inst.instanceId
+      : allocateInstanceId(account, `inst_${inst.itemId}_${inst.tier}`, character.inventory),
+    quantity: 1,
+    maxDurability: maxDur,
+    durability: inst.durability ?? maxDur,
+  };
+  character.equipment[slot] = equippedInst;
+  syncCharacterMaxHp(character, registry);
+
+  events.push({
+    type: 'ITEM_EQUIPPED',
+    slot,
+    itemId: equippedInst.itemId,
+    tier: equippedInst.tier,
+  });
+  return true;
+}
+
+export function unequipSlotOnDraft(params: {
+  slot: string;
+  isToolSlot: boolean;
+  character: CharacterState;
+  account: AccountState;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { slot, isToolSlot, character, account, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  if (isToolSlot) {
+    if (isToolTypeLockedByActiveOrPassive(character, slot)) {
+      return false;
+    }
+    const existingTool = character.toolBelt[slot];
+    if (!existingTool) return false;
+    const spec: IncomingItemSpec = {
+      itemId: existingTool.itemId,
+      tier: existingTool.tier,
+      quantity: 1,
+      durability: existingTool.durability,
+      maxDurability: existingTool.maxDurability,
+      enchantmentIds: existingTool.enchantmentIds,
+      uniqueEffectId: existingTool.uniqueEffectId,
+      upgradeLevel: existingTool.upgradeLevel,
+      locked: existingTool.locked,
+    };
+    if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+      events.push({
+        type: 'INVENTORY_FULL_BLOCKED',
+        action: 'UNEQUIP_SLOT',
+        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      });
+      return false;
+    }
+    character.toolBelt[slot] = null;
+    addItemToContainerWithCap({
+      items: character.inventory,
+      spec,
+      maxSlots: BASE_INVENTORY_SLOTS,
+      account,
+      idPrefix: 'inst',
+      registry,
+    });
+    events.push({
+      type: 'ITEM_UNEQUIPPED',
+      slot: `tool:${slot}`,
+      itemId: existingTool.itemId,
+    });
+    return true;
+  }
+
+  const existing = character.equipment[slot];
+  if (!existing) return false;
+  const spec: IncomingItemSpec = {
+    itemId: existing.itemId,
+    tier: existing.tier,
+    quantity: 1,
+    durability: existing.durability,
+    maxDurability: existing.maxDurability,
+    enchantmentIds: existing.enchantmentIds,
+    uniqueEffectId: existing.uniqueEffectId,
+    upgradeLevel: existing.upgradeLevel,
+    locked: existing.locked,
+  };
+  if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'UNEQUIP_SLOT',
+      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+    });
+    return false;
+  }
+  character.equipment[slot] = null;
+  addItemToContainerWithCap({
+    items: character.inventory,
+    spec,
+    maxSlots: BASE_INVENTORY_SLOTS,
+    account,
+    idPrefix: 'inst',
+    registry,
+  });
+  syncCharacterMaxHp(character, registry);
+  events.push({
+    type: 'ITEM_UNEQUIPPED',
+    slot,
+    itemId: existing.itemId,
+  });
+  return true;
+}
+
+export function repairEquippedItemOnDraft(params: {
+  slot: EquipSlotId;
+  mode: 'workshop' | 'field_kit';
+  character: CharacterState;
+  rng: RngStateTuple;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { slot, mode, character, rng, registry, events } = params;
+  const inst = character.equipment[slot];
+  if (!inst) return false;
+  const itemDef = registry.items.get(inst.itemId);
+  if (!itemDef || itemDef.baseDurability <= 0) return false;
+
+  const cost = computeRepairCost(itemDef, inst, mode);
+  if (cost.needed <= 0) return false;
+  if (character.carriedGold < cost.goldCost) return false;
+  if (
+    cost.materialItemId &&
+    cost.materialQty > 0 &&
+    !hasInventoryInputs(character.inventory, [
+      { itemId: cost.materialItemId, quantity: cost.materialQty },
+    ])
+  ) {
+    return false;
+  }
+
+  character.carriedGold -= cost.goldCost;
+  if (cost.materialItemId && cost.materialQty > 0) {
+    let rem = cost.materialQty;
+    for (let i = 0; i < character.inventory.length && rem > 0; i++) {
+      const mat = character.inventory[i];
+      if (mat.itemId !== cost.materialItemId) continue;
+      const take = Math.min(rem, mat.quantity);
+      mat.quantity -= take;
+      rem -= take;
+    }
+    for (let i = character.inventory.length - 1; i >= 0; i--) {
+      if (character.inventory[i].quantity <= 0) character.inventory.splice(i, 1);
+    }
+  }
+
+  const maxDur = inst.maxDurability ?? itemDef.baseDurability;
+  let succeeded = true;
+  let restored = cost.needed;
+  if (mode === 'field_kit' && cost.fieldFailChance > 0) {
+    if (nextFloatInPlace(rng) < cost.fieldFailChance) {
+      succeeded = false;
+      restored = Math.max(1, Math.floor(cost.needed * 0.5));
+    }
+  }
+  inst.durability = Math.min(maxDur, (inst.durability ?? 0) + restored);
+  syncCharacterMaxHp(character, registry);
+
+  events.push({
+    type: 'ITEM_REPAIRED',
+    slot,
+    itemId: inst.itemId,
+    restoredDurability: restored,
+    succeeded,
+  });
+  return true;
+}
+
+export function salvageEquippedItemOnDraft(params: {
+  slot: EquipSlotId;
+  character: CharacterState;
+  account: AccountState;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { slot, character, account, registry, events } = params;
+  const inst = character.equipment[slot];
+  if (!inst) return false;
+  const itemDef = registry.items.get(inst.itemId);
+  if (!itemDef) return false;
+
+  const preview = computeSalvageOutputs(itemDef, inst.tier, registry);
+  if (preview.returnedItems.length === 0) return false;
+
+  const incomingSpecs: IncomingItemSpec[] = preview.returnedItems.map((ret) => ({
+    itemId: ret.itemId,
+    tier: 'common',
+    quantity: ret.quantity,
+  }));
+  if (!canFitItemsInContainer(character.inventory, incomingSpecs, BASE_INVENTORY_SLOTS, registry)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'SALVAGE_EQUIPPED_ITEM',
+      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+    });
+    return false;
+  }
+
+  character.equipment[slot] = null;
+  syncCharacterMaxHp(character, registry);
+
+  const totalReturned: { itemId: ContentId; quantity: number }[] = [];
+  for (const ret of preview.returnedItems) {
+    addItemToContainerWithCap({
+      items: character.inventory,
+      spec: { itemId: ret.itemId, tier: 'common', quantity: ret.quantity },
+      maxSlots: BASE_INVENTORY_SLOTS,
+      account,
+      idPrefix: 'inst',
+      registry,
+    });
+    totalReturned.push({ itemId: ret.itemId, quantity: ret.quantity });
+  }
+
+  const skillDef = registry.skills.get(preview.skillId);
+  if (skillDef && preview.xpGained > 0) {
+    let prog = character.skills[preview.skillId];
+    if (!prog) {
+      prog = { level: 1, xp: 0 };
+      character.skills[preview.skillId] = prog;
+    }
+    const xpRes = applyXpGainInPlace(prog, preview.xpGained, skillDef.xpCurve);
+    if (xpRes.leveledUp) {
+      events.push({
+        type: 'SKILL_LEVELED_UP',
+        characterId: character.id,
+        skillId: preview.skillId,
+        oldLevel: xpRes.oldLevel,
+        newLevel: xpRes.newLevel,
+      });
+      checkMilestonesForSkill(preview.skillId, xpRes.newLevel, account, registry, events);
+    }
+  }
+
+  events.push({
+    type: 'ITEM_SALVAGED',
+    itemId: inst.itemId,
+    tier: inst.tier,
+    returnedItems: totalReturned,
+    xpGained: preview.xpGained,
+  });
+  return true;
+}
+
+export function mergeStacksOnList(
+  items: ItemInstance[],
+  registry: ContentRegistry = contentRegistry,
+  account?: AccountState,
+  idPrefix = 'inst'
+): number {
+  return compactStacksInPlace(items, registry, account, idPrefix).mergedCount;
+}
+
+export function splitItemStackOnList(params: {
+  items: ItemInstance[];
+  instanceId: string;
+  splitQty: number;
+  maxSlots?: number;
+  account: AccountState;
+  registry: ContentRegistry;
+  events?: SimEvent[];
+}): boolean {
+  const { items, instanceId, splitQty, maxSlots, account, registry, events } = params;
+  const idx = items.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = items[idx];
+  const qty = Math.floor(splitQty);
+  if (!Number.isFinite(qty) || qty < 1 || qty >= inst.quantity) return false;
+  if (maxSlots !== undefined && items.length >= maxSlots) {
+    events?.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'SPLIT_ITEM_STACK',
+      reason: `Inventory Full (${items.length}/${maxSlots})`,
+    });
+    return false;
+  }
+
+  const seq = allocateInstanceSeq(account);
+  inst.quantity -= qty;
+  items.splice(idx + 1, 0, {
+    ...inst,
+    instanceId: `inst_${inst.itemId}_${inst.tier}_s${seq}`,
+    quantity: qty,
+    acquiredSeq: seq,
+  });
+  return true;
+}
+
+const KIND_ORDER: Record<ItemDef['kind'], number> = {
+  equipment: 0,
+  tool: 1,
+  consumable: 2,
+  refined: 3,
+  component: 4,
+  raw: 5,
+  blueprint: 6,
+  quest: 7,
+  lore: 8,
+};
+
+export function sortItemList(
+  items: ItemInstance[],
+  mode: ItemSortMode,
+  registry: ContentRegistry = contentRegistry
+): void {
+  items.sort((a, b) => {
+    const defA = registry.items.get(a.itemId);
+    const defB = registry.items.get(b.itemId);
+    let cmp = 0;
+
+    switch (mode) {
+      case 'newest': {
+        cmp = (b.acquiredSeq ?? 0) - (a.acquiredSeq ?? 0);
+        break;
+      }
+      case 'tier': {
+        cmp = getTierRank(b.tier, registry) - getTierRank(a.tier, registry);
+        break;
+      }
+      case 'value': {
+        const valA = computeItemUnitValue(a.itemId, a.tier, registry) * a.quantity;
+        const valB = computeItemUnitValue(b.itemId, b.tier, registry) * b.quantity;
+        cmp = valB - valA;
+        break;
+      }
+      case 'qty': {
+        cmp = b.quantity - a.quantity;
+        break;
+      }
+      case 'type': {
+        const ordA = defA ? KIND_ORDER[defA.kind] ?? 99 : 99;
+        const ordB = defB ? KIND_ORDER[defB.kind] ?? 99 : 99;
+        cmp = ordA - ordB;
+        break;
+      }
+      case 'name': {
+        const nameA = defA ? registry.strings.t(defA.nameKey) : a.itemId;
+        const nameB = defB ? registry.strings.t(defB.nameKey) : b.itemId;
+        cmp = nameA.localeCompare(nameB);
+        break;
+      }
+    }
+
+    if (cmp !== 0) return cmp;
+    const rankCmp = getTierRank(b.tier, registry) - getTierRank(a.tier, registry);
+    if (rankCmp !== 0) return rankCmp;
+    return a.instanceId.localeCompare(b.instanceId);
+  });
+}
+
+export function consumeFoodOnDraft(params: {
+  instanceId: string;
+  character: CharacterState;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { instanceId, character, registry, events } = params;
+  if ((character.foodCooldownTicks ?? 0) > 0) return false;
+
+  const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = character.inventory[idx];
+  const itemDef = registry.items.get(inst.itemId);
+  const healAmount = itemDef?.consumeEffect?.healHp ?? 0;
+  if (!itemDef || itemDef.kind !== 'consumable' || healAmount <= 0) {
+    return false;
+  }
+
+  syncCharacterMaxHp(character, registry);
+  if (character.hp >= character.maxHp) {
+    return false;
+  }
+
+  const prevHp = character.hp;
+  character.hp = Math.min(character.maxHp, character.hp + healAmount);
+  const healedHp = character.hp - prevHp;
+  const cooldownTicks = Math.max(10, itemDef.consumeEffect?.cooldownTicks ?? 20);
+  character.foodCooldownTicks = cooldownTicks;
+
+  if (inst.quantity <= 1) {
+    character.inventory.splice(idx, 1);
+  } else {
+    inst.quantity -= 1;
+  }
+
+  events.push({
+    type: 'FOOD_CONSUMED',
+    itemId: inst.itemId,
+    healedHp,
+    cooldownTicks,
+  });
+  return true;
+}
+
+export function getBankExpandCost(currentMaxSlots: number, packSize = 10): number {
+  const tiersAboveBase = Math.max(0, Math.floor((currentMaxSlots - 40) / packSize));
+  return 100 + tiersAboveBase * 150;
+}
+
+export function depositToBankOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  quantity?: number;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, registry, events } = params;
+  const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = character.inventory[idx];
+  const moveQty = Math.max(1, Math.min(inst.quantity, Math.floor(params.quantity ?? inst.quantity)));
+
+  const spec: IncomingItemSpec = {
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: moveQty,
+    durability: inst.durability,
+    maxDurability: inst.maxDurability,
+    enchantmentIds: inst.enchantmentIds,
+    uniqueEffectId: inst.uniqueEffectId,
+    upgradeLevel: inst.upgradeLevel,
+    locked: inst.locked,
+  };
+
+  if (!canFitItemsInContainer(state.sharedBank.items, [spec], state.sharedBank.maxSlots, registry)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'DEPOSIT_TO_BANK',
+      reason: `Shared Bank Full (${state.sharedBank.items.length}/${state.sharedBank.maxSlots})`,
+    });
+    return false;
+  }
+
+  addItemToContainerWithCap({
+    items: state.sharedBank.items,
+    spec,
+    maxSlots: state.sharedBank.maxSlots,
+    account: state.account,
+    idPrefix: 'bank',
+    registry,
+  });
+
+  if (inst.quantity <= moveQty) {
+    character.inventory.splice(idx, 1);
+  } else {
+    inst.quantity -= moveQty;
+  }
+
+  events.push({
+    type: 'BANK_TRANSFERRED',
+    direction: 'deposit',
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: moveQty,
+  });
+  return true;
+}
+
+export function withdrawFromBankOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  quantity?: number;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, registry, events } = params;
+  const idx = state.sharedBank.items.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = state.sharedBank.items[idx];
+  const moveQty = Math.max(1, Math.min(inst.quantity, Math.floor(params.quantity ?? inst.quantity)));
+
+  const spec: IncomingItemSpec = {
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: moveQty,
+    durability: inst.durability,
+    maxDurability: inst.maxDurability,
+    enchantmentIds: inst.enchantmentIds,
+    uniqueEffectId: inst.uniqueEffectId,
+    upgradeLevel: inst.upgradeLevel,
+    locked: inst.locked,
+  };
+
+  if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'WITHDRAW_FROM_BANK',
+      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+    });
+    return false;
+  }
+
+  addItemToContainerWithCap({
+    items: character.inventory,
+    spec,
+    maxSlots: BASE_INVENTORY_SLOTS,
+    account: state.account,
+    idPrefix: 'inst',
+    registry,
+  });
+
+  if (inst.quantity <= moveQty) {
+    state.sharedBank.items.splice(idx, 1);
+  } else {
+    inst.quantity -= moveQty;
+  }
+
+  events.push({
+    type: 'BANK_TRANSFERRED',
+    direction: 'withdraw',
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: moveQty,
+  });
+  return true;
+}
+
+export function expandBankSlotsOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  packSize: number;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, packSize, events } = params;
+  const size = Math.max(5, Math.min(50, Math.floor(packSize || 10)));
+  const cost = getBankExpandCost(state.sharedBank.maxSlots, size);
+  const totalAvailableGold = character.carriedGold + (state.account.currencies.gold ?? 0);
+  if (totalAvailableGold < cost) return false;
+
+  if (character.carriedGold >= cost) {
+    character.carriedGold -= cost;
+  } else {
+    const rem = cost - character.carriedGold;
+    character.carriedGold = 0;
+    state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
+  }
+
+  state.sharedBank.maxSlots += size;
+  events.push({
+    type: 'BANK_SLOTS_EXPANDED',
+    newMaxSlots: state.sharedBank.maxSlots,
+    goldSpent: cost,
+  });
+  return true;
+}
+
+export function moveGoldBankOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  direction: 'deposit' | 'withdraw';
+  amount: number;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, direction, events } = params;
+  const amt = Math.floor(params.amount);
+  if (!Number.isFinite(amt) || amt <= 0) return false;
+
+  if (direction === 'deposit') {
+    const move = Math.min(character.carriedGold, amt);
+    if (move <= 0) return false;
+    character.carriedGold -= move;
+    state.account.currencies.gold = (state.account.currencies.gold ?? 0) + move;
+    events.push({ type: 'BANK_GOLD_MOVED', direction: 'deposit', amount: move });
+    return true;
+  }
+
+  const vaultGold = state.account.currencies.gold ?? 0;
+  const move = Math.min(vaultGold, amt);
+  if (move <= 0) return false;
+  state.account.currencies.gold = vaultGold - move;
+  character.carriedGold += move;
+  events.push({ type: 'BANK_GOLD_MOVED', direction: 'withdraw', amount: move });
+  return true;
+}
+
+export function shopBuyOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  shopId: ContentId;
+  itemId: ContentId;
+  tier?: ItemTierId;
+  quantity: number;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, shopId, itemId, quantity, registry, events } = params;
+  const shop = registry.shops.get(shopId);
+  if (!shop) return false;
+
+  const qty = Math.floor(quantity);
+  if (!Number.isFinite(qty) || qty < 1) return false;
+
+  const stockEntry = shop.baseStock.find(
+    (e) => e.itemId === itemId && (!params.tier || e.tier === params.tier)
+  );
+  if (!stockEntry) return false;
+
+  const unitPrice = computeShopBuyPrice(shop, stockEntry, registry);
+  const totalCost = unitPrice * qty;
+  if (character.carriedGold < totalCost) return false;
+
+  const buySpec: IncomingItemSpec = {
+    itemId: stockEntry.itemId,
+    tier: stockEntry.tier,
+    quantity: qty,
+  };
+  if (!canFitItemsInContainer(character.inventory, [buySpec], BASE_INVENTORY_SLOTS, registry)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'SHOP_BUY',
+      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+    });
+    return false;
+  }
+
+  character.carriedGold -= totalCost;
+  addItemToContainerWithCap({
+    items: character.inventory,
+    spec: buySpec,
+    maxSlots: BASE_INVENTORY_SLOTS,
+    account: state.account,
+    idPrefix: 'inst',
+    registry,
+  });
+
+  events.push({
+    type: 'SHOP_TRADED',
+    mode: 'buy',
+    shopId,
+    itemId: stockEntry.itemId,
+    tier: stockEntry.tier,
+    quantity: qty,
+    totalGold: totalCost,
+  });
+  return true;
+}
+
+export function shopSellOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  shopId: ContentId;
+  instanceId: string;
+  quantity: number;
+  fromBank: boolean;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, shopId, instanceId, quantity, fromBank, registry, events } = params;
+  const shop = registry.shops.get(shopId);
+  if (!shop) return false;
+
+  const sourceList = fromBank ? state.sharedBank.items : character.inventory;
+  const idx = sourceList.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = sourceList[idx];
+  const itemDef = registry.items.get(inst.itemId);
+  if (isItemProtectedFromBulk(inst, itemDef)) return false;
+
+  const sellQty = Math.max(1, Math.min(inst.quantity, Math.floor(quantity || 1)));
+  const unitPrice = computeShopSellPrice(shop, inst, character, registry);
+  const totalGold = unitPrice * sellQty;
+
+  if (inst.quantity <= sellQty) {
+    sourceList.splice(idx, 1);
+  } else {
+    inst.quantity -= sellQty;
+  }
+
+  if (fromBank) {
+    state.account.currencies.gold = (state.account.currencies.gold ?? 0) + totalGold;
+  } else {
+    character.carriedGold += totalGold;
+  }
+
+  events.push({
+    type: 'SHOP_TRADED',
+    mode: 'sell',
+    shopId,
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: sellQty,
+    totalGold,
+  });
+  return true;
+}
+
+export function completeFirstRunCreationOnDraft(params: {
+  state: SaveState;
+  name: string;
+  raceId: ContentId;
+  classId: ContentId;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, raceId, classId, registry, events } = params;
+  const trimmed = params.name.trim().slice(0, 24);
+  if (!trimmed) return false;
+  if (!registry.races.get(raceId) && !['valeri', 'dweorg'].includes(raceId)) return false;
+  if (!state.account.unlockedClassIds.includes(classId)) return false;
+
+  const targetId = state.characters[state.activeCharacterId]
+    ? state.activeCharacterId
+    : 'char_primary';
+
+  const freshChar = createInitialCharacter({
+    id: targetId,
+    name: trimmed,
+    raceId,
+    classId,
+  });
+  freshChar.resources = getDefaultResourcesForClass(classId, registry);
+  freshChar.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(classId, registry);
+
+  for (const starter of getStarterKitForClass(classId)) {
+    addItemToInventory(
+      freshChar.inventory,
+      starter.itemId,
+      starter.quantity,
+      registry,
+      () => `inst_${starter.itemId}_common_${allocateInstanceSeq(state.account)}`
+    );
+  }
+
+  state.characters[targetId] = freshChar;
+  state.activeCharacterId = targetId;
+  state.account.hasCompletedFirstRunCreation = true;
+  state.settings.onboardingCompleted = true;
+
+  events.push({
+    type: 'FIRST_RUN_COMPLETED',
+    characterId: targetId,
+    name: trimmed,
+    raceId,
+    classId,
+  });
+  return true;
+}
+
+export function createCharacterOnDraft(params: {
+  state: SaveState;
+  name: string;
+  raceId: ContentId;
+  classId: ContentId;
+  registry?: ContentRegistry;
+  grantStarterKit?: boolean;
+  events: SimEvent[];
+}): boolean {
+  const { state, raceId, classId, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  const trimmed = params.name.trim().slice(0, 24);
+  if (!trimmed) return false;
+  if (!registry.races.get(raceId) && !['valeri', 'dweorg'].includes(raceId)) return false;
+  if (!state.account.unlockedClassIds.includes(classId)) return false;
+
+  const seq = allocateInstanceSeq(state.account);
+  const charId = `char_${seq}`;
+  const created = createInitialCharacter({
+    id: charId,
+    name: trimmed,
+    raceId,
+    classId,
+  });
+  created.resources = getDefaultResourcesForClass(classId, registry);
+  created.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(classId, registry);
+
+  if (params.grantStarterKit) {
+    for (const starter of getStarterKitForClass(classId)) {
+      addItemToInventory(
+        created.inventory,
+        starter.itemId,
+        starter.quantity,
+        registry,
+        () => `inst_${starter.itemId}_common_${allocateInstanceSeq(state.account)}`
+      );
+    }
+  }
+
+  state.characters[charId] = created;
+  state.activeCharacterId = charId;
+  state.account.hasCompletedFirstRunCreation = true;
+
+  events.push({
+    type: 'CHARACTER_CREATED',
+    characterId: charId,
+    name: trimmed,
+    raceId,
+    classId,
+  });
+  return true;
+}
+
+export function switchCharacterOnDraft(params: {
+  state: SaveState;
+  characterId: string;
+  events: SimEvent[];
+}): boolean {
+  const { state, characterId, events } = params;
+  if (!state.characters[characterId] || state.activeCharacterId === characterId) {
+    return false;
+  }
+  state.activeCharacterId = characterId;
+  events.push({
+    type: 'CHARACTER_SWITCHED',
+    characterId,
+  });
+  return true;
+}
+
+export function deleteCharacterOnDraft(params: {
+  state: SaveState;
+  characterId: string;
+  events: SimEvent[];
+}): boolean {
+  const { state, characterId, events } = params;
+  const allIds = Object.keys(state.characters).sort();
+  if (allIds.length <= 1) {
+    return false;
+  }
+  const target = state.characters[characterId];
+  if (!target) {
+    return false;
+  }
+
+  // Cleanly stop active task, action queue, passives, and combat state before removal
+  target.activeTask = {
+    kind: 'idle',
+    progressTicks: 0,
+    durationTicks: 0,
+    cyclesCompleted: 0,
+  };
+  target.actionQueue = [];
+  target.combatState = undefined;
+  delete state.characters[characterId];
+
+  const remainingIds = Object.keys(state.characters).sort();
+  if (state.activeCharacterId === characterId) {
+    state.activeCharacterId = remainingIds[0] ?? '';
+  }
+
+  events.push({
+    type: 'CHARACTER_DELETED',
+    characterId,
+    nextActiveCharacterId: state.activeCharacterId,
+  });
+  return true;
+}
+
+export const RESPEC_CLASS_GOLD_COST = 50;
+
+export function respecClassOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  toClassId: ContentId;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, toClassId, registry, events } = params;
+  const fromClassId = character.classId;
+  if (!toClassId || toClassId === fromClassId) return false;
+  if (!state.account.unlockedClassIds.includes(toClassId)) return false;
+
+  const targetClassDef = registry.classes.get(toClassId);
+  if (!targetClassDef) return false;
+  if (character.carriedGold < RESPEC_CLASS_GOLD_COST) return false;
+
+  // Cannot respec while actively in combat/dungeon
+  if (
+    character.activeTask.kind === 'combat' ||
+    character.activeTask.kind === 'dungeon'
+  ) {
+    return false;
+  }
+
+  character.carriedGold -= RESPEC_CLASS_GOLD_COST;
+
+  // Preserve old class progress & initialize/restore target class progress
+  if (!character.classLevels[fromClassId]) {
+    character.classLevels[fromClassId] = { level: 1, xp: 0 };
+  }
+  if (!character.classLevels[toClassId]) {
+    character.classLevels[toClassId] = { level: 1, xp: 0 };
+  }
+
+  character.classId = toClassId;
+  const targetLv = character.classLevels[toClassId].level;
+  character.subclassId =
+    targetLv >= (targetClassDef.subclasses[0]?.unlockClassLevel ?? 20)
+      ? targetClassDef.subclasses[0]?.id
+      : undefined;
+
+  character.resources = getDefaultResourcesForClass(toClassId, registry);
+  character.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(toClassId, registry);
+
+  // Safely unequip any gear that violates the new class armor/weapon/shield locks
+  const unequippedSlots: string[] = [];
+  for (const slot of EQUIP_SLOTS) {
+    const inst = character.equipment[slot];
+    if (!inst) continue;
+    const itemDef = registry.items.get(inst.itemId);
+    if (!itemDef) continue;
+    const check = checkEquipEligibility(itemDef, inst, character, registry);
+    if (!check.canEquip) {
+      character.equipment[slot] = null;
+      routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: inst.itemId,
+          tier: inst.tier,
+          quantity: 1,
+          durability: inst.durability,
+          maxDurability: inst.maxDurability,
+          enchantmentIds: inst.enchantmentIds,
+          uniqueEffectId: inst.uniqueEffectId,
+          upgradeLevel: inst.upgradeLevel,
+          locked: inst.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      unequippedSlots.push(slot);
+      events.push({
+        type: 'ITEM_UNEQUIPPED',
+        slot,
+        itemId: inst.itemId,
+      });
+    }
+  }
+
+  syncCharacterMaxHp(character, registry);
+
+  events.push({
+    type: 'CLASS_RESPECCED',
+    characterId: character.id,
+    fromClassId,
+    toClassId,
+    goldCost: RESPEC_CLASS_GOLD_COST,
+    unequippedSlots,
+  });
+  return true;
+}
+
+export function selectSubclassOnDraft(params: {
+  character: CharacterState;
+  subclassId: ContentId;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { character, subclassId, registry, events } = params;
+  const classDef = registry.classes.get(character.classId);
+  if (!classDef) return false;
+  const sub = classDef.subclasses.find((s) => s.id === subclassId);
+  if (!sub) return false;
+
+  const classLv = character.classLevels[character.classId]?.level ?? 1;
+  if (classLv < sub.unlockClassLevel) return false;
+
+  character.subclassId = sub.id;
+
+  // Strip abilities from the other subclass and slot the new subclass ability if slot 3 is free/stale
+  const otherSubAbilityIds = new Set(
+    classDef.subclasses
+      .filter((s) => s.id !== sub.id)
+      .flatMap((s) => s.abilityIds)
+  );
+  for (let i = 0; i < 4; i++) {
+    const cur = character.slottedAbilityIds[i];
+    if (cur && otherSubAbilityIds.has(cur)) {
+      character.slottedAbilityIds[i] = sub.abilityIds[0] ?? null;
+    }
+  }
+  const primarySubAb = sub.abilityIds[0];
+  if (primarySubAb && !character.slottedAbilityIds.includes(primarySubAb)) {
+    const emptyIdx = character.slottedAbilityIds.findIndex((x) => !x);
+    if (emptyIdx >= 0) {
+      character.slottedAbilityIds[emptyIdx] = primarySubAb;
+    } else {
+      character.slottedAbilityIds[3] = primarySubAb;
+    }
+  }
+
+  events.push({
+    type: 'SUBCLASS_SELECTED',
+    characterId: character.id,
+    classId: character.classId,
+    subclassId: sub.id,
+  });
+  return true;
+}
+
+export function toggleItemLockOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  source: 'inventory' | 'bank';
+}): boolean {
+  const list = params.source === 'bank' ? params.state.sharedBank.items : params.character.inventory;
+  const inst = list.find((i) => i.instanceId === params.instanceId);
+  if (!inst) return false;
+  inst.locked = !inst.locked;
+  return true;
+}
+
+export function discardItemOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  source: 'inventory' | 'bank' | 'overflow';
+  quantity?: number;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, source, events } = params;
+  const list =
+    source === 'bank'
+      ? state.sharedBank.items
+      : source === 'overflow'
+        ? state.overflowStash
+        : character.inventory;
+  const idx = list.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = list[idx];
+  if (inst.locked) return false;
+  const qty = Math.max(1, Math.min(inst.quantity, Math.floor(params.quantity ?? inst.quantity)));
+
+  if (inst.quantity <= qty) {
+    list.splice(idx, 1);
+  } else {
+    inst.quantity -= qty;
+  }
+
+  events.push({
+    type: 'ITEM_DISCARDED',
+    source,
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: qty,
+  });
+  return true;
+}
+
+export function claimOverflowItemOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  destination: 'inventory' | 'bank';
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, destination, registry, events } = params;
+  const idx = state.overflowStash.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = state.overflowStash[idx];
+  const targetList = destination === 'bank' ? state.sharedBank.items : character.inventory;
+  const maxSlots = destination === 'bank' ? state.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
+  const idPrefix = destination === 'bank' ? 'bank' : 'inst';
+
+  const res = addItemToContainerWithCap({
+    items: targetList,
+    spec: {
+      itemId: inst.itemId,
+      tier: inst.tier,
+      quantity: inst.quantity,
+      durability: inst.durability,
+      maxDurability: inst.maxDurability,
+      enchantmentIds: inst.enchantmentIds,
+      uniqueEffectId: inst.uniqueEffectId,
+      upgradeLevel: inst.upgradeLevel,
+      locked: inst.locked,
+    },
+    maxSlots,
+    account: state.account,
+    idPrefix,
+    registry,
+  });
+
+  if (res.addedQty <= 0) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'CLAIM_OVERFLOW_ITEM',
+      reason:
+        destination === 'bank'
+          ? `Shared Bank Full (${state.sharedBank.items.length}/${state.sharedBank.maxSlots})`
+          : `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+    });
+    return false;
+  }
+
+  if (res.remainderQty <= 0) {
+    state.overflowStash.splice(idx, 1);
+  } else {
+    inst.quantity = res.remainderQty;
+  }
+  if (state.overflowStash.length === 0) {
+    state.account.needsOverflowResolutionModal = false;
+  }
+  return true;
+}
+
+export function claimAllOverflowOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  registry: ContentRegistry;
+}): number {
+  const { state, character, registry } = params;
+  let movedTotal = 0;
+  for (let i = state.overflowStash.length - 1; i >= 0; i--) {
+    const inst = state.overflowStash[i];
+    const spec: IncomingItemSpec = {
+      itemId: inst.itemId,
+      tier: inst.tier,
+      quantity: inst.quantity,
+      durability: inst.durability,
+      maxDurability: inst.maxDurability,
+      enchantmentIds: inst.enchantmentIds,
+      uniqueEffectId: inst.uniqueEffectId,
+      upgradeLevel: inst.upgradeLevel,
+      locked: inst.locked,
+    };
+    const bagTry = addItemToContainerWithCap({
+      items: character.inventory,
+      spec,
+      maxSlots: BASE_INVENTORY_SLOTS,
+      account: state.account,
+      idPrefix: 'inst',
+      registry,
+    });
+    movedTotal += bagTry.addedQty;
+    let rem = bagTry.remainderQty;
+
+    if (rem > 0) {
+      const bankTry = addItemToContainerWithCap({
+        items: state.sharedBank.items,
+        spec: { ...spec, quantity: rem },
+        maxSlots: state.sharedBank.maxSlots,
+        account: state.account,
+        idPrefix: 'bank',
+        registry,
+      });
+      movedTotal += bankTry.addedQty;
+      rem = bankTry.remainderQty;
+    }
+
+    if (rem <= 0) {
+      state.overflowStash.splice(i, 1);
+    } else {
+      inst.quantity = rem;
+    }
+  }
+  if (state.overflowStash.length === 0) {
+    state.account.needsOverflowResolutionModal = false;
+  }
+  return movedTotal;
+}
+
+export function shopSellBulkOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  shopId: ContentId;
+  source: 'inventory' | 'bank';
+  filter: BulkActionFilter;
+  sendProceedsToBank: boolean;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, shopId, source, filter, sendProceedsToBank, registry, events } = params;
+  const shop = registry.shops.get(shopId);
+  if (!shop) return false;
+
+  const sourceList = source === 'bank' ? state.sharedBank.items : character.inventory;
+  const preview = previewBulkSell({
+    items: sourceList,
+    filter,
+    shop,
+    character,
+    computeSellUnitPrice: computeShopSellPrice,
+    registry,
+  });
+  if (preview.matchedInstanceIds.length === 0) return false;
+
+  const matchedSet = new Set(preview.matchedInstanceIds);
+  for (let i = sourceList.length - 1; i >= 0; i--) {
+    if (matchedSet.has(sourceList[i].instanceId)) {
+      sourceList.splice(i, 1);
+    }
+  }
+
+  const toVault = sendProceedsToBank || source === 'bank';
+  if (toVault) {
+    state.account.currencies.gold = (state.account.currencies.gold ?? 0) + preview.grandTotalGold;
+  } else {
+    character.carriedGold += preview.grandTotalGold;
+  }
+
+  events.push({
+    type: 'BULK_SOLD',
+    source,
+    shopId,
+    itemCount: preview.totalItemCount,
+    stackCount: preview.totalStackCount,
+    totalGold: preview.grandTotalGold,
+    sentToBank: toVault,
+  });
+  return true;
+}
+
+export function bulkSalvageOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  source: 'inventory' | 'bank';
+  filter: BulkActionFilter;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, source, filter, registry, events } = params;
+  const sourceList = source === 'bank' ? state.sharedBank.items : character.inventory;
+  const maxSlots = source === 'bank' ? state.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
+
+  const preview = previewBulkSalvage({
+    items: sourceList,
+    source,
+    maxSlots,
+    filter,
+    computeSalvage: computeSalvageOutputs,
+    registry,
+  });
+  if (preview.matchedInstanceIds.length === 0) return false;
+  if (preview.blockedByCapacity) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'BULK_SALVAGE',
+      reason:
+        source === 'bank'
+          ? `Shared Bank Full (${sourceList.length}/${maxSlots})`
+          : `Inventory Full (${sourceList.length}/${maxSlots})`,
+    });
+    return false;
+  }
+
+  const matchedSet = new Set(preview.matchedInstanceIds);
+  const xpBySkill = new Map<ContentId, number>();
+
+  for (let i = sourceList.length - 1; i >= 0; i--) {
+    const inst = sourceList[i];
+    if (!matchedSet.has(inst.instanceId)) continue;
+    const itemDef = registry.items.get(inst.itemId);
+    if (itemDef) {
+      const salv = computeSalvageOutputs(itemDef, inst.tier, registry);
+      xpBySkill.set(
+        salv.skillId,
+        (xpBySkill.get(salv.skillId) ?? 0) + salv.xpGained * inst.quantity
+      );
+    }
+    sourceList.splice(i, 1);
+  }
+
+  let returnedCount = 0;
+  for (const ret of preview.returnedTotals) {
+    returnedCount += ret.quantity;
+    addItemToContainerWithCap({
+      items: sourceList,
+      spec: { itemId: ret.itemId, tier: 'common', quantity: ret.quantity },
+      maxSlots,
+      account: state.account,
+      idPrefix: source === 'bank' ? 'bank' : 'inst',
+      registry,
+    });
+  }
+
+  for (const [skillId, xp] of xpBySkill.entries()) {
+    const skillDef = registry.skills.get(skillId);
+    if (!skillDef || xp <= 0) continue;
+    let prog = character.skills[skillId];
+    if (!prog) {
+      prog = { level: 1, xp: 0 };
+      character.skills[skillId] = prog;
+    }
+    const xpRes = applyXpGainInPlace(prog, xp, skillDef.xpCurve);
+    if (xpRes.leveledUp) {
+      events.push({
+        type: 'SKILL_LEVELED_UP',
+        characterId: character.id,
+        skillId,
+        oldLevel: xpRes.oldLevel,
+        newLevel: xpRes.newLevel,
+      });
+      checkMilestonesForSkill(skillId, xpRes.newLevel, state.account, registry, events);
+    }
+  }
+
+  events.push({
+    type: 'BULK_SALVAGED',
+    source,
+    itemCount: preview.totalItemCount,
+    stackCount: preview.totalStackCount,
+    xpGained: preview.totalXp,
+    returnedCount,
+  });
+  return true;
+}
+
+export function autoEquipBestGearOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): { equippedCount: number; deferredToolCount: number; spilledCount: number; slotsChanged: string[] } {
+  const { state, character, registry, events } = params;
+  let equippedCount = 0;
+  let deferredToolCount = 0;
+  let spilledCount = 0;
+  const slotsChanged: string[] = [];
+
+  // 1. Evaluate all 10 gear slots from Carried Inventory & Shared Bank
+  for (const slot of EQUIP_SLOTS) {
+    const current = character.equipment[slot];
+    const currentDef = current ? registry.items.get(current.itemId) : undefined;
+    const currentBroken =
+      current && currentDef && currentDef.baseDurability > 0 && (current.durability ?? 0) <= 0;
+    const currentEligible =
+      current && currentDef && !currentBroken
+        ? checkEquipEligibility(currentDef, current, character, registry).canEquip
+        : false;
+    const currentScore =
+      current && currentDef && currentEligible
+        ? scoreEquipmentForCharacter(current, currentDef, character, registry)
+        : -1;
+
+    const candidates: {
+      score: number;
+      inst: ItemInstance;
+      source: 'inventory' | 'bank';
+      itemDef: ItemDef;
+    }[] = [];
+
+    const scanList = (list: ItemInstance[], source: 'inventory' | 'bank') => {
+      for (let i = 0; i < list.length; i++) {
+        const inst = list[i];
+        if (inst.locked) continue;
+        const def = registry.items.get(inst.itemId);
+        if (!def || def.kind !== 'equipment' || def.equipSlot !== slot) continue;
+        if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
+        const score = scoreEquipmentForCharacter(inst, def, character, registry);
+        candidates.push({ score, inst, source, itemDef: def });
+      }
+    };
+
+    scanList(character.inventory, 'inventory');
+    scanList(state.sharedBank.items, 'bank');
+
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
+    const best = candidates[0];
+
+    // Equip only if slot empty/broken/ineligible OR strictly better score
+    if (currentScore >= 0 && best.score <= currentScore + 1e-6) {
+      continue;
+    }
+
+    const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
+    const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
+    if (srcIdx < 0) continue;
+
+    const chosen = srcList[srcIdx];
+    const tookWholeStack = chosen.quantity <= 1;
+    if (tookWholeStack) {
+      srcList.splice(srcIdx, 1);
+    } else {
+      chosen.quantity -= 1;
+    }
+
+    const tierDurMult = registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1;
+    const maxDur =
+      chosen.maxDurability ??
+      (best.itemDef.baseDurability > 0
+        ? Math.max(1, Math.round(best.itemDef.baseDurability * tierDurMult))
+        : undefined);
+
+    character.equipment[slot] = {
+      ...chosen,
+      instanceId: tookWholeStack
+        ? chosen.instanceId
+        : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
+      quantity: 1,
+      maxDurability: maxDur,
+      durability: chosen.durability ?? maxDur,
+    };
+
+    if (current) {
+      const spill = routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: current.itemId,
+          tier: current.tier,
+          quantity: 1,
+          durability: current.durability,
+          maxDurability: current.maxDurability,
+          enchantmentIds: current.enchantmentIds,
+          uniqueEffectId: current.uniqueEffectId,
+          upgradeLevel: current.upgradeLevel,
+          locked: current.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spill.toBank > 0 || spill.toOverflow > 0) {
+        spilledCount += 1;
+      }
+    }
+
+    equippedCount += 1;
+    slotsChanged.push(slot);
+    events.push({
+      type: 'ITEM_EQUIPPED',
+      slot,
+      itemId: chosen.itemId,
+      tier: chosen.tier,
+    });
+  }
+
+  // 2. Evaluate all 4 Tool Belt slots with mid-cycle active/passive safety
+  for (const toolType of TOOL_BELT_SLOTS) {
+    const current = character.toolBelt[toolType];
+    const currentToolDef = current
+      ? registry.tools.all().find((t) => t.itemId === current.itemId)
+      : undefined;
+    const currentBroken = current && (current.durability ?? 0) <= 0;
+    const currentScore =
+      current && currentToolDef && !currentBroken
+        ? scoreToolInstance(current, currentToolDef, registry)
+        : -1;
+
+    const candidates: {
+      score: number;
+      inst: ItemInstance;
+      source: 'inventory' | 'bank';
+      toolDef: NonNullable<typeof currentToolDef>;
+    }[] = [];
+
+    const scanTools = (list: ItemInstance[], source: 'inventory' | 'bank') => {
+      for (let i = 0; i < list.length; i++) {
+        const inst = list[i];
+        if (inst.locked) continue;
+        const itemDef = registry.items.get(inst.itemId);
+        if (!itemDef || itemDef.kind !== 'tool') continue;
+        const tDef = registry.tools.all().find((t) => t.itemId === itemDef.id);
+        if (!tDef || tDef.toolType !== toolType) continue;
+        if ((inst.durability ?? tDef.maxDurability) <= 0) continue;
+        const score = scoreToolInstance(inst, tDef, registry);
+        candidates.push({ score, inst, source, toolDef: tDef });
+      }
+    };
+
+    scanTools(character.inventory, 'inventory');
+    scanTools(state.sharedBank.items, 'bank');
+
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
+    const best = candidates[0];
+
+    if (currentScore >= 0 && best.score <= currentScore + 1e-6) {
+      continue;
+    }
+
+    // Tool Belt safety: NEVER unequip/replace a tool required by an active action/passive mid-cycle
+    if (isToolTypeLockedByActiveOrPassive(character, toolType)) {
+      deferredToolCount += 1;
+      continue;
+    }
+
+    const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
+    const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
+    if (srcIdx < 0) continue;
+
+    const chosen = srcList[srcIdx];
+    const tookWholeStack = chosen.quantity <= 1;
+    if (tookWholeStack) {
+      srcList.splice(srcIdx, 1);
+    } else {
+      chosen.quantity -= 1;
+    }
+
+    const maxDur =
+      chosen.maxDurability ??
+      Math.max(
+        1,
+        Math.round(
+          best.toolDef.maxDurability * (registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1)
+        )
+      );
+
+    character.toolBelt[toolType] = {
+      ...chosen,
+      instanceId: tookWholeStack
+        ? chosen.instanceId
+        : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
+      quantity: 1,
+      maxDurability: maxDur,
+      durability: chosen.durability ?? maxDur,
+    };
+
+    if (current && (current.durability ?? 0) > 0) {
+      const spill = routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: current.itemId,
+          tier: current.tier,
+          quantity: 1,
+          durability: current.durability,
+          maxDurability: current.maxDurability,
+          enchantmentIds: current.enchantmentIds,
+          uniqueEffectId: current.uniqueEffectId,
+          upgradeLevel: current.upgradeLevel,
+          locked: current.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spill.toBank > 0 || spill.toOverflow > 0) {
+        spilledCount += 1;
+      }
+    }
+
+    equippedCount += 1;
+    slotsChanged.push(`tool:${toolType}`);
+    events.push({
+      type: 'TOOL_EQUIPPED',
+      toolType,
+      itemId: chosen.itemId,
+      tier: chosen.tier,
+    });
+  }
+
+  if (equippedCount > 0) {
+    syncCharacterMaxHp(character, registry);
+  }
+
+  events.push({
+    type: 'AUTO_EQUIPPED_GEAR',
+    equippedCount,
+    deferredToolCount,
+    spilledCount,
+    slotsChanged,
+  });
+
+  return { equippedCount, deferredToolCount, spilledCount, slotsChanged };
+}
+
+export function unlockAutoEquipAutomationOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+}): boolean {
+  const { state, character } = params;
+  const check = canUnlockAutoEquipAutomation(character, state.account);
+  if (!check.canUnlock) return false;
+
+  const cost = AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost;
+  if (character.carriedGold >= cost) {
+    character.carriedGold -= cost;
+  } else {
+    const rem = cost - character.carriedGold;
+    character.carriedGold = 0;
+    state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
+  }
+
+  state.account.unlockedAutomationIds.push(AUTO_EQUIP_AUTOMATION_ID);
+  state.settings.autoEquipBestGearEnabled = true;
+  return true;
+}

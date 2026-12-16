@@ -1,0 +1,6 @@
+{
+  "name": "Runewild",
+  "description": "An original offline high-fantasy mobile idle RPG featuring deep skill progression, multi-step crafting, 0.1s tick combat, and an expanding two-layer world.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1620 @@
+// Canonical schema types for Runewild.
+// All simulation, content registry, save/migration, and presentation layers import from this module.
+
+export type ContentId = string;
+export type TickCount = number; // Fundamental tick = 0.1s (10 ticks/sec)
+
+export type SkillCategory =
+  | 'gathering'
+  | 'processing'
+  | 'magic'
+  | 'combat'
+  | 'rogue'
+  | 'social'
+  | 'support';
+
+export type ItemTierId =
+  | 'poor'
+  | 'common'
+  | 'uncommon'
+  | 'rare'
+  | 'epic'
+  | 'artifact'
+  | 'transcendent';
+
+export type CombatStyle = 'melee' | 'ranged' | 'magic';
+
+export type DamageType =
+  | 'physical'
+  | 'fire'
+  | 'ice'
+  | 'lightning'
+  | 'arcane'
+  | 'shadow'
+  | 'holy'
+  | 'poison';
+
+export type ResourceId =
+  | 'stamina'
+  | 'resolve'
+  | 'rage'
+  | 'faith'
+  | 'chi'
+  | 'momentum'
+  | 'focus'
+  | 'mana'
+  | 'pact'
+  | 'blood'
+  | 'spirit'
+  | 'bond'
+  | 'rhythm'
+  | 'charge';
+
+export type CurrencyId = 'gold' | 'resonance' | 'relic_shards';
+
+export type DeathSeverityTier =
+  | 'minor'
+  | 'moderate'
+  | 'severe'
+  | 'critical'
+  | 'catastrophic';
+
+/**
+ * Unambiguous death severity policy:
+ * - Online deaths allow all 5 tiers including 'catastrophic'.
+ * - Offline deaths block 'catastrophic' and shift the rolled severity tier down 1 step, floored at 'minor'.
+ */
+export interface DeathPenaltyPolicy {
+  allowCatastrophicOnline: true;
+  blockCatastrophicOffline: true;
+  offlineSeverityShiftSteps: -1;
+  offlineSeverityFloor: 'minor';
+}
+
+export interface UnlockCondition {
+  type:
+    | 'skill_level'
+    | 'class_level'
+    | 'quest_complete'
+    | 'not_quest_complete'
+    | 'faction_rep'
+    | 'item_owned'
+    | 'lore_discovered'
+    | 'world_tier'
+    | 'account_level'
+    | 'gold'
+    | 'race'
+    | 'class'
+    | 'world_flag';
+  targetId?: ContentId;
+  amount: number;
+  flagValue?: string | boolean | number;
+}
+
+export interface Modifier {
+  stat: string;
+  op: 'add' | 'mul' | 'override';
+  value: number;
+  condition?: {
+    biome?: string;
+    combatStyle?: CombatStyle;
+    enemyType?: string;
+  };
+}
+
+// ============================================================================
+// ASSET MANIFEST & LOCALIZATION
+// ============================================================================
+
+export interface AssetEntry {
+  imageKey: string;
+  path: string; // e.g. /assets/skills/skill_woodcutting.webp (512x512)
+  fallbackIcon: string;
+  fallbackGlyph: string;
+  accentHex: string;
+  bgGradient: [string, string];
+  label: string;
+}
+
+export type AssetManifest = Record<string, AssetEntry>;
+export type StringTable = Record<string, string>;
+
+// ============================================================================
+// SKILLS, ACTIONS, MASTERY, MILESTONES, SYNERGIES & PASSIVES
+// ============================================================================
+
+export interface XpCurveDef {
+  baseXp: number;
+  growthRate: number;
+  softCapLevel: number;
+  softCapExponent: number;
+}
+
+export interface SynergyEdge {
+  sourceSkillId: ContentId;
+  targetSkillId: ContentId;
+  perLevels: number;
+  effect: Modifier;
+  descriptionKey: string;
+}
+
+export interface SkillDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  category: SkillCategory;
+  imageKey: string;
+  xpCurve: XpCurveDef;
+  mechanicType: string;
+  actionIds: ContentId[];
+  passiveIds: ContentId[];
+  milestoneIds: ContentId[];
+  synergyEdges: SynergyEdge[];
+  featureFlag?: string;
+}
+
+export interface ActionDef {
+  id: ContentId;
+  skillId: ContentId;
+  nameKey: string;
+  levelReq: number;
+  durationTicks: TickCount; // Integer multiple of 10
+  inputs: { itemId: ContentId; quantity: number }[];
+  outputs: { itemId: ContentId; minQty: number; maxQty: number; chance: number }[];
+  byproducts: { itemId: ContentId; quantity: number; chance: number }[];
+  xp: number;
+  masteryXp: number;
+  failureChance: number;
+  failureRule: {
+    consumeInputs: boolean;
+    partialXpRatio: number;
+    wasteItemId?: ContentId;
+    toolWearMult: number;
+  };
+  stationReq?: { stationId: ContentId; minTier: number };
+  toolReq?: { toolType: string; minTier: number };
+  unlockConditions: UnlockCondition[];
+  masteryId: ContentId;
+  isPassiveEligible: boolean;
+  tags: string[];
+}
+
+export interface MasteryDef {
+  id: ContentId;
+  actionId: ContentId;
+  maxRecommendedLevel: number;
+  xpCurve: XpCurveDef;
+  bonusesPerLevel: {
+    speedPct: number;
+    yieldPct: number;
+    qsBonus: number;
+    failReductionPct: number;
+    xpPct: number;
+  };
+  checkpoints: {
+    level: number;
+    effectKey: string;
+    modifiers: Modifier[];
+  }[];
+}
+
+export interface MilestoneDef {
+  id: ContentId;
+  skillId: ContentId;
+  level: number;
+  nameKey: string;
+  rewards: {
+    unlockActionId?: ContentId;
+    unlockPassiveSlot?: number;
+    unlockAutomationId?: ContentId;
+    modifiers?: Modifier[];
+  };
+}
+
+export interface PassiveDef {
+  id: ContentId;
+  skillId: ContentId;
+  actionId: ContentId;
+  nameKey: string;
+  slotCost: 1;
+  cycleMultiplierTicks: number;
+  stationReq?: { stationId: ContentId; minTier: number };
+  unlockConditions: UnlockCondition[];
+  altUnlockConditions?: UnlockCondition[];
+  goldUnlockCost?: number;
+}
+
+// ============================================================================
+// CRAFTING, ITEMS, MATERIALS, TIERS, STATIONS & TOOLS
+// ============================================================================
+
+export interface ItemTierDef {
+  id: ItemTierId;
+  rank: number;
+  nameKey: string;
+  colorHex: string;
+  iconShape: string;
+  statMult: number;
+  valueMult: number;
+  enchantSlots: number;
+  uniqueEffectSlots: number;
+  specialSlots: number;
+  durabilityMult: number;
+  salvageYield: number;
+  shiftCoef: number;
+}
+
+export interface MaterialDef {
+  id: ContentId;
+  ladder: 'metal' | 'wood' | 'fish' | 'herb' | 'hide' | 'fiber' | 'stone' | 'gem';
+  tierIndex: number; // Implicit 1..12+ (never displayed numerically in UI)
+  nameKey: string;
+  levelBand: [number, number];
+  baseStat: number;
+  baseDurability: number;
+  baseValue: number;
+  maxItemTierCeiling: ItemTierId;
+  awakeningScale?: {
+    statMult: number;
+    xpMult: number;
+    valueMult: number;
+  };
+}
+
+export type EquipSlotId =
+  | 'weapon'
+  | 'offhand'
+  | 'head'
+  | 'chest'
+  | 'legs'
+  | 'hands'
+  | 'feet'
+  | 'ring'
+  | 'amulet'
+  | 'talisman';
+
+export interface ItemDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  imageKey: string;
+  kind:
+    | 'raw'
+    | 'refined'
+    | 'component'
+    | 'equipment'
+    | 'tool'
+    | 'consumable'
+    | 'quest'
+    | 'lore'
+    | 'blueprint';
+  materialId?: ContentId;
+  equipSlot?: EquipSlotId;
+  weaponClass?: string;
+  armorWeight?: 'cloth' | 'light' | 'medium' | 'heavy';
+  combatStyle?: CombatStyle;
+  allowedClassIds?: ContentId[];
+  allowedRaceIds?: ContentId[];
+  requiredSkillLevels?: { skillId: ContentId; level: number }[];
+  baseStats: Record<string, number>;
+  baseDurability: number;
+  baseValue: number;
+  stackable: boolean;
+  consumeEffect?: {
+    healHp?: number;
+    cooldownTicks?: number;
+    statusEffectId?: ContentId;
+  };
+  salvageYieldRatio?: number;
+  salvageOutputs?: { itemId: ContentId; quantity: number }[];
+  repairCost?: {
+    goldPerDurability: number;
+    materialItemId?: ContentId;
+    materialQty?: number;
+    fieldFailChance?: number;
+  };
+  noSell?: boolean;
+  tags: string[];
+}
+
+export type ItemSortMode = 'newest' | 'tier' | 'value' | 'qty' | 'type' | 'name';
+
+export type BulkItemCategory = 'junk' | 'gear' | 'tool' | 'material' | 'consumable';
+
+export interface BulkActionFilter {
+  categories: BulkItemCategory[];
+  tiers: ItemTierId[];
+}
+
+export interface ShopStockEntry {
+  itemId: ContentId;
+  tier: ItemTierId;
+  priceOverride?: number;
+}
+
+export interface ShopDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  regionId: ContentId;
+  buyPriceMult: number;
+  sellPriceMult: number;
+  baseStock: ShopStockEntry[];
+  rotatingPool: ShopStockEntry[];
+}
+
+export interface RecipeDef {
+  id: ContentId;
+  nameKey: string;
+  skillId: ContentId;
+  levelReq: number;
+  stationReq?: { stationId: ContentId; minTier: number };
+  toolReq?: { toolType: string; minTier: number };
+  durationTicks: TickCount; // Integer multiple of 10
+  inputs: { itemId: ContentId; quantity: number }[];
+  outputs: { itemId: ContentId; minQty: number; maxQty: number }[];
+  byproducts: { itemId: ContentId; quantity: number; chance: number }[];
+  xp: number;
+  masteryXp: number;
+  masteryId?: ContentId;
+  failureChance: number;
+  failureRule?: {
+    consumeInputs: boolean;
+    partialXpRatio: number;
+    wasteItemId?: ContentId;
+    toolWearMult: number;
+  };
+  allowsHighTierCraft: boolean;
+  tierRollWeights: Record<ItemTierId, number>;
+  unlockConditions: UnlockCondition[];
+  tags: string[];
+}
+
+export interface StationDef {
+  id: ContentId;
+  nameKey: string;
+  imageKey: string;
+  tiers: {
+    tier: number;
+    nameKey: string;
+    buildCost: { itemId: ContentId; quantity: number }[];
+    goldCost: number;
+    qsBonus: number;
+  }[];
+}
+
+export interface ToolDef {
+  id: ContentId;
+  itemId: ContentId;
+  toolType: string;
+  tier: number;
+  speedBonusPct: number;
+  qsBonus: number;
+  failReductionPct: number;
+  maxDurability: number;
+}
+
+// ============================================================================
+// RACES, CLASSES, SUBCLASSES, ABILITIES & RESOURCES
+// ============================================================================
+
+export interface ResourceDef {
+  id: ResourceId;
+  nameKey: string;
+  colorHex: string;
+  maxBase: number;
+  regenPer10Ticks: number;
+  decayOutOfCombatPer10Ticks: number;
+}
+
+export interface StatusEffectDef {
+  id: ContentId;
+  nameKey: string;
+  imageKey: string;
+  kind: 'buff' | 'debuff' | 'dot' | 'hot' | 'cc' | 'shield';
+  durationTicks: TickCount;
+  maxStacks: number;
+  stackRule: 'refresh' | 'stack' | 'highest';
+  tickIntervalTicks: TickCount;
+  damageType?: DamageType;
+  tickPower: number;
+  modifiers: Modifier[];
+}
+
+export interface AbilityDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  imageKey: string;
+  unlockClassLevel: number;
+  resourceCost: { resourceId: ResourceId; amount: number }[];
+  cooldownTicks: TickCount;
+  targeting: 'self' | 'single_enemy' | 'all_enemies' | 'party';
+  damageType?: DamageType;
+  damageCoeff: number;
+  healCoeff?: number;
+  appliesStatus?: {
+    statusId: ContentId;
+    chance: number;
+    target: 'self' | 'enemy';
+  }[];
+  summonId?: ContentId;
+}
+
+export interface RaceDef {
+  id: ContentId;
+  nameKey: string;
+  loreKey: string;
+  imageKey: string;
+  attributeMods: Record<string, number>;
+  skillBonuses: {
+    skillId: ContentId;
+    xpPct: number;
+    yieldPct?: number;
+    qsBonus?: number;
+  }[];
+  signatureAbilityId: ContentId;
+  passives: {
+    id: ContentId;
+    nameKey: string;
+    modifiers: Modifier[];
+    specialRuleKey?: string;
+  }[];
+  factionRepMods: {
+    factionId?: ContentId;
+    factionTag?: string;
+    repPct: number;
+  }[];
+  originQuestId: ContentId;
+}
+
+export interface SubclassDef {
+  id: ContentId;
+  classId: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  unlockClassLevel: number;
+  abilityIds: ContentId[];
+  passiveModifiers: Modifier[];
+}
+
+export interface ClassDef {
+  id: ContentId;
+  nameKey: string;
+  category: 'melee' | 'ranged' | 'magic' | 'support';
+  imageKey: string;
+  resources: ResourceId[];
+  allowedWeaponClasses: string[];
+  allowedArmorWeights: ('cloth' | 'light' | 'medium' | 'heavy')[];
+  allowShield: boolean;
+  xpCurve: XpCurveDef;
+  isStarter: boolean;
+  unlockConditions: UnlockCondition[];
+  coreAbilityIds: ContentId[];
+  subclasses: [SubclassDef, SubclassDef];
+  skillBonuses: {
+    skillId: ContentId;
+    xpPct: number;
+    qsBonus?: number;
+  }[];
+  passiveModifiers: Modifier[];
+  originQuestId: ContentId;
+}
+
+// ============================================================================
+// COMBAT: ENEMIES, BOSSES, DUNGEONS, RAIDS & LOOT
+// ============================================================================
+
+export interface LootDropEntry {
+  itemId: ContentId;
+  minQty: number;
+  maxQty: number;
+  tierRange: [ItemTierId, ItemTierId];
+  weightOrChance: number;
+  conditions?: UnlockCondition[];
+}
+
+export interface LootTableDef {
+  id: ContentId;
+  fixedDrops: LootDropEntry[];
+  rollingDrops: LootDropEntry[];
+  rollCount: number;
+  goldRange: [number, number];
+}
+
+export interface EnemyDef {
+  id: ContentId;
+  nameKey: string;
+  imageKey: string;
+  tier: 'common' | 'elite' | 'boss' | 'world_boss';
+  combatStyle: CombatStyle;
+  level: number;
+  maxHp: number;
+  attackIntervalTicks: TickCount; // Integer multiple of 6
+  stats: Record<string, number>;
+  resistances: Partial<Record<DamageType, number>>;
+  abilities: {
+    abilityId: ContentId;
+    hiddenCooldownTicks: TickCount;
+  }[];
+  lootTableId: ContentId;
+  xpReward: number;
+  classXpReward: number;
+  factionId?: ContentId;
+}
+
+export interface BossDef extends EnemyDef {
+  bossStyle: 'phase_based' | 'stat_check';
+  statCheckReq?: {
+    minEffectivePower?: number;
+    minEffectiveDefense?: number;
+    minCombatLevel?: number;
+  };
+  phases: {
+    hpThresholdPct: number;
+    addEnemyIds?: ContentId[];
+    unlockAbilityIds: ContentId[];
+    arenaModifiers: Modifier[];
+  }[];
+}
+
+export interface DungeonRoomDef {
+  id: ContentId;
+  nameKey: string;
+  kind: 'combat' | 'elite' | 'treasure' | 'rest' | 'hazard' | 'boss';
+  enemyIds?: ContentId[];
+  lootTableId?: ContentId;
+  hazardCheckSkillId?: ContentId;
+}
+
+export interface DungeonDef {
+  id: ContentId;
+  nameKey: string;
+  regionId: ContentId;
+  recommendedLevel: number;
+  entryRoomId: ContentId;
+  bossRoomId: ContentId;
+  rooms: Record<ContentId, DungeonRoomDef>;
+  edges: {
+    fromRoomId: ContentId;
+    toRoomId: ContentId;
+    labelKey: string;
+  }[];
+  completionRewardTableId: ContentId;
+}
+
+export interface RaidDef extends DungeonDef {
+  bossSequenceIds: ContentId[];
+  resonanceReward: number;
+  worldTierMin: number;
+}
+
+// ============================================================================
+// WORLD, FACTIONS, NPCS, QUESTS, DIALOGUE, LORE & EVENTS
+// ============================================================================
+
+export interface RegionDef {
+  id: ContentId;
+  nameKey: string;
+  layer: 'anchor' | 'frontier';
+  biome: string;
+  controllingFactionId: ContentId;
+  safetyProfile: 'safe' | 'standard' | 'perilous' | 'abyssal';
+  xpMult: number;
+  lootMult: number;
+  levelBand: [number, number];
+  resourceNodeIds: ContentId[];
+  enemyIds: ContentId[];
+  dungeonIds: ContentId[];
+  npcIds: ContentId[];
+  adjacentRegionIds: ContentId[];
+}
+
+export interface FactionDef {
+  id: ContentId;
+  nameKey: string;
+  philosophyKey: string;
+  imageKey: string;
+  disposition: 'political' | 'hostile_all';
+  homeRegionId: ContentId;
+  leaderNpcId?: ContentId;
+  ranks: {
+    rank: number;
+    nameKey: string;
+    repThreshold: number;
+  }[];
+  relationships: Record<ContentId, 'ally' | 'neutral' | 'hostile' | 'war'>;
+  vendorItemIds: ContentId[];
+}
+
+export interface NPCDef {
+  id: ContentId;
+  nameKey: string;
+  titleKey: string;
+  imageKey: string;
+  regionId: ContentId;
+  factionId: ContentId;
+  isVendor: boolean;
+  shopBaseStockIds: ContentId[];
+  shopRotatingPoolIds: ContentId[];
+  dialogueRootId: ContentId;
+}
+
+export interface DialogueChoice {
+  textKey: string;
+  nextNodeId?: ContentId;
+  gates?: UnlockCondition[];
+  effects?: {
+    setWorldFlag?: string;
+    addRep?: { factionId: ContentId; amount: number };
+    startQuestId?: ContentId;
+    completeQuestId?: ContentId;
+    giveItemId?: ContentId;
+    giveGold?: number;
+  };
+}
+
+export interface DialogueDef {
+  id: ContentId;
+  speakerNpcId: ContentId;
+  nodes: Record<string, { textKey: string; choices: DialogueChoice[] }>;
+}
+
+export interface ActiveDialogueState {
+  npcId: ContentId;
+  dialogueId: ContentId;
+  nodeId: string;
+}
+
+export interface QuestDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  questKind:
+    | 'kill'
+    | 'gather'
+    | 'craft'
+    | 'deliver'
+    | 'escort'
+    | 'explore'
+    | 'story'
+    | 'puzzle'
+    | 'choice';
+  giverNpcId: ContentId;
+  factionId?: ContentId;
+  prerequisites: UnlockCondition[];
+  objectives: {
+    id: string;
+    kind: string;
+    targetId: ContentId;
+    requiredCount: number;
+  }[];
+  rewards: {
+    xp: { skillId: ContentId; amount: number }[];
+    gold: number;
+    factionRep: number;
+    items: { itemId: ContentId; tier: ItemTierId; qty: number }[];
+    loreIds?: ContentId[];
+  };
+  worldStateEffects?: Record<string, string | boolean | number>;
+}
+
+export interface LoreEntryDef {
+  id: ContentId;
+  titleKey: string;
+  category: 'cosmology' | 'history' | 'faction' | 'race' | 'artifact' | 'region';
+  bodyKey: string;
+  unlockConditions: UnlockCondition[];
+}
+
+export interface WorldEventDef {
+  id: ContentId;
+  nameKey: string;
+  trigger:
+    | { kind: 'in_world_calendar'; month: number; dayRange: [number, number] }
+    | { kind: 'device_holiday'; month: number; dayRange: [number, number] }
+    | { kind: 'quest_flag'; flag: string };
+  globalModifiers: Modifier[];
+  exclusiveEnemyIds: ContentId[];
+  exclusiveRecipeIds: ContentId[];
+}
+
+// ============================================================================
+// RUNTIME SAVE STATE SNAPSHOT & SIMULATION EVENTS
+// ============================================================================
+
+export type RngStateTuple = [number, number, number, number];
+
+export interface ItemInstance {
+  instanceId: string;
+  itemId: ContentId;
+  tier: ItemTierId;
+  quantity: number;
+  acquiredSeq?: number;
+  durability?: number;
+  maxDurability?: number;
+  enchantmentIds?: ContentId[];
+  uniqueEffectId?: ContentId;
+  upgradeLevel?: number;
+  locked?: boolean;
+}
+
+export interface ActionSnapshot {
+  actionId: ContentId;
+  recipeId?: ContentId;
+  skillId: ContentId;
+  masteryId: ContentId;
+  levelReq?: number;
+  durationTicks: TickCount;
+  inputs: { itemId: ContentId; quantity: number }[];
+  outputs: { itemId: ContentId; minQty: number; maxQty: number; chance: number }[];
+  byproducts: { itemId: ContentId; quantity: number; chance: number }[];
+  xp: number;
+  masteryXp: number;
+  failureChance: number;
+  failureRule: {
+    consumeInputs: boolean;
+    partialXpRatio: number;
+    wasteItemId?: ContentId;
+    toolWearMult: number;
+  };
+  allowsHighTierCraft?: boolean;
+  tierRollWeights?: Record<ItemTierId, number>;
+  toolType?: string;
+  minToolTierReq?: number;
+  toolTierSnapshot?: number;
+  stationTierSnapshot?: number;
+  avgInputTierRank?: number;
+}
+
+export interface ActiveTaskState {
+  kind: 'idle' | 'skill' | 'craft' | 'combat' | 'dungeon';
+  targetId?: ContentId;
+  label?: string;
+  progressTicks: number;
+  durationTicks: number;
+  cyclesCompleted: number;
+  inputsConsumedForCycle?: boolean;
+  snapshotInputs?: { itemId: ContentId; quantity: number }[];
+  actionSnapshot?: ActionSnapshot;
+  queueEntryId?: string;
+  pausedReason?: 'inventory_full';
+}
+
+export type QueueStopCondition =
+  | { type: 'count'; targetCount: number }
+  | { type: 'target_level'; skillId: ContentId; targetLevel: number }
+  | { type: 'resource_exhausted' };
+
+export interface ActionQueueEntry {
+  queueId: string;
+  kind: 'skill' | 'craft' | 'combat';
+  targetId: ContentId;
+  stopAtCount?: number;
+  stopCondition?: QueueStopCondition;
+  completedCount: number;
+}
+
+export interface PassiveSlotState {
+  slotIndex: number;
+  unlocked?: boolean;
+  passiveId: ContentId | null;
+  progressTicks: number;
+  durationTicks: number;
+  cyclesCompleted: number;
+  inputsConsumedForCycle?: boolean;
+  waitingForInputs?: boolean;
+  pausedReason?: 'inventory_full';
+  actionSnapshot?: ActionSnapshot;
+}
+
+export interface ActiveStatusEffect {
+  statusId: ContentId;
+  source: 'player' | 'enemy';
+  remainingTicks: TickCount;
+  tickProgress: TickCount;
+  stacks: number;
+  appliedMagnitude: number;
+}
+
+export type CombatLogKind =
+  | 'hit'
+  | 'miss'
+  | 'ability'
+  | 'status'
+  | 'heal'
+  | 'kill'
+  | 'death'
+  | 'loot'
+  | 'dungeon'
+  | 'flee';
+
+export interface CombatLogEntry {
+  id: string;
+  tick: TickCount;
+  kind: CombatLogKind;
+  actor: string;
+  target?: string;
+  amount?: number;
+  summary: string;
+}
+
+export interface DungeonRunState {
+  dungeonId: ContentId;
+  currentRoomId: ContentId;
+  visitedRoomIds: ContentId[];
+  clearedRoomIds: ContentId[];
+  enemyQueue: ContentId[];
+  awaitingBranchChoice: boolean;
+  completed: boolean;
+}
+
+export interface CombatRuntimeState {
+  regionId: ContentId;
+  enemyId: ContentId;
+  enemyHp: number;
+  enemyMaxHp: number;
+  enemyShield: number;
+  enemyAttackProgressTicks: TickCount;
+  enemyAbilityCooldowns: Record<ContentId, TickCount>;
+  enemyStatuses: ActiveStatusEffect[];
+  activeBossPhaseIndex: number;
+  playerAttackProgressTicks: TickCount;
+  playerShield: number;
+  playerStatuses: ActiveStatusEffect[];
+  abilityCooldowns: Record<ContentId, TickCount>;
+  resourceTickProgress: TickCount;
+  autoAttackEnabled: boolean;
+  queuedAbilityId: ContentId | null;
+  kills: number;
+  deaths: number;
+  dungeonRun?: DungeonRunState;
+  usedOncePerCombatAbilityIds?: ContentId[];
+  nextLogSeq?: number;
+  summaryLog: CombatLogEntry[];
+}
+
+export interface CharacterState {
+  id: string;
+  name: string;
+  raceId: ContentId;
+  classId: ContentId;
+  subclassId?: ContentId;
+  classLevels: Record<ContentId, { level: number; xp: number }>;
+  skills: Record<ContentId, { level: number; xp: number }>;
+  hp: number;
+  maxHp: number;
+  foodCooldownTicks?: number;
+  resources: Partial<Record<ResourceId, number>>;
+  slottedAbilityIds: (ContentId | null)[];
+  equipment: Record<string, ItemInstance | null>;
+  toolBelt: Record<string, ItemInstance | null>;
+  inventory: ItemInstance[];
+  carriedGold: number;
+  currentRegionId: ContentId;
+  activeTask: ActiveTaskState;
+  actionQueue: ActionQueueEntry[];
+  passiveSlots: PassiveSlotState[];
+  unlockedPassiveSlotCount?: number;
+  unlockedPassiveIds?: ContentId[];
+  combatState?: CombatRuntimeState;
+  factionReputation: Record<ContentId, number>;
+  /** Faction tokens are per-character, matching per-character factionReputation. */
+  factionTokens: Record<ContentId, number>;
+  npcStanding: Record<ContentId, number>;
+  activeQuests: Record<ContentId, Record<string, number>>;
+  completedQuestIds: ContentId[];
+  failedQuestIds: ContentId[];
+  trackedQuestId?: ContentId;
+  partyPaused: boolean;
+  prestigeCount: number;
+}
+
+export interface AccountState {
+  hasCompletedFirstRunCreation: boolean;
+  accountLevel: number;
+  accountXp: number;
+  legacyPoints: number;
+  legacyUpgrades: Record<ContentId, number>;
+  currencies: Record<CurrencyId, number>;
+  masteryTracks: Record<ContentId, { level: number; xp: number }>;
+  unlockedAutomationIds: ContentId[];
+  unlockedMilestoneIds: ContentId[];
+  unlockedActionIds: ContentId[];
+  unlockedClassIds: ContentId[];
+  unlockedAchievementIds: ContentId[];
+  discoveredLoreIds: ContentId[];
+  discoveredRecipeIds: ContentId[];
+  collectionProgress: Record<string, ContentId[]>;
+  activeWorldTier: number;
+  highestWorldTierUnlocked: number;
+  deepestInfiniteDungeonFloor: number;
+  workshopStations: Record<ContentId, number>;
+  nextInstanceSeq?: number;
+  nextCombatLogSeq?: number;
+  needsOverflowResolutionModal?: boolean;
+}
+
+export interface WorldState {
+  anchorRegionStates: Record<
+    ContentId,
+    'prosperous' | 'contested' | 'corrupted' | 'reclaimed' | 'blessed'
+  >;
+  frontierSeed: number;
+  generatedFrontierRegions: Record<ContentId, RegionDef>;
+  storyFlags: Record<string, string | boolean | number>;
+  inWorldDay: number;
+}
+
+export interface SettingsState {
+  theme: 'dark' | 'light';
+  colorblindMode: 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia' | 'monochrome';
+  textSize: 'sm' | 'md' | 'lg' | 'xl';
+  reducedMotion: boolean;
+  highContrast: boolean;
+  largeTapTargets: boolean;
+  audioEnabled: boolean;
+  masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
+  hapticsEnabled: boolean;
+  autosaveIntervalSec: number;
+  autoEatThresholdPct: number;
+  autoDiscardPoorLoot?: boolean;
+  autoDiscardCommonLoot?: boolean;
+  autoSellJunkWhenFull?: boolean;
+  autoEquipBestGearEnabled?: boolean;
+  notifications: Record<string, boolean>;
+  onboardingCompleted: boolean;
+  dismissedTipIds?: string[];
+}
+
+export interface SaveState {
+  schemaVersion: number;
+  contentVersion: string;
+  saveId: string;
+  totalTicks: number;
+  lastSavedAtEpochMs: number;
+  rngState: RngStateTuple;
+  activeCharacterId: string;
+  characters: Record<string, CharacterState>;
+  sharedBank: {
+    maxSlots: number;
+    tabs: string[];
+    items: ItemInstance[];
+  };
+  overflowStash: ItemInstance[];
+  account: AccountState;
+  world: WorldState;
+  settings: SettingsState;
+  activeDialogue?: ActiveDialogueState | null;
+}
+
+export interface OfflineSummary {
+  elapsedTicks: number;
+  elapsedMs: number;
+  wasCapped48h: boolean;
+  xpBySkill: { skillId: ContentId; xp: number }[];
+  levelUps: { skillId: ContentId; oldLevel: number; newLevel: number }[];
+  itemsGained: { itemId: ContentId; tier: ItemTierId; quantity: number }[];
+  craftsCompleted: number;
+  combatKills: number;
+  deaths: number;
+  offlineDeathShifts: { severityTier: DeathSeverityTier | 'none'; goldLost: number }[];
+  goldDelta: number;
+  questsProgressed: ContentId[];
+  spilledToBankCount: number;
+  overflowStashAddedCount: number;
+  pausedSlotLabels: string[];
+}
+
+export type SimEvent =
+  | {
+      type: 'TICK_BATCH_APPLIED';
+      ticks: number;
+      totalTicks: number;
+    }
+  | {
+      type: 'ACTIVE_CYCLE_COMPLETED';
+      characterId: string;
+      kind: ActiveTaskState['kind'];
+      targetId?: ContentId;
+      cycleNumber: number;
+      rollSample: number;
+      succeeded?: boolean;
+      xpGained?: number;
+      masteryXpGained?: number;
+    }
+  | {
+      type: 'PASSIVE_CYCLE_COMPLETED';
+      characterId: string;
+      slotIndex: number;
+      passiveId: ContentId;
+      cycleNumber: number;
+      succeeded?: boolean;
+      xpGained?: number;
+    }
+  | {
+      type: 'SKILL_LEVELED_UP';
+      characterId: string;
+      skillId: ContentId;
+      oldLevel: number;
+      newLevel: number;
+    }
+  | {
+      type: 'MASTERY_LEVELED_UP';
+      masteryId: ContentId;
+      oldLevel: number;
+      newLevel: number;
+    }
+  | {
+      type: 'MILESTONE_UNLOCKED';
+      milestoneId: ContentId;
+      skillId: ContentId;
+      level: number;
+    }
+  | {
+      type: 'QUEUE_ADVANCED';
+      characterId: string;
+      reason: 'count' | 'target_level' | 'resource_exhausted' | 'started';
+      nextTargetId?: ContentId;
+    }
+  | {
+      type: 'DAY_ADVANCED';
+      inWorldDay: number;
+    }
+  | {
+      type: 'STATION_BUILT';
+      stationId: ContentId;
+      tier: number;
+    }
+  | {
+      type: 'TOOL_EQUIPPED';
+      toolType: string;
+      itemId: ContentId;
+      tier: ItemTierId;
+    }
+  | {
+      type: 'TOOL_WORN';
+      toolType: string;
+      remainingDurability: number;
+      broken: boolean;
+    }
+  | {
+      type: 'ITEM_CRAFTED';
+      recipeId: ContentId;
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+      qs: number;
+    }
+  | {
+      type: 'ITEM_SALVAGED';
+      itemId: ContentId;
+      tier: ItemTierId;
+      returnedItems: { itemId: ContentId; quantity: number }[];
+      xpGained: number;
+    }
+  | {
+      type: 'TOOL_REPAIRED';
+      toolType: string;
+      itemId: ContentId;
+      restoredDurability: number;
+      succeeded: boolean;
+    }
+  | {
+      type: 'ITEM_EQUIPPED';
+      slot: string;
+      itemId: ContentId;
+      tier: ItemTierId;
+    }
+  | {
+      type: 'ITEM_UNEQUIPPED';
+      slot: string;
+      itemId: ContentId;
+    }
+  | {
+      type: 'ITEM_REPAIRED';
+      slot: string;
+      itemId: ContentId;
+      restoredDurability: number;
+      succeeded: boolean;
+    }
+  | {
+      type: 'FOOD_CONSUMED';
+      itemId: ContentId;
+      healedHp: number;
+      cooldownTicks: number;
+    }
+  | {
+      type: 'BANK_TRANSFERRED';
+      direction: 'deposit' | 'withdraw';
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+    }
+  | {
+      type: 'BANK_SLOTS_EXPANDED';
+      newMaxSlots: number;
+      goldSpent: number;
+    }
+  | {
+      type: 'BANK_GOLD_MOVED';
+      direction: 'deposit' | 'withdraw';
+      amount: number;
+    }
+  | {
+      type: 'SHOP_TRADED';
+      mode: 'buy' | 'sell';
+      shopId: ContentId;
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+      totalGold: number;
+    }
+  | {
+      type: 'CHARACTER_CREATED';
+      characterId: string;
+      name: string;
+      raceId: ContentId;
+      classId: ContentId;
+    }
+  | {
+      type: 'FIRST_RUN_COMPLETED';
+      characterId: string;
+      name: string;
+      raceId: ContentId;
+      classId: ContentId;
+    }
+  | {
+      type: 'CHARACTER_SWITCHED';
+      characterId: string;
+    }
+  | {
+      type: 'CHARACTER_DELETED';
+      characterId: string;
+      nextActiveCharacterId: string;
+    }
+  | {
+      type: 'COMBAT_STARTED';
+      characterId: string;
+      regionId: ContentId;
+      enemyId: ContentId;
+      dungeonId?: ContentId;
+    }
+  | {
+      type: 'COMBAT_ENDED';
+      characterId: string;
+      reason: 'stop' | 'flee' | 'death' | 'dungeon_complete';
+      enemyId?: ContentId;
+    }
+  | {
+      type: 'ENEMY_KILLED';
+      characterId: string;
+      enemyId: ContentId;
+      regionId: ContentId;
+      xpAwarded: number;
+      classXpAwarded: number;
+      goldDropped: number;
+    }
+  | {
+      type: 'PLAYER_DIED';
+      characterId: string;
+      regionId: ContentId;
+      isOffline: boolean;
+      safetyProfile: RegionDef['safetyProfile'];
+      severityTier: DeathSeverityTier | 'none';
+      levelsLost: { skillId: ContentId; lost: number }[];
+      goldLost: number;
+      itemsLostCount: number;
+      brokenSlots: string[];
+    }
+  | {
+      type: 'LOOT_DROPPED';
+      characterId: string;
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+    }
+  | {
+      type: 'DUNGEON_ROOM_ENTERED';
+      dungeonId: ContentId;
+      roomId: ContentId;
+      kind: DungeonRoomDef['kind'];
+    }
+  | {
+      type: 'ABILITY_USED';
+      characterId: string;
+      actor: 'player' | 'enemy';
+      abilityId: ContentId;
+      damage?: number;
+      healed?: number;
+    }
+  | {
+      type: 'QUEST_ACCEPTED';
+      characterId: string;
+      questId: ContentId;
+    }
+  | {
+      type: 'QUEST_PROGRESSED';
+      characterId: string;
+      questId: ContentId;
+      objectiveId: string;
+      count: number;
+      requiredCount: number;
+    }
+  | {
+      type: 'QUEST_COMPLETED';
+      characterId: string;
+      questId: ContentId;
+      gold: number;
+      factionRep: number;
+    }
+  | {
+      type: 'DIALOGUE_CHOICE_SELECTED';
+      npcId: ContentId;
+      dialogueId: ContentId;
+      nodeId: string;
+    }
+  | {
+      type: 'CLASS_RESPECCED';
+      characterId: string;
+      fromClassId: ContentId;
+      toClassId: ContentId;
+      goldCost: number;
+      unequippedSlots: string[];
+    }
+  | {
+      type: 'SUBCLASS_SELECTED';
+      characterId: string;
+      classId: ContentId;
+      subclassId: ContentId;
+    }
+  | {
+      type: 'INVENTORY_FULL_BLOCKED';
+      action: string;
+      reason: string;
+    }
+  | {
+      type: 'ITEM_SPILLED';
+      destination: 'bank' | 'overflow';
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+    }
+  | {
+      type: 'ITEM_AUTO_ACTION';
+      action: 'discarded' | 'auto_sold';
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+      goldGained?: number;
+    }
+  | {
+      type: 'ITEM_DISCARDED';
+      source: 'inventory' | 'bank' | 'overflow';
+      itemId: ContentId;
+      tier: ItemTierId;
+      quantity: number;
+    }
+  | {
+      type: 'BULK_SOLD';
+      source: 'inventory' | 'bank';
+      shopId: ContentId;
+      itemCount: number;
+      stackCount: number;
+      totalGold: number;
+      sentToBank: boolean;
+    }
+  | {
+      type: 'BULK_SALVAGED';
+      source: 'inventory' | 'bank';
+      itemCount: number;
+      stackCount: number;
+      xpGained: number;
+      returnedCount: number;
+    }
+  | {
+      type: 'AUTO_EQUIPPED_GEAR';
+      equippedCount: number;
+      deferredToolCount: number;
+      spilledCount: number;
+      slotsChanged: string[];
+    }
+  | {
+      type: 'TASK_PAUSED';
+      characterId: string;
+      source: 'active' | 'passive';
+      slotIndex?: number;
+      label: string;
+      reason: 'inventory_full';
+    }
+  | {
+      type: 'PASSIVE_SLOT_UNLOCKED';
+      characterId: string;
+      slotIndex: number;
+      viaGold: boolean;
+      goldSpent: number;
+    }
+  | {
+      type: 'PASSIVE_ACTIVITY_UNLOCKED';
+      characterId: string;
+      passiveId: ContentId;
+      viaGold: boolean;
+      goldSpent: number;
+    }
+  | {
+      type: 'INTENT_APPLIED';
+      intentType: GameIntent['type'];
+    };
+
+export type GameIntent =
+  | {
+      type: 'START_ACTIVE_TASK';
+      kind: ActiveTaskState['kind'];
+      targetId?: ContentId;
+      label?: string;
+      durationTicks?: number;
+    }
+  | {
+      type: 'START_CRAFTING_RECIPE';
+      recipeId: ContentId;
+    }
+  | {
+      type: 'STOP_ACTIVE_TASK';
+    }
+  | {
+      type: 'ASSIGN_PASSIVE_SLOT';
+      slotIndex: number;
+      passiveId: ContentId | null;
+      durationTicks?: number;
+    }
+  | {
+      type: 'UNLOCK_PASSIVE_SLOT';
+      slotIndex?: number;
+      useGold?: boolean;
+    }
+  | {
+      type: 'UNLOCK_PASSIVE_ACTIVITY';
+      passiveId: ContentId;
+      useGold?: boolean;
+    }
+  | {
+      type: 'ENQUEUE_ACTION';
+      kind?: 'skill' | 'craft';
+      targetId: ContentId;
+      stopCondition: QueueStopCondition;
+    }
+  | {
+      type: 'REMOVE_QUEUE_ENTRY';
+      queueId: string;
+    }
+  | {
+      type: 'CLEAR_ACTION_QUEUE';
+    }
+  | {
+      type: 'UNLOCK_AUTOMATION';
+      automationId: ContentId;
+      goldCost?: number;
+    }
+  | {
+      type: 'BUILD_OR_UPGRADE_STATION';
+      stationId: ContentId;
+    }
+  | {
+      type: 'EQUIP_TOOL';
+      instanceId: string;
+    }
+  | {
+      type: 'REPAIR_TOOL';
+      toolType: string;
+      mode?: 'workshop' | 'field_kit';
+    }
+  | {
+      type: 'SALVAGE_ITEM';
+      instanceId: string;
+      quantity?: number;
+    }
+  | {
+      type: 'EQUIP_ITEM';
+      instanceId: string;
+    }
+  | {
+      type: 'UNEQUIP_SLOT';
+      slot: string;
+      isToolSlot?: boolean;
+    }
+  | {
+      type: 'REPAIR_EQUIPPED_ITEM';
+      slot: EquipSlotId;
+      mode?: 'workshop' | 'field_kit';
+    }
+  | {
+      type: 'SALVAGE_EQUIPPED_ITEM';
+      slot: EquipSlotId;
+    }
+  | {
+      type: 'MERGE_INVENTORY_STACKS';
+    }
+  | {
+      type: 'SPLIT_ITEM_STACK';
+      instanceId: string;
+      splitQty: number;
+      target?: 'inventory' | 'bank';
+    }
+  | {
+      type: 'SORT_INVENTORY';
+      mode: ItemSortMode;
+    }
+  | {
+      type: 'CONSUME_ITEM';
+      instanceId: string;
+    }
+  | {
+      type: 'DEPOSIT_TO_BANK';
+      instanceId: string;
+      quantity?: number;
+    }
+  | {
+      type: 'WITHDRAW_FROM_BANK';
+      instanceId: string;
+      quantity?: number;
+    }
+  | {
+      type: 'SORT_BANK';
+      mode: ItemSortMode;
+    }
+  | {
+      type: 'EXPAND_BANK_SLOTS';
+      packSize?: number;
+    }
+  | {
+      type: 'DEPOSIT_GOLD';
+      amount: number;
+    }
+  | {
+      type: 'WITHDRAW_GOLD';
+      amount: number;
+    }
+  | {
+      type: 'SHOP_BUY';
+      shopId: ContentId;
+      itemId: ContentId;
+      tier?: ItemTierId;
+      quantity: number;
+    }
+  | {
+      type: 'SHOP_SELL';
+      shopId: ContentId;
+      instanceId: string;
+      quantity: number;
+      fromBank?: boolean;
+    }
+  | {
+      type: 'COMPLETE_FIRST_RUN_CREATION';
+      name: string;
+      raceId: ContentId;
+      classId: ContentId;
+    }
+  | {
+      type: 'CREATE_CHARACTER';
+      name: string;
+      raceId: ContentId;
+      classId: ContentId;
+      grantStarterKit?: boolean;
+    }
+  | {
+      type: 'SWITCH_CHARACTER';
+      characterId: string;
+    }
+  | {
+      type: 'DELETE_CHARACTER';
+      characterId: string;
+    }
+  | {
+      type: 'START_COMBAT';
+      regionId: ContentId;
+      enemyId: ContentId;
+    }
+  | {
+      type: 'START_DUNGEON';
+      dungeonId: ContentId;
+    }
+  | {
+      type: 'CHOOSE_DUNGEON_ROOM';
+      roomId: ContentId;
+    }
+  | {
+      type: 'TRIGGER_ABILITY';
+      abilityId: ContentId;
+    }
+  | {
+      type: 'SET_SLOTTED_ABILITY';
+      slotIndex: number;
+      abilityId: ContentId | null;
+    }
+  | {
+      type: 'TOGGLE_AUTO_ATTACK';
+      enabled: boolean;
+    }
+  | {
+      type: 'FLEE_COMBAT';
+    }
+  | {
+      type: 'START_DIALOGUE';
+      npcId: ContentId;
+    }
+  | {
+      type: 'SELECT_DIALOGUE_CHOICE';
+      choiceIndex: number;
+    }
+  | {
+      type: 'CLOSE_DIALOGUE';
+    }
+  | {
+      type: 'ACCEPT_QUEST';
+      questId: ContentId;
+    }
+  | {
+      type: 'COMPLETE_QUEST';
+      questId: ContentId;
+    }
+  | {
+      type: 'TRACK_QUEST';
+      questId: ContentId | null;
+    }
+  | {
+      type: 'RESPEC_CLASS';
+      classId: ContentId;
+    }
+  | {
+      type: 'SELECT_SUBCLASS';
+      subclassId: ContentId;
+    }
+  | {
+      type: 'MERGE_BANK_STACKS';
+    }
+  | {
+      type: 'TOGGLE_ITEM_LOCK';
+      instanceId: string;
+      source: 'inventory' | 'bank';
+    }
+  | {
+      type: 'DISCARD_ITEM';
+      instanceId: string;
+      source: 'inventory' | 'bank' | 'overflow';
+      quantity?: number;
+    }
+  | {
+      type: 'CLAIM_OVERFLOW_ITEM';
+      instanceId: string;
+      destination: 'inventory' | 'bank';
+    }
+  | {
+      type: 'CLAIM_ALL_OVERFLOW';
+    }
+  | {
+      type: 'DISMISS_OVERFLOW_MODAL';
+    }
+  | {
+      type: 'SHOP_SELL_BULK';
+      shopId: ContentId;
+      source: 'inventory' | 'bank';
+      filter: BulkActionFilter;
+      sendProceedsToBank?: boolean;
+    }
+  | {
+      type: 'BULK_SALVAGE';
+      source: 'inventory' | 'bank';
+      filter: BulkActionFilter;
+    }
+  | {
+      type: 'AUTO_EQUIP_BEST_GEAR';
+    }
+  | {
+      type: 'UNLOCK_AUTO_EQUIP_AUTOMATION';
+    }
+  | {
+      type: 'UPDATE_SETTINGS';
+      patch: Partial<SettingsState>;
+    };

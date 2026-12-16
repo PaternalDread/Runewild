@@ -1,0 +1,48 @@
+name: Build Runewild Desktop (Windows Portable)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+jobs:
+  build-windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Run TypeScript & Content Linter
+        run: npm run lint
+
+      - name: Run Full Test Suite
+        run: npm test
+
+      - name: Build Desktop Vite Bundle
+        env:
+          BUILD_TARGET: desktop
+        run: npm run build
+
+      - name: Package Portable Windows .exe and .zip (Free Electron Builder)
+        run: |
+          npm install --no-save electron electron-builder
+          npx electron-builder --config electron-builder.json --win portable zip --x64
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runewild-windows-x64-portable
+          path: |
+            release-desktop/*.exe
+            release-desktop/*.zip
+          if-no-files-found: error

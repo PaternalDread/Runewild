@@ -1,0 +1,29 @@
+{
+  "appId": "com.runewild.desktop",
+  "productName": "Runewild",
+  "directories": {
+    "output": "release-desktop"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "win": {
+    "target": [
+      { "target": "portable", "arch": ["x64"] },
+      { "target": "zip", "arch": ["x64"] }
+    ]
+  },
+  "mac": {
+    "target": ["zip"],
+    "category": "public.app-category.role-playing-games"
+  },
+  "linux": {
+    "target": ["AppImage"],
+    "category": "Game"
+  }
+}

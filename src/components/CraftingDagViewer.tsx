@@ -1,0 +1,993 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  Hammer,
+  ListTree,
+  Maximize2,
+  Minus,
+  Pickaxe,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
+import { AssetCrest } from './AssetCrest';
+import { contentRegistry } from '../registry/contentRegistry';
+import { getRecipeBlockingStatus } from '../sim/crafting';
+import { canStartAction } from '../sim/skills';
+import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
+import type {
+  ActionDef,
+  CharacterState,
+  ContentId,
+  GameIntent,
+  ItemDef,
+  RecipeDef,
+  SaveState,
+} from '../types/schema';
+
+interface CraftingDagViewerProps {
+  saveState: SaveState;
+  activeChar: CharacterState;
+  sendIntent: (intent: GameIntent) => void;
+  onJumpToSkillAction?: (skillId: ContentId) => void;
+}
+
+type DagViewMode = 'graph' | 'list';
+type DagSkillFilter = 'all' | 'smithing' | 'cooking';
+type DagTierFilter = 'all' | '1' | '2' | '3' | '4';
+
+interface DagNodeData {
+  itemId: ContentId;
+  itemDef: ItemDef;
+  recipe?: RecipeDef;
+  gatherAction?: ActionDef;
+  depth: number;
+  tierIndex: number;
+  ingredientIds: ContentId[];
+}
+
+interface PositionedNode extends DagNodeData {
+  x: number;
+  y: number;
+}
+
+const NODE_W = 196;
+const NODE_H = 82;
+const COL_GAP = 64;
+const ROW_GAP = 22;
+const PAD_X = 28;
+const PAD_Y = 28;
+
+function getItemTierIndex(itemDef: ItemDef): number {
+  if (itemDef.materialId) {
+    return contentRegistry.materials.get(itemDef.materialId)?.tierIndex ?? 1;
+  }
+  const id = itemDef.id;
+  if (id.includes('steel') || id.includes('feast') || id.includes('coal')) return 4;
+  if (id.includes('iron') || id.includes('ash') || id.includes('stew')) return 3;
+  if (id.includes('bronze') || id.includes('tin') || id.includes('oak') || id.includes('skewer'))
+    return 2;
+  return 1;
+}
+
+function getBlockingBadges(
+  node: DagNodeData,
+  activeChar: CharacterState,
+  saveState: SaveState
+): { label: string; kind: 'ok' | 'block' }[] {
+  if (node.recipe) {
+    const status = getRecipeBlockingStatus(
+      node.recipe,
+      activeChar,
+      saveState.account,
+      contentRegistry
+    );
+    if (status.canCraft) {
+      return [{ label: 'Ready', kind: 'ok' }];
+    }
+    const badges: { label: string; kind: 'ok' | 'block' }[] = [];
+    if (status.missingLevel) {
+      badges.push({
+        label: `${node.recipe.skillId} Lv ${node.recipe.levelReq}`,
+        kind: 'block',
+      });
+    }
+    if (status.missingStation && status.requiredStationTier) {
+      badges.push({
+        label: `Station T${status.requiredStationTier}`,
+        kind: 'block',
+      });
+    }
+    if (status.missingTool && status.requiredToolTier) {
+      badges.push({
+        label: `Tool T${status.requiredToolTier}`,
+        kind: 'block',
+      });
+    }
+    if (status.missingInputs) {
+      badges.push({ label: 'Need Mats', kind: 'block' });
+    }
+    if (status.inventoryFull) {
+      badges.push({ label: 'Bag Full', kind: 'block' });
+    }
+    return badges;
+  }
+
+  if (node.gatherAction) {
+    const ok = canStartAction(node.gatherAction, activeChar, saveState.account, contentRegistry);
+    if (ok) {
+      return [{ label: 'Gatherable', kind: 'ok' }];
+    }
+    return [{ label: `${node.gatherAction.skillId} Lv ${node.gatherAction.levelReq}`, kind: 'block' }];
+  }
+
+  return [{ label: 'Drop / Shop', kind: 'ok' }];
+}
+
+export function CraftingDagViewer({
+  saveState,
+  activeChar,
+  sendIntent,
+  onJumpToSkillAction,
+}: CraftingDagViewerProps) {
+  const [viewMode, setViewMode] = useState<DagViewMode>('graph');
+  const [skillFilter, setSkillFilter] = useState<DagSkillFilter>('all');
+  const [tierFilter, setTierFilter] = useState<DagTierFilter>('all');
+  const [unlockedOnly, setUnlockedOnly] = useState(false);
+
+  const [zoom, setZoom] = useState(0.92);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [breadcrumbIds, setBreadcrumbIds] = useState<ContentId[]>(['item_steel_longsword']);
+
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
+
+  const ownedByItem = useMemo(() => {
+    const map = new Map<ContentId, number>();
+    for (const inst of activeChar.inventory) {
+      map.set(inst.itemId, (map.get(inst.itemId) ?? 0) + inst.quantity);
+    }
+    return map;
+  }, [activeChar.inventory]);
+
+  const bankOwnedByItem = useMemo(() => {
+    const map = new Map<ContentId, number>();
+    for (const inst of saveState.sharedBank.items) {
+      map.set(inst.itemId, (map.get(inst.itemId) ?? 0) + inst.quantity);
+    }
+    return map;
+  }, [saveState.sharedBank.items]);
+
+  const { nodeMap, recipeByOutput } = useMemo(() => {
+    const recipes = contentRegistry.recipes.all();
+    const actions = contentRegistry.actions.all();
+    const byOutput = new Map<ContentId, RecipeDef>();
+    const gatherByOutput = new Map<ContentId, ActionDef>();
+
+    for (const r of recipes) {
+      const primary = r.outputs[0];
+      if (primary && !byOutput.has(primary.itemId)) {
+        byOutput.set(primary.itemId, r);
+      }
+    }
+    for (const a of actions) {
+      if (a.inputs.length > 0) continue;
+      for (const out of a.outputs) {
+        if (!gatherByOutput.has(out.itemId)) {
+          gatherByOutput.set(out.itemId, a);
+        }
+      }
+    }
+
+    const relevantItemIds = new Set<ContentId>();
+    for (const r of recipes) {
+      for (const o of r.outputs) relevantItemIds.add(o.itemId);
+      for (const inp of r.inputs) relevantItemIds.add(inp.itemId);
+    }
+
+    const depthMemo = new Map<ContentId, number>();
+    const computeDepth = (itemId: ContentId, visiting = new Set<ContentId>()): number => {
+      if (depthMemo.has(itemId)) return depthMemo.get(itemId)!;
+      if (visiting.has(itemId)) return 0;
+      visiting.add(itemId);
+      const r = byOutput.get(itemId);
+      if (!r || r.inputs.length === 0) {
+        depthMemo.set(itemId, 0);
+        return 0;
+      }
+      let maxParent = 0;
+      for (const inp of r.inputs) {
+        maxParent = Math.max(maxParent, computeDepth(inp.itemId, visiting) + 1);
+      }
+      depthMemo.set(itemId, maxParent);
+      return maxParent;
+    };
+
+    const map = new Map<ContentId, DagNodeData>();
+    for (const itemId of relevantItemIds) {
+      const itemDef = contentRegistry.items.get(itemId);
+      if (!itemDef) continue;
+      const recipe = byOutput.get(itemId);
+      const gatherAction = gatherByOutput.get(itemId);
+      const depth = computeDepth(itemId);
+      map.set(itemId, {
+        itemId,
+        itemDef,
+        recipe,
+        gatherAction,
+        depth,
+        tierIndex: getItemTierIndex(itemDef),
+        ingredientIds: recipe ? recipe.inputs.map((i) => i.itemId) : [],
+      });
+    }
+
+    return { nodeMap: map, recipeByOutput: byOutput };
+  }, []);
+
+  const visibleNodeIds = useMemo(() => {
+    const matchingRecipes = contentRegistry.recipes.all().filter((r) => {
+      if (skillFilter !== 'all' && r.skillId !== skillFilter) return false;
+      const primary = r.outputs[0];
+      const def = primary ? contentRegistry.items.get(primary.itemId) : undefined;
+      if (tierFilter !== 'all' && def) {
+        if (String(getItemTierIndex(def)) !== tierFilter) return false;
+      }
+      if (unlockedOnly) {
+        const st = getRecipeBlockingStatus(r, activeChar, saveState.account, contentRegistry);
+        if (st.missingLevel || st.missingStation || st.missingTool) return false;
+      }
+      return true;
+    });
+
+    const included = new Set<ContentId>();
+    const addWithUpstream = (itemId: ContentId) => {
+      if (included.has(itemId)) return;
+      if (!nodeMap.has(itemId)) return;
+      included.add(itemId);
+      if (collapsedNodes[itemId]) return;
+      const node = nodeMap.get(itemId)!;
+      for (const dep of node.ingredientIds) {
+        addWithUpstream(dep);
+      }
+    };
+
+    for (const r of matchingRecipes) {
+      const primary = r.outputs[0];
+      if (primary) addWithUpstream(primary.itemId);
+    }
+
+    return included;
+  }, [skillFilter, tierFilter, unlockedOnly, activeChar, saveState.account, nodeMap, collapsedNodes]);
+
+  const focusedItemId = useMemo<ContentId | null>(() => {
+    for (let i = breadcrumbIds.length - 1; i >= 0; i--) {
+      if (visibleNodeIds.has(breadcrumbIds[i])) {
+        return breadcrumbIds[i];
+      }
+    }
+    const firstCraft = [...visibleNodeIds].find((id) => nodeMap.get(id)?.recipe);
+    return firstCraft ?? [...visibleNodeIds][0] ?? null;
+  }, [breadcrumbIds, visibleNodeIds, nodeMap]);
+
+  const focusedChainIds = useMemo(() => {
+    const set = new Set<ContentId>();
+    if (!focusedItemId) return set;
+    const visit = (id: ContentId) => {
+      if (set.has(id)) return;
+      set.add(id);
+      const n = nodeMap.get(id);
+      if (!n) return;
+      for (const dep of n.ingredientIds) {
+        visit(dep);
+      }
+    };
+    visit(focusedItemId);
+    return set;
+  }, [focusedItemId, nodeMap]);
+
+  const { positionedNodes, edges, canvasWidth, canvasHeight } = useMemo(() => {
+    const byDepth = new Map<number, DagNodeData[]>();
+    for (const id of visibleNodeIds) {
+      const node = nodeMap.get(id);
+      if (!node) continue;
+      const list = byDepth.get(node.depth) ?? [];
+      list.push(node);
+      byDepth.set(node.depth, list);
+    }
+
+    const depths = [...byDepth.keys()].sort((a, b) => a - b);
+    const placed = new Map<ContentId, PositionedNode>();
+    let maxRows = 1;
+
+    depths.forEach((depth, colIdx) => {
+      const list = (byDepth.get(depth) ?? []).sort((a, b) => {
+        if (a.tierIndex !== b.tierIndex) return a.tierIndex - b.tierIndex;
+        return a.itemId.localeCompare(b.itemId);
+      });
+      maxRows = Math.max(maxRows, list.length);
+      list.forEach((node, rowIdx) => {
+        placed.set(node.itemId, {
+          ...node,
+          x: PAD_X + colIdx * (NODE_W + COL_GAP),
+          y: PAD_Y + rowIdx * (NODE_H + ROW_GAP),
+        });
+      });
+    });
+
+    const edgeList: { from: PositionedNode; to: PositionedNode; qty: number }[] = [];
+    for (const target of placed.values()) {
+      if (!target.recipe || collapsedNodes[target.itemId]) continue;
+      for (const inp of target.recipe.inputs) {
+        const source = placed.get(inp.itemId);
+        if (source) {
+          edgeList.push({ from: source, to: target, qty: inp.quantity });
+        }
+      }
+    }
+
+    const width = Math.max(
+      520,
+      PAD_X * 2 + Math.max(1, depths.length) * (NODE_W + COL_GAP) - COL_GAP
+    );
+    const height = Math.max(320, PAD_Y * 2 + maxRows * (NODE_H + ROW_GAP) - ROW_GAP);
+
+    return {
+      positionedNodes: [...placed.values()],
+      edges: edgeList,
+      canvasWidth: width,
+      canvasHeight: height,
+    };
+  }, [visibleNodeIds, nodeMap, collapsedNodes]);
+
+  const focusedNode = focusedItemId ? nodeMap.get(focusedItemId) ?? null : null;
+
+  const focusNode = (itemId: ContentId) => {
+    setBreadcrumbIds((prev) => {
+      const existingIdx = prev.indexOf(itemId);
+      if (existingIdx >= 0) {
+        return prev.slice(0, existingIdx + 1);
+      }
+      return [...prev.slice(-4), itemId];
+    });
+  };
+
+  const toggleCollapseNode = (itemId: ContentId) => {
+    setCollapsedNodes((prev) => ({ ...prev, [itemId]: !prev[itemId] }));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: pan.x,
+      origPanY: pan.y,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current?.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setPan({
+      x: dragRef.current.origPanX + dx,
+      y: dragRef.current.origPanY + dy,
+    });
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const renderRequirementBranch = (
+    itemId: ContentId,
+    requiredQty: number,
+    depth: number,
+    pathKey: string
+  ) => {
+    const node = nodeMap.get(itemId);
+    const itemDef = node?.itemDef ?? contentRegistry.items.get(itemId);
+    if (!itemDef) return null;
+    const owned = ownedByItem.get(itemId) ?? 0;
+    const inBank = bankOwnedByItem.get(itemId) ?? 0;
+    const hasEnough = owned >= requiredQty;
+    const recipe = node?.recipe ?? recipeByOutput.get(itemId);
+    const gatherAction = node?.gatherAction;
+    const isCollapsed = !!collapsedNodes[pathKey];
+    const hasChildren = !!recipe && recipe.inputs.length > 0;
+    const badges = node ? getBlockingBadges(node, activeChar, saveState) : [];
+
+    return (
+      <div
+        key={pathKey}
+        className={depth > 0 ? 'pl-4 border-l border-[var(--border-hairline)] ml-2.5' : ''}
+      >
+        <div
+          className={`rounded-xl border p-3 my-1.5 flex flex-wrap items-center justify-between gap-2.5 ${
+            hasEnough
+              ? 'border-emerald-500/35 bg-[var(--bg-elevated)]'
+              : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {hasChildren ? (
+              <button
+                type="button"
+                aria-label={isCollapsed ? 'Expand ingredients' : 'Collapse ingredients'}
+                onClick={() => toggleCollapseNode(pathKey)}
+                className="min-h-[36px] min-w-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-center shrink-0"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-4 w-4 text-[var(--accent-gold)]" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-[var(--accent-gold)]" />
+                )}
+              </button>
+            ) : (
+              <span className="w-2 h-2 rounded-full bg-[var(--accent-gold)]/55 mx-3 shrink-0" />
+            )}
+
+            <AssetCrest
+              imageKey={itemDef.imageKey}
+              alt={contentRegistry.strings.t(itemDef.nameKey)}
+              sizeClass="w-9 h-9"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold flex flex-wrap items-center gap-1.5">
+                <span className="truncate">{contentRegistry.strings.t(itemDef.nameKey)}</span>
+                <span
+                  title={`Owned in bag: ${formatExactNumber(owned)}${inBank > 0 ? ` · Bank: ${formatExactNumber(inBank)}` : ''}`}
+                  className={`font-mono-num text-[11px] ${
+                    hasEnough ? 'text-emerald-400' : 'text-amber-300'
+                  }`}
+                >
+                  {formatCompactNumber(owned)} / {formatCompactNumber(requiredQty)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] font-mono-num">
+                {badges.map((b, idx) => (
+                  <span
+                    key={`${b.label}_${idx}`}
+                    className={b.kind === 'ok' ? 'text-emerald-400' : 'text-amber-300'}
+                  >
+                    {idx > 0 ? '· ' : ''}
+                    {b.label}
+                  </span>
+                ))}
+                {inBank > 0 && (
+                  <span className="text-[var(--text-secondary)]">
+                    · Bank {formatCompactNumber(inBank)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {recipe && (
+              <button
+                type="button"
+                disabled={
+                  !getRecipeBlockingStatus(recipe, activeChar, saveState.account, contentRegistry)
+                    .canCraft
+                }
+                onClick={() => sendIntent({ type: 'START_CRAFTING_RECIPE', recipeId: recipe.id })}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Hammer className="h-3.5 w-3.5" />
+                Craft
+              </button>
+            )}
+            {!recipe && gatherAction && (
+              <button
+                type="button"
+                disabled={
+                  !canStartAction(gatherAction, activeChar, saveState.account, contentRegistry)
+                }
+                onClick={() => {
+                  sendIntent({
+                    type: 'START_ACTIVE_TASK',
+                    kind: 'skill',
+                    targetId: gatherAction.id,
+                  });
+                  onJumpToSkillAction?.(gatherAction.skillId);
+                }}
+                className="min-h-[44px] px-3.5 rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Pickaxe className="h-3.5 w-3.5" />
+                Gather
+              </button>
+            )}
+          </div>
+        </div>
+
+        {hasChildren && !isCollapsed && recipe && (
+          <div className="space-y-0.5">
+            {recipe.inputs.map((inp) =>
+              renderRequirementBranch(
+                inp.itemId,
+                inp.quantity *
+                  Math.max(1, Math.ceil(requiredQty / Math.max(1, recipe.outputs[0]?.minQty ?? 1))),
+                depth + 1,
+                `${pathKey}>${inp.itemId}`
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const selectableRecipes = useMemo(() => {
+    return [...visibleNodeIds]
+      .map((id) => nodeMap.get(id))
+      .filter((n): n is DagNodeData => !!n && !!n.recipe)
+      .sort((a, b) => a.tierIndex - b.tierIndex || a.itemId.localeCompare(b.itemId));
+  }, [visibleNodeIds, nodeMap]);
+
+  return (
+    <section
+      aria-label="Crafting Dependency Graph"
+      className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <GitBranch className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
+          <div>
+            <h2 className="font-display text-base font-bold">Crafting Dependency Tree</h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Trace raw materials through smelting, smithing, and hearth cooking chains
+            </p>
+          </div>
+        </div>
+
+        <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setViewMode('graph')}
+            className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+              viewMode === 'graph'
+                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            Graph
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+              viewMode === 'list'
+                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <ListTree className="h-3.5 w-3.5" />
+            This item requires
+          </button>
+        </div>
+      </div>
+
+      {/* Filters Row */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+          {(
+            [
+              { id: 'all', label: 'All Skills' },
+              { id: 'smithing', label: 'Smithing' },
+              { id: 'cooking', label: 'Cooking' },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setSkillFilter(f.id)}
+              className={`min-h-[36px] px-2.5 rounded-lg text-xs font-medium ${
+                skillFilter === f.id
+                  ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <select
+          aria-label="Filter DAG by tier"
+          value={tierFilter}
+          onChange={(e) => setTierFilter(e.target.value as DagTierFilter)}
+          className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
+        >
+          <option value="all">All Tiers (T1–T4)</option>
+          <option value="1">Tier 1 · Copper &amp; Birch</option>
+          <option value="2">Tier 2 · Bronze &amp; Oak</option>
+          <option value="3">Tier 3 · Iron &amp; Ash</option>
+          <option value="4">Tier 4 · Steel &amp; Feasts</option>
+        </select>
+
+        <label className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] inline-flex items-center gap-2 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={unlockedOnly}
+            onChange={(e) => setUnlockedOnly(e.target.checked)}
+            className="accent-[var(--accent-gold)] h-4 w-4"
+          />
+          Unlocked only
+        </label>
+      </div>
+
+      {/* Interactive Breadcrumb Trail */}
+      {breadcrumbIds.length > 0 && (
+        <nav
+          aria-label="Dependency breadcrumb trail"
+          className="flex flex-wrap items-center gap-1.5 text-xs border-y border-[var(--border-hairline)] py-2"
+        >
+          <span className="text-[11px] font-semibold text-[var(--text-secondary)] mr-1">
+            Focus Path:
+          </span>
+          {breadcrumbIds.map((id, idx) => {
+            const def = contentRegistry.items.get(id);
+            const isCurrent = id === focusedItemId;
+            return (
+              <div key={`${id}_${idx}`} className="inline-flex items-center gap-1.5">
+                {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-[var(--text-secondary)]" />}
+                <button
+                  type="button"
+                  onClick={() => focusNode(id)}
+                  className={`min-h-[32px] px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                    isCurrent
+                      ? 'bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] border border-[var(--accent-gold)]/45'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {def ? contentRegistry.strings.t(def.nameKey) : id}
+                </button>
+              </div>
+            );
+          })}
+        </nav>
+      )}
+
+      {viewMode === 'graph' ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[11px] text-[var(--text-secondary)]">
+              Drag canvas to pan · Tap any node to trace ingredients or collapse branches
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center"
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <span className="font-mono-num text-xs w-12 text-center">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => setZoom((z) => Math.min(1.75, Math.round((z + 0.15) * 100) / 100))}
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset graph zoom and pan"
+                onClick={() => {
+                  setZoom(0.92);
+                  setPan({ x: 0, y: 0 });
+                }}
+                className="min-h-[40px] px-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center gap-1 text-xs"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className="relative h-[380px] sm:h-[440px] w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] touch-none select-none cursor-grab active:cursor-grabbing"
+          >
+            {positionedNodes.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-[var(--text-secondary)] p-6 text-center">
+                No recipes match the current filters. Clear &ldquo;Unlocked only&rdquo; or switch
+                tier/skill filters.
+              </div>
+            ) : (
+              <div
+                style={{
+                  width: canvasWidth,
+                  height: canvasHeight,
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  transformOrigin: '0 0',
+                }}
+                className="relative"
+              >
+                <svg
+                  width={canvasWidth}
+                  height={canvasHeight}
+                  className="absolute inset-0 pointer-events-none"
+                >
+                  {edges.map((edge) => {
+                    const x1 = edge.from.x + NODE_W;
+                    const y1 = edge.from.y + NODE_H / 2;
+                    const x2 = edge.to.x;
+                    const y2 = edge.to.y + NODE_H / 2;
+                    const cx = (x1 + x2) / 2;
+                    const highlighted =
+                      focusedChainIds.has(edge.from.itemId) &&
+                      focusedChainIds.has(edge.to.itemId);
+                    return (
+                      <g key={`${edge.from.itemId}->${edge.to.itemId}`}>
+                        <path
+                          d={`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`}
+                          fill="none"
+                          stroke={highlighted ? '#D4A853' : 'rgba(156, 163, 178, 0.35)'}
+                          strokeWidth={highlighted ? 2.5 : 1.5}
+                        />
+                        <text
+                          x={cx}
+                          y={(y1 + y2) / 2 - 4}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fill={highlighted ? '#D4A853' : '#9CA3B2'}
+                          className="font-mono-num"
+                        >
+                          ×{edge.qty}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                {positionedNodes.map((node) => {
+                  const owned = ownedByItem.get(node.itemId) ?? 0;
+                  const badges = getBlockingBadges(node, activeChar, saveState);
+                  const isFocused = node.itemId === focusedItemId;
+                  const inChain = focusedChainIds.size === 0 || focusedChainIds.has(node.itemId);
+                  const isCollapsed = !!collapsedNodes[node.itemId];
+                  const hasDeps = node.ingredientIds.length > 0;
+
+                  return (
+                    <div
+                      key={node.itemId}
+                      style={{
+                        left: node.x,
+                        top: node.y,
+                        width: NODE_W,
+                        height: NODE_H,
+                      }}
+                      className={`absolute rounded-xl border p-2.5 flex flex-col justify-between transition-opacity bg-[var(--bg-surface)] ${
+                        isFocused
+                          ? 'border-[var(--accent-gold)] ring-2 ring-[var(--accent-gold)]/30'
+                          : inChain
+                            ? 'border-[var(--border-hairline)]'
+                            : 'border-[var(--border-hairline)] opacity-45'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => focusNode(node.itemId)}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        >
+                          <AssetCrest
+                            imageKey={node.itemDef.imageKey}
+                            alt={contentRegistry.strings.t(node.itemDef.nameKey)}
+                            sizeClass="w-8 h-8"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold truncate">
+                              {contentRegistry.strings.t(node.itemDef.nameKey)}
+                            </div>
+                            <div
+                              title={`Owned: ${formatExactNumber(owned)}`}
+                              className="text-[10px] font-mono-num text-[var(--text-secondary)]"
+                            >
+                              Owned {formatCompactNumber(owned)}
+                            </div>
+                          </div>
+                        </button>
+
+                        {hasDeps && (
+                          <button
+                            type="button"
+                            aria-label={isCollapsed ? 'Expand dependencies' : 'Collapse dependencies'}
+                            title={isCollapsed ? 'Expand ingredients' : 'Collapse ingredients'}
+                            onClick={() => toggleCollapseNode(node.itemId)}
+                            className="h-7 w-7 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center shrink-0"
+                          >
+                            {isCollapsed ? (
+                              <Maximize2 className="h-3 w-3 text-[var(--accent-gold)]" />
+                            ) : (
+                              <Minus className="h-3 w-3 text-[var(--text-secondary)]" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-num truncate">
+                        <span
+                          className={
+                            badges[0]?.kind === 'ok'
+                              ? 'text-emerald-400 flex items-center gap-1'
+                              : 'text-amber-300 flex items-center gap-1 truncate'
+                          }
+                        >
+                          {badges[0]?.kind === 'ok' ? (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {badges.map((b) => b.label).join(' · ')}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="dag-list-item-select"
+              className="text-xs font-semibold text-[var(--text-secondary)]"
+            >
+              Inspect Item:
+            </label>
+            <select
+              id="dag-list-item-select"
+              value={focusedItemId ?? ''}
+              onChange={(e) => {
+                if (e.target.value) focusNode(e.target.value);
+              }}
+              className="flex-1 min-w-[200px] min-h-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs font-medium"
+            >
+              {selectableRecipes.map((n) => (
+                <option key={n.itemId} value={n.itemId}>
+                  {contentRegistry.strings.t(n.itemDef.nameKey)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {focusedItemId ? (
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-[var(--accent-gold)]">
+                This item requires:
+              </div>
+              {renderRequirementBranch(focusedItemId, 1, 0, focusedItemId)}
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--text-secondary)]">
+              Select a recipe to view its full ingredient tree.
+            </p>
+          )}
+        </div>
+      )}
+
+      {viewMode === 'graph' && focusedNode && (
+        <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <AssetCrest
+              imageKey={focusedNode.itemDef.imageKey}
+              alt={contentRegistry.strings.t(focusedNode.itemDef.nameKey)}
+              sizeClass="w-10 h-10"
+            />
+            <div className="min-w-0">
+              <div className="font-display text-sm font-bold truncate">
+                {contentRegistry.strings.t(focusedNode.itemDef.nameKey)}
+              </div>
+              <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-x-2">
+                <span>
+                  Bag: {formatCompactNumber(ownedByItem.get(focusedNode.itemId) ?? 0)}
+                </span>
+                {focusedNode.recipe && (
+                  <span>
+                    Needs:{' '}
+                    {focusedNode.recipe.inputs
+                      .map((inp) => {
+                        const d = contentRegistry.items.get(inp.itemId);
+                        return `${inp.quantity}× ${
+                          d ? contentRegistry.strings.t(d.nameKey) : inp.itemId
+                        }`;
+                      })
+                      .join(', ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {focusedNode.recipe && (
+              <>
+                <button
+                  type="button"
+                  disabled={
+                    !getRecipeBlockingStatus(
+                      focusedNode.recipe,
+                      activeChar,
+                      saveState.account,
+                      contentRegistry
+                    ).canCraft
+                  }
+                  onClick={() =>
+                    sendIntent({
+                      type: 'START_CRAFTING_RECIPE',
+                      recipeId: focusedNode.recipe!.id,
+                    })
+                  }
+                  className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Hammer className="h-4 w-4" />
+                  Craft Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold"
+                >
+                  View Ingredients
+                </button>
+              </>
+            )}
+            {!focusedNode.recipe && focusedNode.gatherAction && (
+              <button
+                type="button"
+                disabled={
+                  !canStartAction(
+                    focusedNode.gatherAction,
+                    activeChar,
+                    saveState.account,
+                    contentRegistry
+                  )
+                }
+                onClick={() => {
+                  sendIntent({
+                    type: 'START_ACTIVE_TASK',
+                    kind: 'skill',
+                    targetId: focusedNode.gatherAction!.id,
+                  });
+                  onJumpToSkillAction?.(focusedNode.gatherAction!.skillId);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Pickaxe className="h-4 w-4" />
+                Start Gathering
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

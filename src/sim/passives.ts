@@ -1,0 +1,305 @@
+import {
+  checkUnlockCondition,
+  contentRegistry,
+  type ContentRegistry,
+} from '../registry/contentRegistry';
+import type {
+  CharacterState,
+  ContentId,
+  PassiveDef,
+  SaveState,
+  SimEvent,
+  WorldState,
+} from '../types/schema';
+
+export interface PassiveSlotUnlockRule {
+  slotIndex: number; // 0..4
+  slotNumber: number; // 1..5
+  totalSkillLevelReq: number;
+  classLevelReq?: number;
+  questCompleteId?: ContentId;
+  questLabel?: string;
+  goldCost: number;
+}
+
+export const PASSIVE_SLOT_UNLOCK_RULES: readonly PassiveSlotUnlockRule[] = [
+  {
+    slotIndex: 0,
+    slotNumber: 1,
+    totalSkillLevelReq: 10,
+    goldCost: 150,
+  },
+  {
+    slotIndex: 1,
+    slotNumber: 2,
+    totalSkillLevelReq: 30,
+    goldCost: 600,
+  },
+  {
+    slotIndex: 2,
+    slotNumber: 3,
+    totalSkillLevelReq: 60,
+    classLevelReq: 10,
+    goldCost: 1500,
+  },
+  {
+    slotIndex: 3,
+    slotNumber: 4,
+    totalSkillLevelReq: 100,
+    questCompleteId: 'quest_ironcrag_cull',
+    questLabel: 'Ironcrag Cull',
+    goldCost: 5000,
+  },
+  {
+    slotIndex: 4,
+    slotNumber: 5,
+    totalSkillLevelReq: 150,
+    questCompleteId: 'quest_sunken_smeltery',
+    questLabel: 'Sunken Smeltery',
+    goldCost: 15000,
+  },
+];
+
+export function getCharacterTotalSkillLevel(char: CharacterState): number {
+  let total = 0;
+  for (const prog of Object.values(char.skills)) {
+    total += prog?.level ?? 1;
+  }
+  return total;
+}
+
+export function getCharacterMaxClassLevel(char: CharacterState): number {
+  let maxLv = 1;
+  for (const prog of Object.values(char.classLevels)) {
+    if (prog && prog.level > maxLv) {
+      maxLv = prog.level;
+    }
+  }
+  return maxLv;
+}
+
+export function getPassiveSlotRule(slotIndex: number): PassiveSlotUnlockRule | undefined {
+  return PASSIVE_SLOT_UNLOCK_RULES[slotIndex];
+}
+
+export function isPassiveSlotEarnedByProgression(
+  slotIndex: number,
+  char: CharacterState
+): boolean {
+  const rule = getPassiveSlotRule(slotIndex);
+  if (!rule) return false;
+  if (getCharacterTotalSkillLevel(char) >= rule.totalSkillLevelReq) return true;
+  if (rule.classLevelReq !== undefined && getCharacterMaxClassLevel(char) >= rule.classLevelReq) {
+    return true;
+  }
+  if (rule.questCompleteId && char.completedQuestIds.includes(rule.questCompleteId)) {
+    return true;
+  }
+  return false;
+}
+
+export function isPassiveSlotUnlocked(slotIndex: number, char: CharacterState): boolean {
+  if (slotIndex < 0 || slotIndex >= PASSIVE_SLOT_UNLOCK_RULES.length) return false;
+  const slot = char.passiveSlots.find((s) => s.slotIndex === slotIndex);
+  if (slot?.unlocked === true) return true;
+  if ((char.unlockedPassiveSlotCount ?? 0) > slotIndex) return true;
+  return false;
+}
+
+export function getUnlockedPassiveSlotCount(char: CharacterState): number {
+  let count = 0;
+  for (let i = 0; i < PASSIVE_SLOT_UNLOCK_RULES.length; i++) {
+    if (isPassiveSlotUnlocked(i, char)) count++;
+  }
+  return count;
+}
+
+export function getNextLockedPassiveSlotRule(
+  char: CharacterState
+): { rule: PassiveSlotUnlockRule; totalSkillLevel: number; maxClassLevel: number; questDone: boolean } | null {
+  for (const rule of PASSIVE_SLOT_UNLOCK_RULES) {
+    if (!isPassiveSlotUnlocked(rule.slotIndex, char)) {
+      return {
+        rule,
+        totalSkillLevel: getCharacterTotalSkillLevel(char),
+        maxClassLevel: getCharacterMaxClassLevel(char),
+        questDone: rule.questCompleteId
+          ? char.completedQuestIds.includes(rule.questCompleteId)
+          : false,
+      };
+    }
+  }
+  return null;
+}
+
+export function formatPassiveSlotRequirement(rule: PassiveSlotUnlockRule): string {
+  const parts: string[] = [`Total Skill Lv ${rule.totalSkillLevelReq}`];
+  if (rule.classLevelReq !== undefined) {
+    parts.push(`Class Lv ${rule.classLevelReq}`);
+  }
+  if (rule.questLabel) {
+    parts.push(`Quest "${rule.questLabel}"`);
+  }
+  parts.push(`${rule.goldCost.toLocaleString('en-US')}g`);
+  return parts.join(' OR ');
+}
+
+export function isPassiveActivityEarnedByProgression(
+  passiveDef: PassiveDef,
+  char: CharacterState,
+  world: WorldState
+): boolean {
+  const mainOk =
+    passiveDef.unlockConditions.length === 0 ||
+    passiveDef.unlockConditions.every((cond) => checkUnlockCondition(cond, char, world));
+  if (mainOk) return true;
+  if (passiveDef.altUnlockConditions && passiveDef.altUnlockConditions.length > 0) {
+    return passiveDef.altUnlockConditions.every((cond) => checkUnlockCondition(cond, char, world));
+  }
+  return false;
+}
+
+export function isPassiveActivityUnlocked(
+  passiveDef: PassiveDef,
+  char: CharacterState,
+  world: WorldState
+): boolean {
+  if (char.unlockedPassiveIds?.includes(passiveDef.id)) return true;
+  return isPassiveActivityEarnedByProgression(passiveDef, char, world);
+}
+
+export function formatPassiveActivityRequirement(
+  passiveDef: PassiveDef,
+  registry: ContentRegistry = contentRegistry
+): string {
+  const formatConds = (conds: PassiveDef['unlockConditions']): string =>
+    conds
+      .map((c) => {
+        if (c.type === 'skill_level' && c.targetId) {
+          const sk = registry.skills.get(c.targetId);
+          const name = sk ? registry.strings.t(sk.nameKey) : c.targetId;
+          return `${name} Lv ${c.amount}`;
+        }
+        if (c.type === 'class_level') {
+          return `Class Lv ${c.amount}`;
+        }
+        if (c.type === 'quest_complete' && c.targetId) {
+          const q = registry.quests.get(c.targetId);
+          return `Quest "${q ? registry.strings.t(q.nameKey) : c.targetId}"`;
+        }
+        return `${c.type} ${c.amount}`;
+      })
+      .join(' & ');
+
+  const parts: string[] = [];
+  if (passiveDef.unlockConditions.length > 0) {
+    parts.push(formatConds(passiveDef.unlockConditions));
+  }
+  if (passiveDef.altUnlockConditions && passiveDef.altUnlockConditions.length > 0) {
+    parts.push(formatConds(passiveDef.altUnlockConditions));
+  }
+  if (passiveDef.goldUnlockCost && passiveDef.goldUnlockCost > 0) {
+    parts.push(`${passiveDef.goldUnlockCost.toLocaleString('en-US')}g`);
+  }
+  return parts.length > 0 ? parts.join(' OR ') : 'Unlocked';
+}
+
+export function getSpendableGold(char: CharacterState, state: SaveState): number {
+  return char.carriedGold + (state.account.currencies.gold ?? 0);
+}
+
+export function spendGoldFromCarriedThenBank(
+  char: CharacterState,
+  state: SaveState,
+  amount: number
+): boolean {
+  if (amount <= 0) return true;
+  if (getSpendableGold(char, state) < amount) return false;
+  const fromCarried = Math.min(char.carriedGold, amount);
+  char.carriedGold -= fromCarried;
+  const rem = amount - fromCarried;
+  if (rem > 0) {
+    state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
+  }
+  return true;
+}
+
+/**
+ * Syncs earned passive slots and passive activities on a character draft in place.
+ * Called during skill/class/quest progression and save migration.
+ */
+export function syncEarnedPassiveUnlocksInPlace(
+  char: CharacterState,
+  world: WorldState,
+  registry: ContentRegistry = contentRegistry,
+  events?: SimEvent[]
+): void {
+  if (!Array.isArray(char.unlockedPassiveIds)) {
+    char.unlockedPassiveIds = [];
+  }
+
+  let unlockedCount = 0;
+  for (let i = 0; i < PASSIVE_SLOT_UNLOCK_RULES.length; i++) {
+    const slot = char.passiveSlots.find((s) => s.slotIndex === i);
+    const alreadyUnlocked =
+      slot?.unlocked === true || (char.unlockedPassiveSlotCount ?? 0) > i;
+    const earned = isPassiveSlotEarnedByProgression(i, char);
+    if (alreadyUnlocked || earned) {
+      if (slot && !slot.unlocked) {
+        slot.unlocked = true;
+      }
+      if (!alreadyUnlocked && earned && events) {
+        events.push({
+          type: 'PASSIVE_SLOT_UNLOCKED',
+          characterId: char.id,
+          slotIndex: i,
+          viaGold: false,
+          goldSpent: 0,
+        });
+      }
+      unlockedCount++;
+    } else if (slot && slot.unlocked === undefined) {
+      slot.unlocked = false;
+    }
+  }
+  char.unlockedPassiveSlotCount = unlockedCount;
+
+  for (const pDef of registry.passives.all()) {
+    if (
+      !char.unlockedPassiveIds.includes(pDef.id) &&
+      isPassiveActivityEarnedByProgression(pDef, char, world)
+    ) {
+      char.unlockedPassiveIds.push(pDef.id);
+      if (events) {
+        events.push({
+          type: 'PASSIVE_ACTIVITY_UNLOCKED',
+          characterId: char.id,
+          passiveId: pDef.id,
+          viaGold: false,
+          goldSpent: 0,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Explicit test/sandbox helper to unlock N passive slots and all passive activities on a SaveState.
+ */
+export function unlockPassivesForTesting(
+  state: SaveState,
+  slotCount = 5,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const next = structuredClone(state);
+  const clamped = Math.max(0, Math.min(PASSIVE_SLOT_UNLOCK_RULES.length, slotCount));
+  const allPassiveIds = registry.passives.all().map((p) => p.id);
+  for (const ch of Object.values(next.characters)) {
+    ch.unlockedPassiveSlotCount = clamped;
+    ch.unlockedPassiveIds = [...allPassiveIds];
+    for (const slot of ch.passiveSlots) {
+      slot.unlocked = slot.slotIndex < clamped;
+    }
+  }
+  return next;
+}

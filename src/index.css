@@ -1,0 +1,134 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #F7F3EA;
+  --bg-surface: #FFFDF9;
+  --bg-elevated: #EFE8D8;
+  --border-hairline: rgba(30, 32, 40, 0.14);
+  --text-primary: #1E2028;
+  --text-secondary: #555966;
+  --accent-gold: #9A6B21;
+  --accent-gold-fg: #FFFDF9;
+}
+
+.dark {
+  --bg-canvas: #0F1218;
+  --bg-surface: #181C24;
+  --bg-elevated: #212632;
+  --border-hairline: rgba(237, 230, 214, 0.12);
+  --text-primary: #EDE6D6;
+  --text-secondary: #9CA3B2;
+  --accent-gold: #D4A853;
+  --accent-gold-fg: #0F1218;
+}
+
+/* M11 Accessibility: High Contrast Mode */
+html.high-contrast {
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F2F2F2;
+  --border-hairline: #111111;
+  --text-primary: #000000;
+  --text-secondary: #222222;
+  --accent-gold: #7A4B00;
+  --accent-gold-fg: #FFFFFF;
+}
+
+html.dark.high-contrast {
+  --bg-canvas: #000000;
+  --bg-surface: #0A0C10;
+  --bg-elevated: #141820;
+  --border-hairline: rgba(255, 255, 255, 0.45);
+  --text-primary: #FFFFFF;
+  --text-secondary: #E2E6F0;
+  --accent-gold: #FFD166;
+  --accent-gold-fg: #000000;
+}
+
+/* M11 Accessibility: Root Text Scaling */
+html[data-text-size="sm"] {
+  font-size: 14px;
+}
+
+html[data-text-size="md"] {
+  font-size: 16px;
+}
+
+html[data-text-size="lg"] {
+  font-size: 18px;
+}
+
+html[data-text-size="xl"] {
+  font-size: 20px;
+}
+
+/* M11 Accessibility: Colorblind Modes (SVG color matrix + monochrome) */
+html[data-colorblind="protanopia"] #runewild-app-shell {
+  filter: url(#cb-filter-protanopia);
+}
+
+html[data-colorblind="deuteranopia"] #runewild-app-shell {
+  filter: url(#cb-filter-deuteranopia);
+}
+
+html[data-colorblind="tritanopia"] #runewild-app-shell {
+  filter: url(#cb-filter-tritanopia);
+}
+
+html[data-colorblind="monochrome"] #runewild-app-shell {
+  filter: grayscale(100%) contrast(1.08);
+}
+
+/* M11 Accessibility: Reduced Motion */
+html.reduced-motion *,
+html.reduced-motion *::before,
+html.reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* M11 Accessibility: Larger Tap Targets */
+html.large-taps button,
+html.large-taps select,
+html.large-taps [role="button"] {
+  min-height: 48px;
+}
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent-gold);
+    outline-offset: 2px;
+  }
+
+  .font-display {
+    font-family: 'Cinzel', Georgia, serif;
+    text-wrap: balance;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
