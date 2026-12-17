@@ -1174,17 +1174,34 @@ export function compareCandidateTieBreak(
   return a.inst.instanceId.localeCompare(b.inst.instanceId);
 }
 
+export const LEGACY_EQUIP_SLOT_MAP: Record<string, EquipSlotId> = {
+  weapon: 'main_hand',
+  offhand: 'off_hand',
+  hands: 'belt',
+  ring: 'ring_1',
+  amulet: 'necklace',
+  talisman: 'belt',
+};
+
 export function isEquipSlotId(slot: string): slot is EquipSlotId {
   return [
-    'weapon',
-    'offhand',
+    'main_hand',
+    'off_hand',
     'head',
     'chest',
     'legs',
-    'hands',
     'feet',
-    'ring',
-    'amulet',
-    'talisman',
+    'ring_1',
+    'ring_2',
+    'earring_1',
+    'earring_2',
+    'necklace',
+    'belt',
+    'tool',
   ].includes(slot);
+}
+
+export function normalizeEquipSlotId(slot: string): EquipSlotId | undefined {
+  if (isEquipSlotId(slot)) return slot;
+  return LEGACY_EQUIP_SLOT_MAP[slot];
 }

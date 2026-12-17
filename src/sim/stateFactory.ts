@@ -11,7 +11,7 @@ import {
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.6.0-final';
+export const CURRENT_CONTENT_VERSION = '0.7.0-final';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -197,6 +197,8 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       autoEquipBestGearEnabled: false,
       autoCastEnabled: true,
       simSpeedMultiplier: 1,
+      autoCheckUpdates: true,
+      devCheats: {},
       notifications: {
         levelUp: true,
         questComplete: true,

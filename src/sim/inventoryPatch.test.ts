@@ -273,7 +273,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     expect(withdrawBlocked.events.some((e) => e.type === 'INVENTORY_FULL_BLOCKED')).toBe(true);
 
     // 5. Unequip blocked cleanly without losing equipped weapon
-    state.characters.char_primary.equipment.weapon = {
+    state.characters.char_primary.equipment.main_hand = {
       instanceId: 'eq_wep_1',
       itemId: 'item_bronze_blade',
       tier: 'uncommon',
@@ -283,11 +283,11 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     };
     const unequipBlocked = dispatchIntent(state, {
       type: 'UNEQUIP_SLOT',
-      slot: 'weapon',
+      slot: 'main_hand',
       isToolSlot: false,
     });
     expect(unequipBlocked.state).toBe(state);
-    expect(unequipBlocked.state.characters.char_primary.equipment.weapon?.instanceId).toBe('eq_wep_1');
+    expect(unequipBlocked.state.characters.char_primary.equipment.main_hand?.instanceId).toBe('eq_wep_1');
     expect(unequipBlocked.events.some((e) => e.type === 'INVENTORY_FULL_BLOCKED')).toBe(true);
 
     // 6. Salvage of stacked gear (qty 2 -> still occupies slot, return materials need new slot) blocked cleanly
@@ -415,7 +415,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     char.skills.strength = { level: 55, xp: 0 };
     char.skills.defense = { level: 55, xp: 0 };
     char.skills.constitution = { level: 55, xp: 0 };
-    char.equipment.weapon = {
+    char.equipment.main_hand = {
       instanceId: 'c2_steel_sword',
       itemId: 'item_steel_longsword',
       tier: 'epic',
@@ -473,7 +473,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     state.account.currencies.gold = 0;
     const shop = contentRegistry.shops.get('shop_oakhaven_outfitter')!;
 
-    char.equipment.weapon = {
+    char.equipment.main_hand = {
       instanceId: 'equipped_wep',
       itemId: 'item_copper_blade',
       tier: 'poor',
@@ -534,7 +534,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     expect(
       soldRes.state.characters.char_primary.inventory.some((i) => i.instanceId === 'junk_locked')
     ).toBe(true);
-    expect(soldRes.state.characters.char_primary.equipment.weapon?.instanceId).toBe('equipped_wep');
+    expect(soldRes.state.characters.char_primary.equipment.main_hand?.instanceId).toBe('equipped_wep');
     expect(soldRes.events.some((e) => e.type === 'BULK_SOLD' && e.sentToBank === true)).toBe(true);
 
     // Bulk Salvage Gear <= Uncommon salvages the 3 uncommon copper blades and leaves the rare steel longsword untouched
@@ -569,7 +569,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     let state = createInitialSaveState({ seed: 9107 });
     const char = state.characters.char_primary; // Valeri Warrior
     char.classId = 'warrior';
-    char.equipment.weapon = {
+    char.equipment.main_hand = {
       instanceId: 'old_copper_blade',
       itemId: 'item_copper_blade',
       tier: 'common',
@@ -655,8 +655,8 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     const afterChar = autoRes.state.characters.char_primary;
 
     // 1. Equipped valid Rare Steel Longsword from Bank (skipped locked epic, broken epic, and mage wand)
-    expect(afterChar.equipment.weapon?.itemId).toBe('item_steel_longsword');
-    expect(afterChar.equipment.weapon?.tier).toBe('rare');
+    expect(afterChar.equipment.main_hand?.itemId).toBe('item_steel_longsword');
+    expect(afterChar.equipment.main_hand?.tier).toBe('rare');
     // 2. Old Copper Blade was NOT lost (spilled cleanly to Shared Bank since bag was 40/40)
     const oldBladeStillExists =
       afterChar.inventory.some((i) => i.itemId === 'item_copper_blade' && i.tier === 'common' && i.durability === 60) ||
@@ -700,7 +700,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
 
     // Craft a copper blade with empty weapon slot -> auto-equips automatically on cycle completion!
     state.account.workshopStations.station_forge = 1;
-    state.characters.char_primary.equipment.weapon = null;
+    state.characters.char_primary.equipment.main_hand = null;
     addItemToInventory(
       state.characters.char_primary.inventory,
       'item_copper_ingot',
@@ -718,7 +718,7 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
       recipeId: 'recipe_copper_blade',
     }).state;
     const afterCraft = advanceState(state, 100);
-    expect(afterCraft.state.characters.char_primary.equipment.weapon?.itemId).toBe(
+    expect(afterCraft.state.characters.char_primary.equipment.main_hand?.itemId).toBe(
       'item_copper_blade'
     );
     expect(afterCraft.events.some((e) => e.type === 'AUTO_EQUIPPED_GEAR')).toBe(true);

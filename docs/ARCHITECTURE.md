@@ -1,6 +1,6 @@
 # Runewild Architecture
 
-Runewild (`v0.6.0-final`) follows a strict **unidirectional, offline-first architecture** designed so the entire RPG simulation is deterministic, testable without a browser, and portable across Web/PWA, Android (Capacitor), and Windows PC (Electron).
+Runewild (`v0.7.0-final`) follows a strict **unidirectional, offline-first architecture** designed so the entire RPG simulation is deterministic, testable without a browser, and portable across Web/PWA, Android (Capacitor), and Windows PC (Electron NSIS Auto-Updater).
 
 ---
 
@@ -8,25 +8,27 @@ Runewild (`v0.6.0-final`) follows a strict **unidirectional, offline-first archi
 
 ```text
 src/
-├── types/          # Canonical TypeScript schemas (SaveState, CharacterState, ContentDefs, GameIntent, SimEvent)
-├── content/        # Data-only game definitions (150 skills, 96 materials, recipes, 10 races, 20 classes, 10 factions, 10 Anchor regions, lore, unified Codex index builder, strings, id-manifest.lock.json)
+├── types/          # Canonical TypeScript schemas (SaveState, CharacterState, ContentDefs, EquipmentSetDef, GameIntent, SimEvent)
+├── content/        # Data-only game definitions (150 skills, 96 materials, 113 equipment sets, 785 recipes, 10 races, 20 classes, 10 factions, 10 Anchor regions, lore, unified Codex index builder, strings, id-manifest.lock.json)
 ├── registry/       # Immutable ContentRegistry + Kahn DAG validator + Content Linter
 ├── sim/            # 100% PURE deterministic 0.1s simulation engine (ZERO React/DOM/Audio/Date.now/Math.random)
-│   ├── engine.ts       # Main tick dispatcher & intent router
-│   ├── frontier.ts     # Pure deterministic Procedural Infinite Frontier generator & region resolver
-│   ├── factions.ts     # Faction reputation, diplomacy, vendors, travel & Codex discovery state
-│   ├── combat.ts       # 0.1s combat, party system, branching dungeons, Infinite Dungeon, Frontier hunts
-│   ├── skills.ts       # 150 skills, mastery caps, action queue, zero-alloc SnapshotHotPlan
-│   ├── mechanics/      # Phase 0 generic data-driven skill mechanic hooks
-│   ├── crafting.ts     # Crafting DAG execution, QS rolls, tool wear/broken penalty, repair/salvage
-│   ├── inventory.ts    # Carried bag, 10-slot equipment, Tool Belt, Shared Account Bank, Class Change Runes
-│   ├── endgame.ts      # Prestige/Rebirth, World Tiers I-V, Account Level, Relics, Duels, Seasonal Events
-│   └── migrations.ts   # Pure versioned save migrations (0.1.0 -> 0.6.0-final) & RW1 export/import
-├── persistence/    # Dual-slot atomic saves, RW1 export/import, crash recovery, native Electron storage bridge
+│   ├── engine.ts        # Main tick dispatcher, intent router & 16+ sandbox DEV_* intents
+│   ├── equipmentSets.ts # Pure 13-slot Equipment & Unified Set Bonus evaluator (1pc 2H, 2pc Paired, 2/4pc Armor, 2/4/6pc Jewelry, Subclass boosts, 11pc Hybrid Master)
+│   ├── xp.ts            # Deterministic 3-band finite XP curve & Level Cap 500 enforcement
+│   ├── frontier.ts      # Pure deterministic Procedural Infinite Frontier generator (scales up to Lv 500)
+│   ├── factions.ts      # Faction reputation, diplomacy, vendors, travel & Codex discovery state
+│   ├── combat.ts        # 0.1s combat, risk/reward gear drop scaling (Bands 1–5), party system, branching dungeons, Infinite Dungeon, Frontier hunts
+│   ├── skills.ts        # 150 skills, Lv 500 mastery caps, action queue, zero-alloc SnapshotHotPlan
+│   ├── mechanics/       # Phase 0 generic data-driven skill mechanic hooks
+│   ├── crafting.ts      # Crafting DAG execution, QS rolls, tool wear/broken penalty, repair/salvage
+│   ├── inventory.ts     # Carried bag, 13-slot equipment paperdoll, Tool Belt, Shared Account Bank, free Lv 20/40 subclass swaps & Rune-gated Base Class respec
+│   ├── endgame.ts       # Prestige/Rebirth, World Tiers I-V, Account Level, Relics, Duels, Seasonal Events
+│   └── migrations.ts    # Pure versioned save migrations (0.1.0 -> 0.6.0-final -> 0.7.0-final zero-loss 10->13 slot upgrade) & RW1 export/import
+├── persistence/    # Dual-slot atomic saves, RW1 export/import, crash recovery, native Electron storage & auto-update IPC bridge
 ├── audio/          # Synthesized Web Audio API SFX & ambient loops + opt-in navigator.vibrate haptics
 ├── assets/         # Procedural SVG crest & icon registry (150 unique skill icons + 20 class crests)
 ├── utils/          # Pure formatting helpers (compact numbers, durations)
-└── components/     # React 19 + Tailwind CSS v4 presentation views (InteractiveWorldMap, MasterLoreCodex, Skills, Combat, Workshop, Inventory/Bank, Character, Endgame, Quests/NPCs, ErrorBoundary)
+└── components/     # React 19 + Tailwind CSS v4 presentation views (InteractiveWorldMap, MasterLoreCodex, Skills, Combat, Workshop, 13-Slot Inventory/Bank, Character, Endgame, Quests/NPCs, DevToolsPanel, UpdatesPanel, ErrorBoundary)
 ```
 
 ### Strict Purity Contract (`src/sim/**`)
@@ -59,13 +61,18 @@ src/
 - **Zero-Duplication Single Source of Truth**: `buildUnifiedCodexEntries(saveState, activeChar, registry)` derives every entry dynamically from `contentRegistry` + live `SaveState` across 10 categories (`lore`, `peoples`, `classes`, `skills`, `crafting`, `materials`, `synergies`, `bestiary`, `regions_factions`, `achievements`).
 - Merges `loreEntries` narrative overlays, Frontier Survey logs, live Carried Inventory + Shared Account Bank Vault counts, dynamic Bestiary drop tables + `account.killCounts`, undiscovered `???` silhouettes with discovery hints, unread/pinned state (`CODEX_MARK_READ`, `CODEX_TOGGLE_PIN`, `CODEX_DISCOVER_ENTRY`), cross-link chips with Back navigation stack, and global **Open in Codex** shortcuts from every major game view.
 
-### 5. Dual-Slot Atomic Persistence & Crash Recovery (`src/persistence/`)
+### 5. Modular 13-Slot Equipment, 113 Sets & Risk/Reward Drop Scaling (`src/sim/equipmentSets.ts`, `src/content/sets/index.ts`, `src/sim/combat.ts`)
+- 13 canonical slots (`main_hand`, `off_hand`, `head`, `chest`, `legs`, `feet`, `ring_1`, `ring_2`, `earring_1`, `earring_2`, `necklace`, `belt`, `tool`) with 2H mutual exclusion, automatic dual ring/earring slotting, and dedicated `tool` slot precedence over `toolBelt`.
+- `calculateActiveSetBonuses(char, registry)` evaluates all **113 Equipment Sets** (40 Base Class, 20 Subclass Armor, 12 Weapon Archetype, 21 Skill Category Hybrid + 21 paired Tools, 20 Generic Filler), including 1pc 2H weapon bonuses, 2pc paired weapon bonuses, 2/4pc armor, 2/4/6pc jewelry, Subclass ability multipliers, and **11pc Skill Category Hybrid Master Bonuses** (`doubleCraftPct`, `speedPct`, `yieldPct`, `qsBonus`).
+- `resolveRiskRewardGearDrop` deterministically scales drop progression Bands 1–5 and item quality tiers by Region level, Frontier ring depth, World Tier, Infinite Dungeon floor, and Elite/Boss roles. Every gear/tool item in the registry is 100% obtainable (0 orphaned items).
+
+### 6. Dual-Slot Atomic Persistence & Crash Recovery (`src/persistence/`)
 - **`atomicSave.ts`**: Alternates writes between `runewild_save_slot_a` and `runewild_save_slot_b` with FNV-1a checksums (`computeSaveChecksum`) and read-back verification before updating `runewild_save_meta_v2`.
-- **`migrations.ts`**: Purely migrates saves across `0.1.0` → `0.5.0-p4a` → `0.6.0-final` without losing characters, items, stations, endgame progress, or Frontier territories, and validates `RW1:` base64 export/import strings.
-- **`nativeSaveBridge.ts`**: Uses `localStorage` on Web/Android and atomic temp-and-rename JSON files in OS app data inside Electron (`window.runewildDesktop`).
+- **`migrations.ts`**: Purely migrates saves across `0.1.0` → `0.5.0-p4a` → `0.6.0-final` → `0.7.0-final` (converting legacy 10-slot equipment to 13 canonical slots with zero item loss and clamping levels to `1..500`), and validates `RW1:` base64 export/import strings.
+- **`nativeSaveBridge.ts`**: Uses `localStorage` on Web/Android and atomic temp-and-rename JSON files in OS app data inside Electron (`window.runewildDesktop`), plus safe auto-update IPC (`checkForUpdates`, `installUpdate`, `onUpdateStatus`).
 - **`crashRecovery.ts` & `ErrorBoundary.tsx`**: Automatic backup-slot recovery, local crash log ring buffer (`runewild_crash_log_v1`, max 30 entries, zero telemetry), and manual recovery screen.
 
-### 6. Audio, Accessibility & Desktop Packaging
+### 7. Audio, Accessibility & Desktop Packaging (`electron/`)
 - **`soundEngine.ts`**: Synthesizes 13 Web Audio SFX and 3 low-volume ambient soundscapes (`town`, `wilderness`, `dungeon`) with headless no-op safety.
 - **Accessibility**: Inline SVG `<feColorMatrix>` colorblind filters, 4 text sizes, `.high-contrast`, `.reduced-motion`, `.large-taps`, ARIA roles, and `:focus-visible` outlines.
-- **Desktop Packaging**: `electron/main.cjs` (`contextIsolation: true`, `nodeIntegration: false`), `electron/preload.cjs`, `electron-builder.json`, and `.github/workflows/build-desktop.yml`.
+- **Desktop Packaging & Auto-Update**: `electron/main.cjs` (`contextIsolation: true`, `nodeIntegration: false`, optional `electron-updater` with 6h periodic checks & silent offline failure), `electron/preload.cjs`, `electron-builder.json` (NSIS installer w/ `deleteAppDataOnUninstall: false`, portable `.exe`, `.zip`, GitHub Releases publish), and `.github/workflows/build-desktop.yml`.

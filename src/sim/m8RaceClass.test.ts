@@ -273,8 +273,8 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     });
     expect(blockedSub.state.characters[charId].subclassId).toBeUndefined();
 
-    // Reach Warrior Lv 20 and select Executioner
-    state.characters[charId].classLevels.warrior.level = 20;
+    // Reach Warrior Lv 40 and select Executioner (Subclass 2 unlocks at Lv 40; Vanguard unlocks at Lv 20)
+    state.characters[charId].classLevels.warrior.level = 40;
     state = dispatchIntent(state, {
       type: 'SELECT_SUBCLASS',
       subclassId: 'subclass_executioner',
@@ -300,8 +300,8 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: bladeInst.instanceId }).state;
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: shieldInst.instanceId }).state;
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: ringInst.instanceId }).state;
-    expect(state.characters[charId].equipment.weapon?.itemId).toBe('item_copper_blade');
-    expect(state.characters[charId].equipment.offhand?.itemId).toBe('item_wooden_buckler');
+    expect(state.characters[charId].equipment.main_hand?.itemId).toBe('item_copper_blade');
+    expect(state.characters[charId].equipment.off_hand?.itemId).toBe('item_wooden_buckler');
 
     // Respec Warrior -> Mage via Class Master Rune (0g gold fee)
     addItemToInventory(
@@ -321,19 +321,19 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     expect(RESPEC_CLASS_GOLD_COST).toBe(0);
     expect(ch.carriedGold).toBe(goldBefore);
     expect(ch.inventory.some((i) => i.itemId === 'item_class_change_rune')).toBe(false);
-    expect(ch.classLevels.warrior.level).toBe(20); // Preserved!
+    expect(ch.classLevels.warrior.level).toBe(40); // Preserved!
     expect(ch.classLevels.mage.level).toBe(1);
     expect(ch.resources.mana).toBe(100);
     expect(ch.slottedAbilityIds).toContain('ab_mage_arcane_bolt');
     // Illegal Warrior weapon & shield safely unequipped to inventory; ring kept equipped
-    expect(ch.equipment.weapon).toBeNull();
-    expect(ch.equipment.offhand).toBeNull();
-    expect(ch.equipment.ring?.itemId).toBe('item_copper_ring');
+    expect(ch.equipment.main_hand).toBeNull();
+    expect(ch.equipment.off_hand).toBeNull();
+    expect(ch.equipment.ring_1?.itemId).toBe('item_copper_ring');
     expect(ch.inventory.some((i) => i.itemId === 'item_copper_blade')).toBe(true);
     expect(ch.inventory.some((i) => i.itemId === 'item_wooden_buckler')).toBe(true);
 
-    // Raise Mage Lv 20 -> select Arcanist -> verify Ley Surge
-    state.characters[charId].classLevels.mage.level = 20;
+    // Raise Mage Lv 40 -> select Arcanist (Subclass 2) -> verify Ley Surge
+    state.characters[charId].classLevels.mage.level = 40;
     state = dispatchIntent(state, {
       type: 'SELECT_SUBCLASS',
       subclassId: 'subclass_arcanist',

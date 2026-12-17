@@ -355,16 +355,16 @@ export function generateFrontierRegion(params: {
     rng
   );
 
-  // Coherent safety & level progression with ringDepth
+  // Coherent safety & level progression with ringDepth (scales up to Lv 500 pinnacle Frontier)
   const safetyProfile: RegionDef['safetyProfile'] =
     ringDepth === 1 ? 'standard' : ringDepth <= 3 ? 'perilous' : 'abyssal';
-  const minLv = Math.min(115, 25 + ringDepth * 14);
-  const maxLv = Math.min(120, minLv + 20);
-  const xpMult = Number((1.35 + ringDepth * 0.25).toFixed(2));
-  const lootMult = Number((1.35 + ringDepth * 0.25).toFixed(2));
+  const minLv = Math.min(475, 25 + ringDepth * 24);
+  const maxLv = Math.min(500, minLv + 25);
+  const xpMult = Number((1.35 + ringDepth * 0.3).toFixed(2));
+  const lootMult = Number((1.35 + ringDepth * 0.3).toFixed(2));
   const tierLow = Math.min(12, 4 + ringDepth * 2);
   const tierHigh = Math.min(12, tierLow + 2);
-  const worldTierMin = Math.min(5, 1 + Math.floor(ringDepth / 2));
+  const worldTierMin = Math.min(10, 1 + Math.floor(ringDepth / 2));
 
   // Coherent enemies & dungeon POIs from real registry entries
   const enemyIds = cfg.allowedEnemyIds.filter((eid) => registry.enemies.get(eid) !== undefined);

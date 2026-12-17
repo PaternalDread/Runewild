@@ -65,6 +65,7 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
   const materialIds = checkUniqueIds('src/content/materials/index.ts', 'materials', bundle.materials, issues);
   const itemIds = checkUniqueIds('src/content/items/index.ts', 'items', bundle.items, issues);
   const toolIds = checkUniqueIds('src/content/items/index.ts', 'tools', bundle.tools, issues);
+  const setIds = checkUniqueIds('src/content/sets/index.ts', 'equipmentSets', bundle.equipmentSets ?? [], issues);
   const shopIds = checkUniqueIds('src/content/economy/shops.ts', 'shops', bundle.shops ?? [], issues);
   const stationIds = checkUniqueIds('src/content/stations/index.ts', 'stations', bundle.stations, issues);
   const recipeIds = checkUniqueIds('src/content/recipes/index.ts', 'recipes', bundle.recipes, issues);
@@ -94,6 +95,7 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     ...materialIds,
     ...itemIds,
     ...toolIds,
+    ...setIds,
     ...shopIds,
     ...stationIds,
     ...recipeIds,
@@ -123,6 +125,7 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     materials: materialIds,
     items: itemIds,
     tools: toolIds,
+    equipmentSets: setIds,
     shops: shopIds,
     stations: stationIds,
     recipes: recipeIds,
@@ -424,6 +427,20 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     }
     if (tool.tier < 1 || tool.maxDurability <= 0) {
       issues.push({ file: 'src/content/items/index.ts', field: `tools.${tool.id}`, reason: 'Invalid tool tier or maxDurability.' });
+    }
+  }
+
+  for (const eqSet of bundle.equipmentSets ?? []) {
+    const file = 'src/content/sets/index.ts';
+    checkStringKey(file, `equipmentSets.${eqSet.id}.nameKey`, eqSet.nameKey);
+    checkStringKey(file, `equipmentSets.${eqSet.id}.descriptionKey`, eqSet.descriptionKey);
+    if (eqSet.classId && !classIds.has(resolve(eqSet.classId))) {
+      issues.push({ file, field: `equipmentSets.${eqSet.id}.classId`, reason: `Unknown classId "${eqSet.classId}".` });
+    }
+    for (const pid of eqSet.pieceItemIds) {
+      if (!itemIds.has(resolve(pid))) {
+        issues.push({ file, field: `equipmentSets.${eqSet.id}.pieceItemIds`, reason: `Unknown piece itemId "${pid}".` });
+      }
     }
   }
 

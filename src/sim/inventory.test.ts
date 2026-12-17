@@ -107,7 +107,8 @@ describe('Runewild M5 — Inventory, 10-Slot Gear, Shared Bank & 7-Tier Economy'
       state.characters.char_primary,
       contentRegistry
     );
-    expect(gearedStats.equippedCount).toBe(EQUIP_SLOTS.length);
+    expect(gearedStats.equippedCount).toBe(10);
+    expect(EQUIP_SLOTS.length).toBe(13);
     // Valerian amulet (+20) + Oak tower shield (+15) raise maxHp from 100 to 135
     expect(gearedStats.maxHp).toBe(135);
     expect(gearedStats.effectiveAttackPower).toBeGreaterThan(baseStats.effectiveAttackPower + 25);
@@ -130,10 +131,10 @@ describe('Runewild M5 — Inventory, 10-Slot Gear, Shared Bank & 7-Tier Economy'
     // Unequip weapon returns it to inventory & drops offense power
     const unequipped = dispatchIntent(repaired.state, {
       type: 'UNEQUIP_SLOT',
-      slot: 'weapon',
+      slot: 'main_hand',
       isToolSlot: false,
     });
-    expect(unequipped.state.characters.char_primary.equipment.weapon).toBeNull();
+    expect(unequipped.state.characters.char_primary.equipment.main_hand).toBeNull();
     expect(
       unequipped.state.characters.char_primary.inventory.some((i) => i.itemId === 'item_bronze_blade')
     ).toBe(true);
@@ -259,8 +260,8 @@ describe('Runewild M5 — Inventory, 10-Slot Gear, Shared Bank & 7-Tier Economy'
     )!;
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: mageWand.instanceId }).state;
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: mageRing.instanceId }).state;
-    expect(state.characters[char2Id].equipment.weapon?.itemId).toBe('item_apprentice_wand');
-    expect(state.characters[char2Id].equipment.ring?.itemId).toBe('item_dweorg_forge_ring');
+    expect(state.characters[char2Id].equipment.main_hand?.itemId).toBe('item_apprentice_wand');
+    expect(state.characters[char2Id].equipment.ring_1?.itemId).toBe('item_dweorg_forge_ring');
 
     // Death-safe bank separation invariant: carried items/gold belong to character, vault lives on account/sharedBank
     state.characters[char2Id].inventory = [];

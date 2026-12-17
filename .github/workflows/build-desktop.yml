@@ -1,10 +1,13 @@
-name: Build Runewild Desktop (Windows Portable)
+name: Build Runewild Desktop (Windows NSIS Auto-Update + Portable)
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
     tags: ['v*']
+
+permissions:
+  contents: write
 
 jobs:
   build-windows-desktop:
@@ -25,25 +28,34 @@ jobs:
         run: npm run lint
 
       - name: Run Full Test Suite
-        run: npm test
+        run: npx vitest run
 
       - name: Build Desktop Vite Bundle
         env:
           BUILD_TARGET: desktop
         run: npm run build
 
-      - name: Package Portable Windows .exe and .zip (Free Electron Builder)
+      - name: Package Windows NSIS Installer (Auto-Update), Portable .exe, and .zip
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
         run: |
+          npm install --legacy-peer-deps electron-updater
           npm install -D --legacy-peer-deps electron electron-builder
-          npx electron-builder --config electron-builder.json --win portable zip --x64
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            npx electron-builder --win --config electron-builder.json --x64 --publish always
+          } else {
+            npx electron-builder --win --config electron-builder.json --x64 --publish never
+          }
 
-      - name: Upload Windows Portable Artifact
+      - name: Upload Windows Installer, Portable, and Auto-Update Metadata Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Runewild-Windows-Portable
+          name: Runewild-Windows-Desktop
           path: |
             release-desktop/*.exe
             release-desktop/*.zip
+            release-desktop/latest.yml
+            release-desktop/*.blockmap
           if-no-files-found: error

@@ -1,6 +1,6 @@
 # Runewild Testing & Verification Guide
 
-Runewild (`v0.6.0-final`) uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a custom **Content & DAG Linter**, and React server-side rendering smoke/stability tests to verify simulation determinism, Frontier coherence, Codex single-source-of-truth accuracy, persistence safety, and zero-console-error UI integrity.
+Runewild (`v0.7.0-final`) uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a custom **Content & DAG Linter**, and React server-side rendering smoke/stability tests to verify simulation determinism, Level Cap 500 pacing, 13-slot Equipment & 113-set bonuses, 100% gear obtainability, Frontier coherence, Codex duplicate-key hygiene, persistence safety, and zero-console-error UI integrity.
 
 ---
 
@@ -27,14 +27,16 @@ Runewild (`v0.6.0-final`) uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a cu
 - **`part3aRaceClass.test.ts` & `part3bEndgame.test.ts`**: 10 races, 20 classes, 40 subclasses, 200-pairing synergy matrix, Prestige/Rebirth & Legacy Points, World Tiers I–V, Account Level & Perks, Relics, Infinite Dungeon, Party combat, Mock Arena Duels, and Calendar Events.
 - **`part4aWorldAndUx.test.ts`**: 10 Factions, 10 Anchor Regions, dynamic states, Anchor quests/NPCs, Class Master NPC & Rune-gated respec, 150 unique skill icons + 20 class icons, and save migrations (`0.5.0-p4a`).
 - **`part4bFrontierCodex.test.ts`**: Procedural Infinite Frontier unlock gates, deterministic seeded generation, Lore Bible & faction border constraints, `0.5.0-p4a -> 0.6.0-final` migration & RW1 persistence, Frontier travel & combat integration (kept distinct from Infinite Dungeon), Unified Master Lore Codex single-source-of-truth counts (Carried + Shared Bank + Bestiary `killCounts` + drop tables + `???` hints + unread/pin actions), save `< 2MB`, and 48h offline `< 500ms`.
+- **`v070Overhaul.test.ts`**: Hard Level Cap 500 & 3-band finite XP curve, Lv 20 / Lv 40 Subclass unlocks + free subclass swapping (0 Runes) vs Rune-gated Base Class respec, 13-slot Equipment Paperdoll & zero-loss `0.6.0-final -> 0.7.0-final` migration, all 113 Equipment Sets (including 1pc 2H, 2pc paired, Subclass ability boosts, 11pc Skill Hybrid Master Bonus), 100% gear/tool obtainability audit (0 orphaned gear), `resolveRiskRewardGearDrop` scaling across difficulty tiers, all 16 expanded Dev/Cheat intents + 50× sim speed, append-only manifest verification, and 48h offline `< 500ms`.
 - **`m7m8m9.test.ts` & `e2eBundle2.test.ts`**: Full end-to-end player lifecycle, dual-slot atomic saves, RW1 export/import, corrupted-save fallback, and local crash log ring buffer cap (30).
 
 ### 2. Registry & Content Linter (`src/registry/*.test.ts`)
-- **`linter.test.ts`**: Validates shipped content bundle (`0` errors, `0` DAG cycles) plus negative tests proving broken references, duplicate IDs, and circular crafting recipes fail fast.
+- **`linter.test.ts`**: Validates shipped content bundle (`0` errors, `0` DAG cycles, 113 Equipment Sets) plus negative tests proving broken references, duplicate IDs, and circular crafting recipes fail fast.
 
 ### 3. UI Render Stability & Zero Console Errors (`src/components/*.test.ts`)
 - **`uiStability.test.ts`, `m10Ui.test.ts`, `m11m12Ui.test.ts`, `part4aUi.test.ts`**: Verifies all views, modals, accessibility settings, Workshop/Inventory/Character/Quests/Factions/Achievements/Endgame screens, and zero enemy cooldown/intent telegraphs render with `0` console errors/warnings.
-- **`part4bUi.test.ts`**: Verifies `InteractiveWorldMap` (SVG continent map, Frontier survey panel, region inspector, Open in Codex), `MasterLoreCodex` (persistent 3-pane layout, category tabs, `initialTarget` jump, live Carried+Bank counts, Bestiary kill counts, undiscovered `???` entries), and full `App` shell render cleanly with `0` console errors/warnings.
+- **`part4bUi.test.ts`**: Verifies `InteractiveWorldMap`, `MasterLoreCodex`, and full `App` shell render cleanly with `0` console errors/warnings.
+- **`v070Ui.test.ts`**: Codex duplicate-key regression across all 10 tabs + Bestiary Thornback Boar (`materials_item_raw_venison`), 13-slot Equipment Paperdoll & 11pc Set Bonuses UI, `/ 500` & Free Subclass Switch UI, `UpdatesPanel` (`v0.7.0`), and collapsed-by-default 8-tab `DevToolsPanel` with `0` console errors/warnings.
 
 ---
 

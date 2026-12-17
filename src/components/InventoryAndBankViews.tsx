@@ -30,7 +30,6 @@ import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { computeRepairCost, computeSalvageOutputs } from '../sim/crafting';
 import {
-  EQUIP_SLOTS,
   TOOL_BELT_SLOTS,
   checkEquipEligibility,
   computeCharacterDerivedStats,
@@ -93,17 +92,30 @@ type InvFilterKind = 'all' | 'equipment' | 'tool' | 'consumable' | 'material';
 type BankTabFilter = 'General' | 'Materials' | 'Gear';
 
 const SLOT_LABELS: Record<EquipSlotId, string> = {
-  weapon: 'Weapon',
-  offhand: 'Offhand',
+  main_hand: 'Main Hand',
+  off_hand: 'Off-Hand',
   head: 'Head',
   chest: 'Chest',
   legs: 'Legs',
-  hands: 'Hands',
   feet: 'Feet',
-  ring: 'Ring',
-  amulet: 'Amulet',
-  talisman: 'Talisman',
+  ring_1: 'Ring 1',
+  ring_2: 'Ring 2',
+  earring_1: 'Earring 1',
+  earring_2: 'Earring 2',
+  necklace: 'Necklace',
+  belt: 'Belt',
+  tool: 'Dedicated Tool',
 };
+
+const SLOT_GROUPS: { title: string; slots: EquipSlotId[] }[] = [
+  { title: 'Weapons (2)', slots: ['main_hand', 'off_hand'] },
+  { title: 'Armor (4)', slots: ['head', 'chest', 'legs', 'feet'] },
+  {
+    title: 'Jewelry & Accessories (6)',
+    slots: ['ring_1', 'ring_2', 'earring_1', 'earring_2', 'necklace', 'belt'],
+  },
+  { title: 'Dedicated Tool Slot (1)', slots: ['tool'] },
+];
 
 function matchesInvFilter(def: ItemDef | undefined, filter: InvFilterKind): boolean {
   if (filter === 'all') return true;
@@ -209,10 +221,10 @@ export function InventoryGearView({
             <Sword className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
             <div>
               <h2 className="font-display text-base font-bold">
-                Equipment Paperdoll (10 Slots) &amp; Derived Stats
+                Equipment Paperdoll (13 Slots) &amp; Active Set Bonuses
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Tier multipliers scale stats · Class/race locks enforced · Worn gear loses power at 0 durability
+                Weapons (2) · Armor (4) · Jewelry (6) · Tool (1) · Tier multipliers &amp; modular Set Bonuses scale power
               </p>
             </div>
           </div>
@@ -303,146 +315,284 @@ export function InventoryGearView({
           ))}
         </div>
 
-        {/* 10 Equipment Slots */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          {EQUIP_SLOTS.map((slot) => {
-            const inst = activeChar.equipment[slot];
-            const itemDef = inst ? contentRegistry.items.get(inst.itemId) : undefined;
-            const tierDef = inst ? contentRegistry.itemTiers.get(inst.tier) : undefined;
-            const maxDur = inst?.maxDurability ?? itemDef?.baseDurability ?? 0;
-            const curDur = inst?.durability ?? maxDur;
-            const durPct = maxDur > 0 ? Math.max(0, Math.min(100, Math.round((curDur / maxDur) * 100))) : 100;
-            const repairCost =
-              inst && itemDef && maxDur > 0 ? computeRepairCost(itemDef, inst, 'workshop') : null;
-            const salvage =
-              inst && itemDef ? computeSalvageOutputs(itemDef, inst.tier, contentRegistry) : null;
-            const canRepair =
-              !!repairCost &&
-              repairCost.needed > 0 &&
-              activeChar.carriedGold >= repairCost.goldCost &&
-              (!repairCost.materialItemId ||
-                getCombinedCount(repairCost.materialItemId) >= repairCost.materialQty);
-            const broken = inst ? isItemBroken(inst) : false;
-
+        {/* 13 Modular Equipment Slots Grouped by Category */}
+        <div className="space-y-3" data-testid="equipment-13-slot-grid">
+          {SLOT_GROUPS.map((group) => {
+            const mainHandDef = activeChar.equipment.main_hand
+              ? contentRegistry.items.get(activeChar.equipment.main_hand.itemId)
+              : undefined;
+            const twoHandedEquipped = Boolean(mainHandDef?.isTwoHanded);
             return (
-              <div
-                key={slot}
-                className={`rounded-xl border bg-[var(--bg-elevated)] p-2.5 space-y-2 flex flex-col justify-between ${
-                  broken ? 'border-red-500/70' : 'border-[var(--border-hairline)]'
-                }`}
-                style={{ borderColor: broken ? undefined : tierDef ? `${tierDef.colorHex}55` : undefined }}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-                      {SLOT_LABELS[slot]}
-                    </span>
-                    {broken ? (
-                      <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-red-500/60 bg-red-500/15 text-red-300 font-bold">
-                        Broken (-99%)
-                      </span>
-                    ) : (
-                      tierDef && (
-                        <span
-                          className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border"
-                          style={{ color: tierDef.colorHex, borderColor: `${tierDef.colorHex}55` }}
-                        >
-                          {contentRegistry.strings.t(tierDef.nameKey)}
-                        </span>
-                      )
-                    )}
-                  </div>
-
-                  {inst && itemDef ? (
-                    <>
-                      <div className="flex items-center gap-2">
-                        <AssetCrest
-                          imageKey={itemDef.imageKey}
-                          alt={contentRegistry.strings.t(itemDef.nameKey)}
-                          sizeClass="w-8 h-8"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">
-                            {contentRegistry.strings.t(itemDef.nameKey)}
-                          </div>
-                          <div className="text-[10px] font-mono-num text-[var(--accent-gold)] truncate">
-                            {broken
-                              ? 'Broken (-99% — Repair)'
-                              : formatItemStatsSummary(itemDef, tierDef?.statMult ?? 1)}
-                          </div>
-                        </div>
-                      </div>
-                      {maxDur > 0 && (
-                        <div className="space-y-0.5">
-                          <div className="flex justify-between text-[10px] font-mono-num text-[var(--text-secondary)]">
-                            <span>{broken ? 'Broken — Repair' : 'Dur'}</span>
-                            <span className={broken ? 'text-red-300 font-bold' : ''}>
-                              {curDur}/{maxDur}
-                            </span>
-                          </div>
-                          <div className="h-1 w-full rounded-full bg-black/25 overflow-hidden">
-                            <div
-                              className="h-full origin-left"
-                              style={{
-                                transform: `scaleX(${durPct / 100})`,
-                                backgroundColor: durPct > 25 ? '#10B981' : '#EF4444',
-                              }}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="text-[11px] text-[var(--text-secondary)] py-2">
-                      Empty {SLOT_LABELS[slot]} slot
-                    </div>
-                  )}
+              <div key={group.title} className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {group.title}
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {group.slots.map((slot) => {
+                    const inst = activeChar.equipment[slot];
+                    const itemDef = inst ? contentRegistry.items.get(inst.itemId) : undefined;
+                    const tierDef = inst ? contentRegistry.itemTiers.get(inst.tier) : undefined;
+                    const setDef = itemDef?.setId
+                      ? contentRegistry.sets.get(itemDef.setId)
+                      : undefined;
+                    const occupiedBy2H = slot === 'off_hand' && !inst && twoHandedEquipped;
+                    const maxDur = inst?.maxDurability ?? itemDef?.baseDurability ?? 0;
+                    const curDur = inst?.durability ?? maxDur;
+                    const durPct =
+                      maxDur > 0 ? Math.max(0, Math.min(100, Math.round((curDur / maxDur) * 100))) : 100;
+                    const repairCost =
+                      inst && itemDef && maxDur > 0 ? computeRepairCost(itemDef, inst, 'workshop') : null;
+                    const salvage =
+                      inst && itemDef ? computeSalvageOutputs(itemDef, inst.tier, contentRegistry) : null;
+                    const canRepair =
+                      !!repairCost &&
+                      repairCost.needed > 0 &&
+                      activeChar.carriedGold >= repairCost.goldCost &&
+                      (!repairCost.materialItemId ||
+                        getCombinedCount(repairCost.materialItemId) >= repairCost.materialQty);
+                    const broken = inst ? isItemBroken(inst) : false;
 
-                {inst && (
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    <button
-                      type="button"
-                      disabled={isBagFull && !canFitItemsInContainer(activeChar.inventory, [{ itemId: inst.itemId, tier: inst.tier, quantity: 1, durability: inst.durability, maxDurability: inst.maxDurability, enchantmentIds: inst.enchantmentIds, uniqueEffectId: inst.uniqueEffectId, upgradeLevel: inst.upgradeLevel }], BASE_INVENTORY_SLOTS, contentRegistry)}
-                      title={isBagFull ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})` : 'Unequip to inventory'}
-                      onClick={() =>
-                        sendIntent({ type: 'UNEQUIP_SLOT', slot, isToolSlot: false })
-                      }
-                      className="flex-1 min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium hover:border-[var(--accent-gold)] disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      Unequip
-                    </button>
-                    {repairCost && repairCost.needed > 0 && (
-                      <button
-                        type="button"
-                        disabled={!canRepair}
-                        onClick={() =>
-                          sendIntent({
-                            type: 'REPAIR_EQUIPPED_ITEM',
-                            slot,
-                            mode: 'workshop',
-                          })
-                        }
-                        className="min-h-[30px] px-2 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45"
+                    return (
+                      <div
+                        key={slot}
+                        data-testid={`equip-slot-${slot}`}
+                        className={`rounded-xl border bg-[var(--bg-elevated)] p-2.5 space-y-2 flex flex-col justify-between ${
+                          broken ? 'border-red-500/70' : 'border-[var(--border-hairline)]'
+                        }`}
+                        style={{
+                          borderColor: broken ? undefined : tierDef ? `${tierDef.colorHex}55` : undefined,
+                        }}
                       >
-                        Fix ({repairCost.goldCost}g)
-                      </button>
-                    )}
-                    {salvage && salvage.returnedItems.length > 0 && (
-                      <button
-                        type="button"
-                        aria-label={`Salvage equipped ${slot}`}
-                        onClick={() => sendIntent({ type: 'SALVAGE_EQUIPPED_ITEM', slot })}
-                        className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] hover:border-[var(--accent-gold)]"
-                      >
-                        <Recycle className="h-3 w-3 text-[var(--accent-gold)]" />
-                      </button>
-                    )}
-                  </div>
-                )}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                              {SLOT_LABELS[slot]}
+                            </span>
+                            {broken ? (
+                              <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-red-500/60 bg-red-500/15 text-red-300 font-bold">
+                                Broken (-99%)
+                              </span>
+                            ) : occupiedBy2H ? (
+                              <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-amber-500/50 bg-amber-500/15 text-amber-300 font-semibold">
+                                2H Occupied
+                              </span>
+                            ) : (
+                              tierDef && (
+                                <span
+                                  className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border"
+                                  style={{ color: tierDef.colorHex, borderColor: `${tierDef.colorHex}55` }}
+                                >
+                                  {contentRegistry.strings.t(tierDef.nameKey)}
+                                </span>
+                              )
+                            )}
+                          </div>
+
+                          {inst && itemDef ? (
+                            <>
+                              <div className="flex items-center gap-2">
+                                <AssetCrest
+                                  imageKey={itemDef.imageKey}
+                                  alt={contentRegistry.strings.t(itemDef.nameKey)}
+                                  sizeClass="w-8 h-8"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate">
+                                    {contentRegistry.strings.t(itemDef.nameKey)}
+                                    {itemDef.isTwoHanded ? ' (2H)' : ''}
+                                  </div>
+                                  {setDef && (
+                                    <div className="text-[10px] text-emerald-300 truncate">
+                                      Set: {contentRegistry.strings.t(setDef.nameKey)}
+                                    </div>
+                                  )}
+                                  <div className="text-[10px] font-mono-num text-[var(--accent-gold)] truncate">
+                                    {broken
+                                      ? 'Broken (-99% — Repair)'
+                                      : formatItemStatsSummary(itemDef, tierDef?.statMult ?? 1)}
+                                  </div>
+                                </div>
+                              </div>
+                              {maxDur > 0 && (
+                                <div className="space-y-0.5">
+                                  <div className="flex justify-between text-[10px] font-mono-num text-[var(--text-secondary)]">
+                                    <span>{broken ? 'Broken — Repair' : 'Dur'}</span>
+                                    <span className={broken ? 'text-red-300 font-bold' : ''}>
+                                      {curDur}/{maxDur}
+                                    </span>
+                                  </div>
+                                  <div className="h-1 w-full rounded-full bg-black/25 overflow-hidden">
+                                    <div
+                                      className="h-full origin-left"
+                                      style={{
+                                        transform: `scaleX(${durPct / 100})`,
+                                        backgroundColor: durPct > 25 ? '#10B981' : '#EF4444',
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="text-[11px] text-[var(--text-secondary)] py-2">
+                              {occupiedBy2H
+                                ? 'Held by Two-Handed Main Hand weapon'
+                                : `Empty ${SLOT_LABELS[slot]} slot`}
+                            </div>
+                          )}
+                        </div>
+
+                        {inst && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            <button
+                              type="button"
+                              disabled={
+                                isBagFull &&
+                                !canFitItemsInContainer(
+                                  activeChar.inventory,
+                                  [
+                                    {
+                                      itemId: inst.itemId,
+                                      tier: inst.tier,
+                                      quantity: 1,
+                                      durability: inst.durability,
+                                      maxDurability: inst.maxDurability,
+                                      enchantmentIds: inst.enchantmentIds,
+                                      uniqueEffectId: inst.uniqueEffectId,
+                                      upgradeLevel: inst.upgradeLevel,
+                                    },
+                                  ],
+                                  BASE_INVENTORY_SLOTS,
+                                  contentRegistry
+                                )
+                              }
+                              title={
+                                isBagFull
+                                  ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                                  : 'Unequip to inventory'
+                              }
+                              onClick={() =>
+                                sendIntent({ type: 'UNEQUIP_SLOT', slot, isToolSlot: false })
+                              }
+                              className="flex-1 min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium hover:border-[var(--accent-gold)] disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              Unequip
+                            </button>
+                            {repairCost && repairCost.needed > 0 && (
+                              <button
+                                type="button"
+                                disabled={!canRepair}
+                                onClick={() =>
+                                  sendIntent({
+                                    type: 'REPAIR_EQUIPPED_ITEM',
+                                    slot,
+                                    mode: 'workshop',
+                                  })
+                                }
+                                className="min-h-[30px] px-2 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45"
+                              >
+                                Fix ({repairCost.goldCost}g)
+                              </button>
+                            )}
+                            {salvage && salvage.returnedItems.length > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Salvage equipped ${slot}`}
+                                onClick={() => sendIntent({ type: 'SALVAGE_EQUIPPED_ITEM', slot })}
+                                className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] hover:border-[var(--accent-gold)]"
+                              >
+                                <Recycle className="h-3 w-3 text-[var(--accent-gold)]" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
+        </div>
+
+        {/* Active Equipment Set Bonuses Summary */}
+        <div
+          data-testid="active-set-bonuses-panel"
+          className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[var(--accent-gold)]" />
+              <h3 className="font-display text-sm font-bold">
+                Active Set Bonuses ({derived.activeSetBonuses.sets.length})
+              </h3>
+            </div>
+            <span className="text-[11px] text-[var(--text-secondary)]">
+              2pc/4pc Armor · 2pc/4pc/6pc Jewelry · 1pc 2H / 2pc Weapon · 11pc Skill Hybrid Master
+            </span>
+          </div>
+          {derived.activeSetBonuses.sets.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              No set pieces equipped yet. Craft or loot Class, Subclass, Weapon, or Skill Category
+              set pieces to activate multi-piece bonuses.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {derived.activeSetBonuses.sets.map((entry) => {
+                const is11PcMaster =
+                  entry.setDef.archetypeTag === 'skill_category_hybrid' &&
+                  entry.activeBonuses.some((b) => b.requiredPieces >= 11);
+                return (
+                  <div
+                    key={entry.setId}
+                    className={`rounded-xl border p-3 space-y-1.5 ${
+                      is11PcMaster
+                        ? 'border-emerald-400/60 bg-emerald-500/10'
+                        : 'border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-xs font-bold text-[var(--accent-gold)]">
+                        {contentRegistry.strings.t(entry.setDef.nameKey)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {is11PcMaster && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+                            11pc Master Active
+                          </span>
+                        )}
+                        <span className="text-[11px] font-mono-num px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-bold">
+                          ({entry.effectivePieces}/{entry.totalPieces})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      {entry.setDef.bonuses.map((bonus) => {
+                        const isActive = entry.activeBonuses.some(
+                          (b) => b.requiredPieces === bonus.requiredPieces
+                        );
+                        return (
+                          <div
+                            key={`${entry.setId}-${bonus.requiredPieces}`}
+                            className={`text-[11px] ${
+                              isActive
+                                ? 'text-emerald-300 font-medium'
+                                : 'text-[var(--text-secondary)] opacity-70'
+                            }`}
+                          >
+                            <span className="font-mono-num font-bold">
+                              [{bonus.requiredPieces}pc]
+                            </span>{' '}
+                            {bonus.description}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Dynamic Tool Belt Quick View */}
@@ -621,7 +771,7 @@ export function InventoryGearView({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="text-[11px] text-[var(--text-secondary)]">
-                Visit Vaelor, Arbiter of Paths with a Class Change Rune to switch Class or Subclass.
+                Visit Vaelor, Arbiter of Paths with 1 Class Change Rune to switch Base Class. Unlocked Subclasses swap freely anytime!
               </div>
               <button
                 type="button"
@@ -633,14 +783,14 @@ export function InventoryGearView({
             </div>
           </div>
 
-          {/* Lv 20 Subclasses */}
+          {/* Lv 20 & Lv 40 Subclasses (Free Swap Once Unlocked) */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 {currentClassDef ? contentRegistry.strings.t(currentClassDef.nameKey) : activeChar.classId} Subclasses
               </div>
               <span className="text-[11px] font-mono-num text-[var(--accent-gold)]">
-                Class Lv {currentClassLv} / 20
+                Class Lv {currentClassLv} / 500
               </span>
             </div>
 
@@ -668,38 +818,28 @@ export function InventoryGearView({
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       {contentRegistry.strings.t(sub.descriptionKey)}
                     </p>
-                    {hasOtherSubclass ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })
-                        }
-                        className="w-full min-h-[32px] rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-bold"
-                      >
-                        Switch at Class Master
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!unlocked || selected}
-                        onClick={() =>
-                          sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
-                        }
-                        className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold ${
-                          selected
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : !unlocked
-                              ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
-                              : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                        }`}
-                      >
-                        {selected
-                          ? 'Active Subclass'
+                    <button
+                      type="button"
+                      disabled={!unlocked || selected}
+                      onClick={() =>
+                        sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
+                      }
+                      className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold ${
+                        selected
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                           : !unlocked
-                            ? `Unlocks Lv ${sub.unlockClassLevel}`
+                            ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
+                            : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                      }`}
+                    >
+                      {selected
+                        ? 'Active Subclass'
+                        : !unlocked
+                          ? `Unlocks Lv ${sub.unlockClassLevel}`
+                          : hasOtherSubclass
+                            ? 'Switch Free'
                             : 'Select Subclass'}
-                      </button>
-                    )}
+                    </button>
                   </div>
                 );
               })}
@@ -1019,6 +1159,11 @@ export function InventoryGearView({
                           {inst.durability !== undefined && inst.maxDurability !== undefined && (
                             <span className="text-[var(--text-secondary)]">
                               · {inst.durability}/{inst.maxDurability} dur
+                            </span>
+                          )}
+                          {itemDef?.setId && (
+                            <span className="text-emerald-300 font-sans">
+                              · {contentRegistry.strings.t(contentRegistry.sets.get(itemDef.setId)?.nameKey ?? itemDef.setId)}
                             </span>
                           )}
                         </div>

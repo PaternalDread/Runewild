@@ -122,6 +122,8 @@ import {
   startPassiveFromDef,
   type SnapshotHotPlan,
 } from './skills';
+import { applyXpGainInPlace, MAX_LEVEL } from './xp';
+import { EQUIP_SLOTS } from './inventory';
 import type {
   ActionSnapshot,
   ActiveTaskState,
@@ -1200,8 +1202,10 @@ export function dispatchIntent(
   switch (intent.type) {
     case 'START_ACTIVE_TASK': {
       const actionDef = intent.targetId ? registry.actions.get(intent.targetId) : undefined;
+      const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
+      const instantActs = Boolean(draft.settings.devCheats?.instantActions);
       if (actionDef) {
-        if (!canStartAction(actionDef, char, draft.account, registry)) {
+        if (!ignoreReqs && !canStartAction(actionDef, char, draft.account, registry)) {
           return { state, events: [] };
         }
         const bonuses = computeSkillBonuses(
@@ -1214,10 +1218,11 @@ export function dispatchIntent(
           },
           registry
         );
-        const effectiveDuration = computeEffectiveDurationTicks(
+        const computedDuration = computeEffectiveDurationTicks(
           actionDef.durationTicks,
           bonuses.speedPct
         );
+        const effectiveDuration = instantActs ? 10 : computedDuration;
         const equippedTool = actionDef.toolReq
           ? findEquippedTool(char, actionDef.toolReq.toolType, registry)
           : null;
@@ -1230,7 +1235,7 @@ export function dispatchIntent(
           effectiveToolTier,
           registry
         );
-        if (!consumeCombinedInputs(char.inventory, draft.sharedBank.items, snapshot.inputs)) {
+        if (!ignoreReqs && !consumeCombinedInputs(char.inventory, draft.sharedBank.items, snapshot.inputs)) {
           return { state, events: [] };
         }
         char.activeTask = {
@@ -1245,7 +1250,9 @@ export function dispatchIntent(
           actionSnapshot: snapshot,
         };
       } else {
-        const duration = Math.max(10, Math.round((intent.durationTicks ?? 30) / 10) * 10);
+        const duration = instantActs
+          ? 10
+          : Math.max(10, Math.round((intent.durationTicks ?? 30) / 10) * 10);
         const nextTask: ActiveTaskState = {
           kind: intent.kind,
           targetId: intent.targetId,
@@ -1263,43 +1270,54 @@ export function dispatchIntent(
     case 'START_CRAFTING_RECIPE': {
       const recipeDef = registry.recipes.get(intent.recipeId);
       if (!recipeDef) return { state, events: [] };
-      const blocking = getRecipeBlockingStatus(
-        recipeDef,
-        char,
-        draft.account,
-        registry,
-        draft.sharedBank.items
-      );
-      if (!blocking.canCraft) {
-        if (blocking.inventoryFull) {
-          events.push({
-            type: 'INVENTORY_FULL_BLOCKED',
-            action: 'START_CRAFTING_RECIPE',
-            reason: blocking.blockingReason ?? `Inventory Full (${char.inventory.length}/${BASE_INVENTORY_SLOTS})`,
-          });
+      const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
+      const instantActs = Boolean(draft.settings.devCheats?.instantActions);
+      let avgInputTierRank = 1;
+      if (!ignoreReqs) {
+        const blocking = getRecipeBlockingStatus(
+          recipeDef,
+          char,
+          draft.account,
+          registry,
+          draft.sharedBank.items
+        );
+        if (!blocking.canCraft) {
+          if (blocking.inventoryFull) {
+            events.push({
+              type: 'INVENTORY_FULL_BLOCKED',
+              action: 'START_CRAFTING_RECIPE',
+              reason:
+                blocking.blockingReason ??
+                `Inventory Full (${char.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+            });
+          }
+          return { state, events };
         }
-        return { state, events };
-      }
 
-      const consumed = consumeCombinedInputsWithMeta(
-        char.inventory,
-        draft.sharedBank.items,
-        recipeDef.inputs,
-        registry,
-        true
-      );
-      if (!consumed.ok) return { state, events: [] };
-      if (!consumeRecipeCurrencyCosts(recipeDef, draft.account)) {
-        return { state, events: [] };
+        const consumed = consumeCombinedInputsWithMeta(
+          char.inventory,
+          draft.sharedBank.items,
+          recipeDef.inputs,
+          registry,
+          true
+        );
+        if (!consumed.ok) return { state, events: [] };
+        if (!consumeRecipeCurrencyCosts(recipeDef, draft.account)) {
+          return { state, events: [] };
+        }
+        avgInputTierRank = consumed.avgInputTierRank;
       }
 
       const snapshot = createRecipeSnapshot({
         recipe: recipeDef,
         character: char,
         account: draft.account,
-        avgInputTierRank: consumed.avgInputTierRank,
+        avgInputTierRank,
         registry,
       });
+      if (instantActs) {
+        snapshot.durationTicks = 10;
+      }
 
       char.activeTask = {
         kind: 'craft',
@@ -2406,9 +2424,14 @@ export function dispatchIntent(
 
     case 'DEV_SPAWN_ITEM': {
       const itemDef = registry.items.get(intent.itemId);
-      const qty = Math.max(1, Math.min(9999, Math.floor(intent.quantity || 1)));
+      const qty = Math.max(1, Math.min(999_999, Math.floor(intent.quantity || 1)));
       if (!itemDef) return { state, events: [] };
       const tier = intent.tier ?? 'common';
+      const maxDur = itemDef.baseDurability;
+      const customDur =
+        intent.durability !== undefined && maxDur
+          ? Math.max(0, Math.min(maxDur, Math.floor(intent.durability)))
+          : undefined;
       routeItemWithSpillover({
         state: draft,
         character: char,
@@ -2416,6 +2439,7 @@ export function dispatchIntent(
           itemId: itemDef.id,
           tier,
           quantity: qty,
+          ...(customDur !== undefined ? { durability: customDur, maxDurability: maxDur } : {}),
         },
         source: 'quest',
         registry,
@@ -2433,7 +2457,7 @@ export function dispatchIntent(
     case 'DEV_SET_SKILL_LEVEL': {
       const skillDef = registry.skills.get(intent.skillId);
       if (!skillDef) return { state, events: [] };
-      const targetLv = Math.max(1, Math.min(120, Math.floor(intent.level)));
+      const targetLv = Math.max(1, Math.min(MAX_LEVEL, Math.floor(intent.level)));
       char.skills[skillDef.id] = { level: targetLv, xp: 0 };
       if (skillDef.id === 'constitution') {
         syncCharacterMaxHp(char, registry);
@@ -2450,8 +2474,31 @@ export function dispatchIntent(
       return { state: draft, events };
     }
 
+    case 'DEV_SET_SKILL_XP': {
+      const skillDef = registry.skills.get(intent.skillId);
+      if (!skillDef) return { state, events: [] };
+      const xpGain = Math.max(0, Math.floor(intent.xp || 0));
+      if (!char.skills[skillDef.id]) {
+        char.skills[skillDef.id] = { level: 1, xp: 0 };
+      }
+      applyXpGainInPlace(char.skills[skillDef.id], xpGain, skillDef.xpCurve);
+      if (skillDef.id === 'constitution') {
+        syncCharacterMaxHp(char, registry);
+        char.hp = char.maxHp;
+      }
+      checkMilestonesForSkill(skillDef.id, char.skills[skillDef.id].level, draft.account, registry, events);
+      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'set_skill_xp',
+        summary: `${skillDef.id} +${xpGain} XP (Lv ${char.skills[skillDef.id].level})`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
     case 'DEV_SET_ALL_SKILLS_LEVEL': {
-      const requested = Math.max(1, Math.min(120, Math.floor(intent.level)));
+      const requested = Math.max(1, Math.min(MAX_LEVEL, Math.floor(intent.level)));
       for (const skillDef of registry.skills.all()) {
         char.skills[skillDef.id] = { level: requested, xp: 0 };
         checkMilestonesForSkill(skillDef.id, requested, draft.account, registry, events);
@@ -2468,8 +2515,410 @@ export function dispatchIntent(
       return { state: draft, events };
     }
 
+    case 'DEV_SET_CLASS_LEVEL': {
+      const targetClassId = intent.classId ?? char.classId;
+      if (!registry.classes.get(targetClassId)) return { state, events: [] };
+      const targetLv = Math.max(1, Math.min(MAX_LEVEL, Math.floor(intent.level)));
+      char.classLevels[targetClassId] = { level: targetLv, xp: 0 };
+      syncCharacterMaxHp(char, registry);
+      char.hp = char.maxHp;
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'set_class_level',
+        summary: `${targetClassId} -> Lv ${targetLv}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_SET_CHARACTER_FIELD': {
+      if (intent.name !== undefined && intent.name.trim().length > 0) {
+        char.name = intent.name.trim().slice(0, 32);
+      }
+      if (intent.raceId && registry.races.get(intent.raceId)) {
+        char.raceId = intent.raceId;
+      }
+      if (intent.classId && registry.classes.get(intent.classId)) {
+        char.classId = intent.classId;
+        if (!draft.account.unlockedClassIds.includes(intent.classId)) {
+          draft.account.unlockedClassIds.push(intent.classId);
+        }
+        if (!char.classLevels[intent.classId]) {
+          char.classLevels[intent.classId] = { level: 1, xp: 0 };
+        }
+        // Clear subclass if it doesn't belong to new class
+        const nextCls = registry.classes.get(intent.classId);
+        if (
+          char.subclassId &&
+          !nextCls?.subclasses.some((s) => s.id === char.subclassId)
+        ) {
+          char.subclassId = undefined;
+        }
+      }
+      if (intent.subclassId !== undefined) {
+        if (intent.subclassId === null) {
+          char.subclassId = undefined;
+        } else {
+          const curCls = registry.classes.get(char.classId);
+          if (curCls?.subclasses.some((s) => s.id === intent.subclassId)) {
+            char.subclassId = intent.subclassId;
+          }
+        }
+      }
+      syncCharacterMaxHp(char, registry);
+      char.hp = Math.min(char.hp, char.maxHp);
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'set_character_field',
+        summary: `Updated ${char.name} (${char.raceId}/${char.classId})`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_GRANT_CURRENCY': {
+      const amount = Math.max(0, Math.floor(intent.amount || 0));
+      const isSet = intent.mode === 'set';
+      if (intent.currency === 'carried_gold') {
+        char.carriedGold = isSet ? amount : char.carriedGold + amount;
+      } else if (intent.currency === 'bank_gold') {
+        draft.account.currencies.gold = isSet
+          ? amount
+          : (draft.account.currencies.gold ?? 0) + amount;
+      } else if (intent.currency === 'resonance') {
+        draft.account.currencies.resonance = isSet
+          ? amount
+          : (draft.account.currencies.resonance ?? 0) + amount;
+      } else if (intent.currency === 'relic_shards') {
+        draft.account.currencies.relic_shards = isSet
+          ? amount
+          : (draft.account.currencies.relic_shards ?? 0) + amount;
+      } else if (intent.currency === 'legacy_points') {
+        draft.account.legacyPoints = isSet ? amount : draft.account.legacyPoints + amount;
+      } else if (intent.currency === 'faction_tokens') {
+        const fid = intent.factionId ?? 'valerian_crown';
+        char.factionTokens[fid] = isSet ? amount : (char.factionTokens[fid] ?? 0) + amount;
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'grant_currency',
+        summary: `${isSet ? 'Set' : '+'}${amount} ${intent.currency}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_SET_ACCOUNT_LEVEL': {
+      draft.account.accountLevel = Math.max(1, Math.min(MAX_LEVEL, Math.floor(intent.level)));
+      if (intent.xp !== undefined) {
+        draft.account.accountXp = Math.max(0, Math.floor(intent.xp));
+      }
+      syncUnlockedWorldTiersInPlace(draft);
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'set_account_level',
+        summary: `Account Lv -> ${draft.account.accountLevel}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_SPAWN_EQUIPMENT_SET': {
+      const setDef = registry.sets.get(intent.setId);
+      if (!setDef) return { state, events: [] };
+      const tier = intent.tier ?? 'rare';
+      const spawnedIds: string[] = [];
+      for (const pieceId of setDef.pieceItemIds) {
+        const pieceDef = registry.items.get(pieceId);
+        if (!pieceDef) continue;
+        routeItemWithSpillover({
+          state: draft,
+          character: char,
+          spec: { itemId: pieceDef.id, tier, quantity: 1 },
+          source: 'quest',
+          registry,
+          events,
+        });
+        const newest = char.inventory.find(
+          (i) => i.itemId === pieceDef.id && i.tier === tier
+        );
+        if (newest) spawnedIds.push(newest.instanceId);
+      }
+      if (intent.autoEquip) {
+        for (const instId of spawnedIds) {
+          equipItemOnDraft({
+            instanceId: instId,
+            character: char,
+            account: draft.account,
+            registry,
+            events,
+          });
+        }
+        syncCharacterMaxHp(char, registry);
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'spawn_equipment_set',
+        summary: `Spawned set ${setDef.id} (${setDef.pieceItemIds.length} pcs, ${tier})`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_REPAIR_ALL': {
+      const repairInst = (inst: { itemId: string; durability?: number; maxDurability?: number } | null | undefined) => {
+        if (!inst) return;
+        const def = registry.items.get(inst.itemId);
+        const maxD = inst.maxDurability ?? def?.baseDurability;
+        if (maxD && maxD > 0) {
+          inst.maxDurability = maxD;
+          inst.durability = maxD;
+        }
+      };
+      for (const slot of EQUIP_SLOTS) repairInst(char.equipment[slot]);
+      for (const tKey of Object.keys(char.toolBelt)) repairInst(char.toolBelt[tKey]);
+      for (const inst of char.inventory) repairInst(inst);
+      for (const inst of draft.sharedBank.items) repairInst(inst);
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'repair_all',
+        summary: 'Repaired all equipped, toolbelt, carried, and bank gear to 100%',
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_CLEAR_CONTAINER': {
+      if (intent.target === 'inventory') {
+        char.inventory = [];
+      } else if (intent.target === 'bank') {
+        draft.sharedBank.items = [];
+      } else if (intent.target === 'overflow') {
+        draft.overflowStash = [];
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'clear_container',
+        summary: `Cleared ${intent.target}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_EXPAND_BANK': {
+      const add = Math.max(1, Math.min(500, Math.floor(intent.addSlots || 20)));
+      draft.sharedBank.maxSlots += add;
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'expand_bank',
+        summary: `Bank capacity -> ${draft.sharedBank.maxSlots} slots`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_UNLOCK_ALL': {
+      const scope = intent.scope;
+      const allFlag = scope === 'everything';
+      if (allFlag || scope === 'recipes') {
+        draft.account.discoveredRecipeIds = Array.from(
+          new Set([
+            ...draft.account.discoveredRecipeIds,
+            ...registry.recipes.all().map((r) => r.id),
+          ])
+        );
+      }
+      if (allFlag || scope === 'passives') {
+        for (const sl of char.passiveSlots) sl.unlocked = true;
+        char.unlockedPassiveSlotCount = char.passiveSlots.length;
+        char.unlockedPassiveIds = Array.from(
+          new Set([
+            ...(char.unlockedPassiveIds ?? []),
+            ...registry.passives.all().map((p) => p.id),
+          ])
+        );
+      }
+      if (allFlag || scope === 'classes') {
+        draft.account.unlockedClassIds = registry.classes.all().map((c) => c.id);
+      }
+      if (allFlag || scope === 'regions') {
+        draft.world.discoveredRegionIds = Array.from(
+          new Set([
+            ...(draft.world.discoveredRegionIds ?? []),
+            ...registry.regions.all().map((r) => r.id),
+            ...Object.keys(draft.world.generatedFrontierRegions ?? {}),
+          ])
+        );
+        draft.world.frontierUnlocked = true;
+      }
+      if (allFlag || scope === 'lore') {
+        draft.account.discoveredLoreIds = Array.from(
+          new Set([
+            ...draft.account.discoveredLoreIds,
+            ...registry.lore.all().map((l) => l.id),
+          ])
+        );
+      }
+      if (allFlag || scope === 'world_tiers') {
+        draft.account.highestWorldTierUnlocked = 10;
+      }
+      if (allFlag || scope === 'achievements') {
+        draft.account.unlockedAchievementIds = Array.from(
+          new Set([
+            ...draft.account.unlockedAchievementIds,
+            ...registry.milestones.all().map((m) => m.id),
+          ])
+        );
+        draft.account.unlockedAutomationIds = Array.from(
+          new Set([
+            ...draft.account.unlockedAutomationIds,
+            'action_queue',
+            AUTO_EQUIP_AUTOMATION_ID,
+          ])
+        );
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'unlock_all',
+        summary: `Unlocked scope: ${scope}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_QUEST_ACTION': {
+      const qDef = registry.quests.get(intent.questId);
+      if (!qDef) return { state, events: [] };
+      if (intent.action === 'start') {
+        char.completedQuestIds = char.completedQuestIds.filter((id) => id !== qDef.id);
+        const objMap: Record<string, number> = {};
+        for (const o of qDef.objectives) objMap[o.id] = 0;
+        char.activeQuests[qDef.id] = objMap;
+        char.trackedQuestId = qDef.id;
+      } else if (intent.action === 'complete') {
+        if (!char.activeQuests[qDef.id]) {
+          char.activeQuests[qDef.id] = {};
+        }
+        for (const o of qDef.objectives) {
+          char.activeQuests[qDef.id][o.id] = o.requiredCount;
+        }
+        completeQuestOnDraft({
+          state: draft,
+          character: char,
+          questId: qDef.id,
+          registry,
+          events,
+        });
+      } else if (intent.action === 'reset') {
+        delete char.activeQuests[qDef.id];
+        char.completedQuestIds = char.completedQuestIds.filter((id) => id !== qDef.id);
+        char.failedQuestIds = char.failedQuestIds.filter((id) => id !== qDef.id);
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'quest_action',
+        summary: `Quest ${qDef.id}: ${intent.action}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_COMBAT_ACTION': {
+      if (intent.action === 'full_heal') {
+        syncCharacterMaxHp(char, registry);
+        char.hp = char.maxHp;
+        char.foodCooldownTicks = 0;
+        for (const rKey of Object.keys(char.resources)) {
+          char.resources[rKey as keyof typeof char.resources] = 100;
+        }
+      } else if (intent.action === 'force_kill') {
+        if (char.combatState) {
+          char.combatState.enemyHp = 0;
+          char.combatState.enemyShield = 0;
+        }
+      } else if (intent.action === 'reset_deaths') {
+        if (char.combatState) {
+          char.combatState.deaths = 0;
+        }
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'combat_action',
+        summary: `Combat action: ${intent.action}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_TRIGGER_WORLD_EVENT': {
+      const evDef = registry.worldEvents.get(intent.eventId);
+      if (!evDef) return { state, events: [] };
+      if (!draft.account.eventState) {
+        draft.account.eventState = {
+          activeEventIds: [],
+          lastSyncedInWorldDay: draft.world.inWorldDay,
+        };
+      }
+      const shouldActivate =
+        intent.active !== undefined
+          ? intent.active
+          : !draft.account.eventState.activeEventIds.includes(evDef.id);
+      if (shouldActivate) {
+        if (!draft.account.eventState.activeEventIds.includes(evDef.id)) {
+          draft.account.eventState.activeEventIds.push(evDef.id);
+        }
+      } else {
+        draft.account.eventState.activeEventIds =
+          draft.account.eventState.activeEventIds.filter((id) => id !== evDef.id);
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'trigger_world_event',
+        summary: `${shouldActivate ? 'Activated' : 'Deactivated'} event ${evDef.id}`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_EXPAND_FRONTIER_BATCH': {
+      draft.world.frontierUnlocked = true;
+      const count = Math.max(1, Math.min(20, Math.floor(intent.count || 1)));
+      let createdCount = 0;
+      for (let i = 0; i < count; i++) {
+        const created = expandFrontierOnDraft({
+          state: draft,
+          character: char,
+          sector: intent.sector,
+          registry,
+          events,
+        });
+        if (created) createdCount += 1;
+      }
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'expand_frontier_batch',
+        summary: `Generated ${createdCount} Frontier regions`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_SET_CHEAT_FLAGS': {
+      draft.settings.devCheats = {
+        ...(draft.settings.devCheats ?? {}),
+        ...intent.patch,
+      };
+      events.push({
+        type: 'DEV_CHEAT_APPLIED',
+        action: 'set_cheat_flags',
+        summary: `Updated cheat flags`,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
     case 'SET_SIM_SPEED': {
-      const clamped = Math.max(1, Math.min(20, Math.round(intent.multiplier)));
+      const clamped = Math.max(1, Math.min(50, Math.round(intent.multiplier)));
       draft.settings.simSpeedMultiplier = clamped;
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };

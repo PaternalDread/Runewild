@@ -60,6 +60,7 @@ import {
   grantAccountXpOnDraft,
   grantEndgameCurrencyOnDraft,
 } from './endgame';
+import { getSetSkillBonusesForCategory, type SetSkillBonusAggregate } from './equipmentSets';
 
 export interface SkillBonusSummary {
   speedPct: number;
@@ -214,9 +215,14 @@ export function computeSkillBonusesInto(
   const evtBonus = computeActiveEventBonuses(account, registry);
   const wtXpPct = (wtDef.xpMult - 1) * 100;
 
-  speedPct += evtBonus.speedPct;
-  yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct;
-  xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct;
+  // Evaluate v0.7.0 Equipment Set Skill Bonuses (including 11pc Skill Category Hybrid + Tool Master Bonus)
+  const skillDef = registry.skills.get(skillId);
+  const setSkillBonus = getSetSkillBonusesForCategory(character, skillDef?.category, registry);
+
+  speedPct += evtBonus.speedPct + setSkillBonus.speedPct;
+  yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct + setSkillBonus.yieldPct;
+  xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct + setSkillBonus.xpPct;
+  failReductionPct += setSkillBonus.failReductionPct;
 
   out.speedPct = speedPct;
   out.yieldPct = yieldPct;
@@ -224,7 +230,8 @@ export function computeSkillBonusesInto(
   out.failReductionPct = failReductionPct;
   out.effectiveMasteryLevel = effectiveMasteryLevel;
   out.toolTier = toolTier;
-  out.racialQsBonus = raceClassBonus.racialQsBonus + accBonus.qsBonus + legBonus.qsBonus + evtBonus.qsBonus;
+  out.racialQsBonus =
+    raceClassBonus.racialQsBonus + accBonus.qsBonus + legBonus.qsBonus + evtBonus.qsBonus + setSkillBonus.qsBonus;
   out.classQsBonus = raceClassBonus.classQsBonus;
   return out;
 }
@@ -731,6 +738,7 @@ export interface SnapshotHotPlan {
   cachedMetaYieldPct: number;
   cachedMetaXpPct: number;
   cachedMetaQsBonus: number;
+  setSkillBonus: SetSkillBonusAggregate;
 }
 
 export function buildSnapshotHotPlan(
@@ -838,6 +846,7 @@ export function buildSnapshotHotPlan(
     cachedMetaYieldPct: 0,
     cachedMetaXpPct: 0,
     cachedMetaQsBonus: 0,
+    setSkillBonus: getSetSkillBonusesForCategory(character, skillDef?.category, registry),
   };
 }
 
@@ -956,6 +965,16 @@ function resolveCycleOutputsCold(
           }
         }
       }
+    }
+
+    if (state?.settings.devCheats?.forceTranscendent) {
+      outputTier = 'transcendent';
+    }
+
+    // 11pc Skill Category Hybrid Set double-output chance
+    const doubleCraftPct = plan ? plan.setSkillBonus.doubleCraftPct : 0;
+    if (i === 0 && doubleCraftPct > 0 && nextFloatInPlace(rng) * 100 < doubleCraftPct) {
+      qty *= 2;
     }
 
     if (outDef && (outDef.kind === 'equipment' || outDef.kind === 'tool')) {
@@ -1413,10 +1432,12 @@ export function resolveSnapshotCycleFast(
       plan.cachedMetaXpPct = accB.xpPct + legB.xpPct + (wtB.xpMult - 1) * 100 + evtB.xpPct;
       plan.cachedMetaQsBonus = accB.qsBonus + legB.qsBonus + evtB.qsBonus;
     }
-    speedPct += plan.cachedMetaSpeedPct;
-    xpPct += rcb.xpPct + plan.cachedMetaXpPct;
-    yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct;
-    racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus;
+    const setB = plan.setSkillBonus;
+    speedPct += plan.cachedMetaSpeedPct + setB.speedPct;
+    xpPct += rcb.xpPct + plan.cachedMetaXpPct + setB.xpPct;
+    yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct + setB.yieldPct;
+    failReductionPct += setB.failReductionPct;
+    racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus + setB.qsBonus;
     classQsBonus = rcb.classQsBonus;
   } else {
     const bonuses = computeSkillBonusesInto(
@@ -1439,10 +1460,12 @@ export function resolveSnapshotCycleFast(
   }
 
   const stationTier = snapshot.stationTierSnapshot ?? 0;
-  const effectiveFailChance = Math.max(
-    0,
-    Math.min(1, snapshot.failureChance - failReductionPct / 100 - stationTier * 0.01)
-  );
+  const effectiveFailChance = state?.settings.devCheats?.zeroFailure
+    ? 0
+    : Math.max(
+        0,
+        Math.min(1, snapshot.failureChance - failReductionPct / 100 - stationTier * 0.01)
+      );
   const rollValue = nextFloatInPlace(rng);
   const succeeded = rollValue >= effectiveFailChance;
 

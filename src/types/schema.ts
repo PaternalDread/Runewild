@@ -312,16 +312,67 @@ export interface MaterialDef {
 }
 
 export type EquipSlotId =
-  | 'weapon'
-  | 'offhand'
+  | 'main_hand'
+  | 'off_hand'
   | 'head'
   | 'chest'
   | 'legs'
-  | 'hands'
   | 'feet'
+  | 'ring_1'
+  | 'ring_2'
+  | 'earring_1'
+  | 'earring_2'
+  | 'necklace'
+  | 'belt'
+  | 'tool';
+
+export type LegacyEquipSlotId =
+  | 'weapon'
+  | 'offhand'
+  | 'hands'
   | 'ring'
   | 'amulet'
   | 'talisman';
+
+export type SetArchetypeTag =
+  | 'weapon_2h'
+  | 'weapon_pair'
+  | 'armor_4pc'
+  | 'jewelry_6pc'
+  | 'skill_category_hybrid'
+  | 'subclass_armor'
+  | 'generic_filler';
+
+export interface EquipmentSetBonusDef {
+  requiredPieces: number; // 1, 2, 4, 6, or 11
+  requiresMatchingTool?: boolean;
+  label: string;
+  description: string;
+  modifiers: Modifier[];
+  subclassAbilityBoost?: {
+    subclassId: ContentId;
+    damageMultPct?: number;
+    cooldownReductionPct?: number;
+    healMultPct?: number;
+  };
+}
+
+export interface EquipmentSetDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  archetypeTag: SetArchetypeTag;
+  classId?: ContentId;
+  subclassId?: ContentId;
+  skillCategory?: SkillCategory;
+  progressionBand: 1 | 2 | 3 | 4 | 5;
+  minLevel: number;
+  maxLevel: number;
+  pieceItemIds: ContentId[];
+  matchingToolTypes?: string[];
+  bonuses: EquipmentSetBonusDef[];
+  isGenericFiller?: boolean;
+}
 
 export interface ItemDef {
   id: ContentId;
@@ -340,6 +391,13 @@ export interface ItemDef {
     | 'blueprint';
   materialId?: ContentId;
   equipSlot?: EquipSlotId;
+  setId?: ContentId;
+  archetypeTag?: SetArchetypeTag;
+  isTwoHanded?: boolean;
+  progressionBand?: number;
+  skillCategoryTag?: SkillCategory;
+  skillIdTag?: ContentId;
+  subclassId?: ContentId;
   weaponClass?: string;
   armorWeight?: 'cloth' | 'light' | 'medium' | 'heavy';
   combatStyle?: CombatStyle;
@@ -1125,6 +1183,18 @@ export interface WorldState {
   factionStandingsGlobal?: Record<ContentId, number>;
 }
 
+export interface DevCheatFlags {
+  godMode?: boolean;
+  oneShot?: boolean;
+  noCooldowns?: boolean;
+  infiniteResources?: boolean;
+  instantActions?: boolean;
+  zeroFailure?: boolean;
+  forceTranscendent?: boolean;
+  ignoreRequirements?: boolean;
+  autoCraft?: boolean;
+}
+
 export interface SettingsState {
   theme: 'dark' | 'light';
   colorblindMode: 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia' | 'monochrome';
@@ -1145,6 +1215,8 @@ export interface SettingsState {
   autoEquipBestGearEnabled?: boolean;
   autoCastEnabled?: boolean;
   simSpeedMultiplier?: number;
+  autoCheckUpdates?: boolean;
+  devCheats?: DevCheatFlags;
   notifications: Record<string, boolean>;
   onboardingCompleted: boolean;
   dismissedTipIds?: string[];
@@ -2018,6 +2090,7 @@ export type GameIntent =
       itemId: ContentId;
       quantity: number;
       tier?: ItemTierId;
+      durability?: number;
     }
   | {
       type: 'DEV_SET_SKILL_LEVEL';
@@ -2025,8 +2098,95 @@ export type GameIntent =
       level: number;
     }
   | {
+      type: 'DEV_SET_SKILL_XP';
+      skillId: ContentId;
+      xp: number;
+    }
+  | {
       type: 'DEV_SET_ALL_SKILLS_LEVEL';
       level: number;
+    }
+  | {
+      type: 'DEV_SET_CLASS_LEVEL';
+      classId?: ContentId;
+      level: number;
+    }
+  | {
+      type: 'DEV_SET_CHARACTER_FIELD';
+      name?: string;
+      raceId?: ContentId;
+      classId?: ContentId;
+      subclassId?: ContentId | null;
+    }
+  | {
+      type: 'DEV_GRANT_CURRENCY';
+      currency:
+        | 'carried_gold'
+        | 'bank_gold'
+        | 'resonance'
+        | 'relic_shards'
+        | 'legacy_points'
+        | 'faction_tokens';
+      amount: number;
+      factionId?: ContentId;
+      mode?: 'add' | 'set';
+    }
+  | {
+      type: 'DEV_SET_ACCOUNT_LEVEL';
+      level: number;
+      xp?: number;
+    }
+  | {
+      type: 'DEV_SPAWN_EQUIPMENT_SET';
+      setId: ContentId;
+      tier?: ItemTierId;
+      autoEquip?: boolean;
+    }
+  | {
+      type: 'DEV_REPAIR_ALL';
+    }
+  | {
+      type: 'DEV_CLEAR_CONTAINER';
+      target: 'inventory' | 'bank' | 'overflow';
+    }
+  | {
+      type: 'DEV_EXPAND_BANK';
+      addSlots: number;
+    }
+  | {
+      type: 'DEV_UNLOCK_ALL';
+      scope:
+        | 'recipes'
+        | 'passives'
+        | 'classes'
+        | 'regions'
+        | 'lore'
+        | 'world_tiers'
+        | 'achievements'
+        | 'everything';
+    }
+  | {
+      type: 'DEV_QUEST_ACTION';
+      questId: ContentId;
+      action: 'start' | 'complete' | 'reset';
+    }
+  | {
+      type: 'DEV_COMBAT_ACTION';
+      action: 'full_heal' | 'force_kill' | 'reset_deaths';
+    }
+  | {
+      type: 'DEV_TRIGGER_WORLD_EVENT';
+      eventId: ContentId;
+      active?: boolean;
+    }
+  | {
+      type: 'DEV_EXPAND_FRONTIER_BATCH';
+      count: number;
+      sector?: FrontierSectorId;
+    }
+  | {
+      type: 'DEV_SET_CHEAT_FLAGS';
+      patch: Partial<DevCheatFlags>;
     }
   | {
       type: 'SET_SIM_SPEED';

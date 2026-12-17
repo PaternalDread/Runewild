@@ -154,18 +154,18 @@ export function DialogueModal({
                 </div>
               )}
 
-              {/* Subclass Switching for Current Class */}
+              {/* Subclass Switching for Current Class (Free Once Unlocked at Lv 20 / Lv 40) */}
               {currentClassDef && currentClassDef.subclasses.length > 0 && (
                 <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                     {contentRegistry.strings.t(currentClassDef.nameKey)} Subclasses (Class Lv{' '}
-                    {currentClassLv}/20)
+                    {currentClassLv}/500 · Free Swap Once Unlocked)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {currentClassDef.subclasses.map((sub) => {
                       const isCurrentSub = activeChar.subclassId === sub.id;
                       const unlocked = currentClassLv >= sub.unlockClassLevel;
-                      const needsRune = Boolean(activeChar.subclassId) && !isCurrentSub;
+                      const hasOtherSub = Boolean(activeChar.subclassId) && !isCurrentSub;
                       return (
                         <div
                           key={sub.id}
@@ -181,18 +181,9 @@ export function DialogueModal({
                           </div>
                           <button
                             type="button"
-                            disabled={
-                              inCombat ||
-                              !unlocked ||
-                              isCurrentSub ||
-                              (needsRune && runesOwned < 1)
-                            }
+                            disabled={!unlocked || isCurrentSub}
                             onClick={() =>
-                              sendIntent(
-                                needsRune
-                                  ? { type: 'CHANGE_SUBCLASS_WITH_RUNE', subclassId: sub.id }
-                                  : { type: 'SELECT_SUBCLASS', subclassId: sub.id }
-                              )
+                              sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
                             }
                             className="w-full min-h-[32px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                           >
@@ -200,8 +191,8 @@ export function DialogueModal({
                               ? 'Active Subclass'
                               : !unlocked
                                 ? `Requires Lv ${sub.unlockClassLevel}`
-                                : needsRune
-                                  ? 'Switch Subclass (1 Rune)'
+                                : hasOtherSub
+                                  ? 'Switch Subclass (Free)'
                                   : 'Select Subclass (Free)'}
                           </button>
                         </div>

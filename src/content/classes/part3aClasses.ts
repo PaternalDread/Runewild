@@ -62,7 +62,7 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
       classId: spec.id,
       nameKey: `subclass.${spec.subclasses[1].id.replace(/^subclass_/, '')}.name`,
       descriptionKey: `subclass.${spec.subclasses[1].id.replace(/^subclass_/, '')}.desc`,
-      unlockClassLevel: 20,
+      unlockClassLevel: 40,
       abilityIds: extraSub1
         ? [spec.subclasses[1].abilityId, extraSub1]
         : [spec.subclasses[1].abilityId],

@@ -16,6 +16,7 @@ import { QUESTS } from './quests';
 import { RACES } from './races';
 import { RECIPES } from './recipes';
 import { REGIONS } from './regions';
+import { EQUIPMENT_SETS } from './sets';
 import { ACTIONS, MASTERIES, MILESTONES, PASSIVES, SKILLS } from './skills';
 import { STATIONS } from './stations';
 import { STRINGS_EN } from './strings/en';
@@ -28,6 +29,7 @@ import type {
   DialogueDef,
   DungeonDef,
   EnemyDef,
+  EquipmentSetDef,
   FactionDef,
   ItemDef,
   ItemTierDef,
@@ -68,6 +70,7 @@ export interface ContentBundle {
   materials: MaterialDef[];
   items: ItemDef[];
   tools: ToolDef[];
+  equipmentSets?: EquipmentSetDef[];
   shops: ShopDef[];
   stations: StationDef[];
   recipes: RecipeDef[];
@@ -102,6 +105,7 @@ export const SHIPPED_CONTENT_BUNDLE: ContentBundle = {
   materials: MATERIALS,
   items: ITEMS,
   tools: TOOLS,
+  equipmentSets: EQUIPMENT_SETS,
   shops: SHOPS,
   stations: STATIONS,
   recipes: RECIPES,

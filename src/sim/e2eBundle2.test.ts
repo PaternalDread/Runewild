@@ -139,7 +139,7 @@ describe('M12 E2E Integration, Performance Audit & Crash/Save Recovery', () => {
     // Unlock Auto-Equip Best & run it, plus Bulk-Sell junk
     state = dispatchIntent(state, { type: 'UNLOCK_AUTO_EQUIP_AUTOMATION' }).state;
     state = dispatchIntent(state, { type: 'AUTO_EQUIP_BEST_GEAR' }).state;
-    expect(state.characters[charId].equipment.weapon).not.toBeNull();
+    expect(state.characters[charId].equipment.main_hand).not.toBeNull();
 
     const junkItem = contentRegistry.items.get('item_charred_scraps');
     if (junkItem) {
@@ -249,9 +249,9 @@ describe('M12 E2E Integration, Performance Audit & Crash/Save Recovery', () => {
     state.characters[charId].skills.defense.level = 1;
     state.characters[charId].skills.constitution.level = 1;
     state.characters[charId].classLevels[state.characters[charId].classId].level = 1;
-    state.characters[charId].equipment.weapon = null;
+    state.characters[charId].equipment.main_hand = null;
     state.characters[charId].equipment.chest = null;
-    state.characters[charId].equipment.offhand = null;
+    state.characters[charId].equipment.off_hand = null;
     state.characters[charId].carriedGold = 200;
     state.characters[charId].inventory = state.characters[charId].inventory.filter(
       (i) => contentRegistry.items.get(i.itemId)?.kind !== 'consumable'

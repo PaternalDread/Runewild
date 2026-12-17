@@ -189,6 +189,8 @@ export function migrateV1ToV2(
     ...fallback.settings,
     ...(clone.settings ?? {}),
     autoCastEnabled: clone.settings?.autoCastEnabled ?? true,
+    autoCheckUpdates: clone.settings?.autoCheckUpdates ?? true,
+    devCheats: { ...(clone.settings?.devCheats ?? {}) },
     simSpeedMultiplier: Math.max(
       1,
       Math.min(20, Math.round(clone.settings?.simSpeedMultiplier ?? 1))
@@ -226,11 +228,19 @@ export function migrateV1ToV2(
     for (const sk of registry.skills.all()) {
       if (!ch.skills[sk.id]) {
         ch.skills[sk.id] = { level: 1, xp: 0 };
+      } else {
+        ch.skills[sk.id].level = Math.max(1, Math.min(500, Math.floor(ch.skills[sk.id].level || 1)));
       }
     }
     ch.classLevels = ch.classLevels ?? { [ch.classId]: { level: 1, xp: 0 } };
     if (!ch.classLevels[ch.classId]) {
       ch.classLevels[ch.classId] = { level: 1, xp: 0 };
+    }
+    for (const cid of Object.keys(ch.classLevels)) {
+      const rec = ch.classLevels[cid];
+      if (rec) {
+        rec.level = Math.max(1, Math.min(500, Math.floor(rec.level || 1)));
+      }
     }
     ch.factionReputation = {
       ...fallback.characters.char_primary.factionReputation,
@@ -247,6 +257,38 @@ export function migrateV1ToV2(
     ch.equipment = ch.equipment ?? {};
     ch.toolBelt = ch.toolBelt ?? {};
     ch.inventory = Array.isArray(ch.inventory) ? ch.inventory : [];
+
+    // Safe 0.6.0 -> 0.7.0 10-slot to 13-slot Equipment Migration (ZERO item loss)
+    const legacySlotPairs: [string, string][] = [
+      ['weapon', 'main_hand'],
+      ['offhand', 'off_hand'],
+      ['ring', 'ring_1'],
+      ['amulet', 'necklace'],
+      ['talisman', 'belt'],
+      ['hands', 'belt'],
+    ];
+    for (const [oldSlot, newSlot] of legacySlotPairs) {
+      const oldInst = ch.equipment[oldSlot];
+      if (oldInst !== undefined) {
+        delete ch.equipment[oldSlot];
+        if (oldInst) {
+          // Prefer item's canonical equipSlot if registered, else newSlot
+          const def = registry.items.get(oldInst.itemId);
+          const preferred = def?.equipSlot ?? newSlot;
+          if (!ch.equipment[preferred]) {
+            ch.equipment[preferred] = oldInst;
+          } else if (preferred === 'ring_1' && !ch.equipment.ring_2) {
+            ch.equipment.ring_2 = oldInst;
+          } else if (preferred === 'earring_1' && !ch.equipment.earring_2) {
+            ch.equipment.earring_2 = oldInst;
+          } else {
+            // Safely return to inventory (will spill to bank/overflow below if > 40)
+            ch.inventory.push(oldInst);
+          }
+        }
+      }
+    }
+
     ch.actionQueue = ch.actionQueue ?? [];
     ch.passiveSlots = ch.passiveSlots ?? fallback.characters.char_primary.passiveSlots;
     ch.unlockedPassiveIds = Array.isArray(ch.unlockedPassiveIds) ? ch.unlockedPassiveIds : [];

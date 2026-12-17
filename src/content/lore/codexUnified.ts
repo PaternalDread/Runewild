@@ -98,6 +98,19 @@ export function buildCodexInventoryLookup(
   return { carriedByItemId, bankByItemId };
 }
 
+function dedupeCrossLinks(links: CodexCrossLink[]): CodexCrossLink[] {
+  const seen = new Set<string>();
+  const out: CodexCrossLink[] = [];
+  for (let i = 0; i < links.length; i++) {
+    const link = links[i]!;
+    const key = `${link.category}::${link.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(link);
+  }
+  return out;
+}
+
 /**
  * Resolve optional lore overlay entry keyed by canonical entity ID (e.g. 'valeri' -> 'lore_race_valeri').
  */
@@ -327,7 +340,7 @@ export function buildUnifiedCodexEntries(
       entityId: sk.id,
       category: 'skills',
       title: registry.strings.t(sk.nameKey),
-      subtitle: `${sk.category} · Lv ${curLv}/120`,
+      subtitle: `${sk.category} · Lv ${curLv}/500`,
       imageKey: sk.imageKey,
       filterTag: sk.category,
       tierLabel: `Lv ${curLv}`,
@@ -338,14 +351,14 @@ export function buildUnifiedCodexEntries(
       tagline: `Mechanic: ${sk.mechanicType.replace(/_/g, ' ')}`,
       loreBody: registry.strings.t(sk.descriptionKey),
       quickStats: [
-        { label: 'Level', value: `${curLv} / 120` },
+        { label: 'Level', value: `${curLv} / 500` },
         { label: 'Base XP', value: String(sk.xpCurve.baseXp) },
         { label: 'Actions', value: String(actions.length) },
         { label: 'Passives', value: String(passives.length) },
         { label: 'Milestones', value: String(milestones.length) },
         { label: 'Synergies', value: String(sk.synergyEdges.length) },
       ],
-      relatedLinks,
+      relatedLinks: dedupeCrossLinks(relatedLinks),
     });
   }
 
@@ -426,28 +439,40 @@ export function buildUnifiedCodexEntries(
       }
     }
 
+    const itemSet = item.setId ? registry.sets.get(item.setId) : undefined;
+    const setLoreSuffix = itemSet
+      ? `\n\nEquipment Set: ${registry.strings.t(itemSet.nameKey)} (${itemSet.bonuses.map((b) => `${b.requiredPieces}pc: ${b.description}`).join(' | ')})`
+      : '';
+
     entries.push({
       id: item.id,
       entityId: item.id,
       category: 'materials',
       title: registry.strings.t(item.nameKey),
-      subtitle: mat
-        ? `${mat.ladder} · Ceiling: ${mat.maxItemTierCeiling}`
-        : `${item.kind}${item.equipSlot ? ` · ${item.equipSlot}` : ''}`,
+      subtitle: itemSet
+        ? `${registry.strings.t(itemSet.nameKey)} · ${item.equipSlot ?? item.kind}`
+        : mat
+          ? `${mat.ladder} · Ceiling: ${mat.maxItemTierCeiling}`
+          : `${item.kind}${item.equipSlot ? ` · ${item.equipSlot}` : ''}`,
       imageKey: item.imageKey,
-      filterTag: mat ? mat.ladder : item.kind,
-      tierLabel: mat ? mat.maxItemTierCeiling : item.kind,
+      filterTag: mat ? mat.ladder : itemSet ? 'set_gear' : item.kind,
+      tierLabel: mat ? mat.maxItemTierCeiling : itemSet ? `Band ${itemSet.progressionBand}` : item.kind,
       discovered: true,
       unread: unreadSet.has(item.id),
       pinned: pinnedSet.has(item.id),
       unlockHint: 'Gather, craft, or loot this item across Kaeldrin.',
-      tagline: mat ? `${mat.ladder.toUpperCase()} Ladder · Band Lv ${mat.levelBand[0]}–${mat.levelBand[1]}` : `${item.kind.toUpperCase()} · Base Value ${item.baseValue}g`,
-      loreBody: registry.strings.t(item.descriptionKey),
+      tagline: mat
+        ? `${mat.ladder.toUpperCase()} Ladder · Band Lv ${mat.levelBand[0]}–${mat.levelBand[1]}`
+        : itemSet
+          ? `SET PIECE · ${registry.strings.t(itemSet.nameKey)} · Base Value ${item.baseValue}g`
+          : `${item.kind.toUpperCase()} · Base Value ${item.baseValue}g`,
+      loreBody: `${registry.strings.t(item.descriptionKey)}${setLoreSuffix}`,
       quickStats: [
         { label: 'Carried Bag', value: String(carried) },
         { label: 'Shared Bank', value: String(bank) },
         { label: 'Total Owned', value: String(carried + bank) },
         { label: 'Base Value', value: `${item.baseValue}g` },
+        ...(itemSet ? [{ label: 'Equipment Set', value: registry.strings.t(itemSet.nameKey) }] : []),
         ...(mat ? [{ label: 'Tier Ceiling', value: mat.maxItemTierCeiling }] : []),
       ],
       relatedLinks,
@@ -710,5 +735,19 @@ export function buildUnifiedCodexEntries(
     });
   }
 
-  return entries;
+  // Final deduplication pass across all categories & cross-links so zero React duplicate keys can ever occur
+  const seenEntries = new Set<string>();
+  const deduped: CodexEntrySummary[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const entryKey = `${entry.category}::${entry.id}`;
+    if (seenEntries.has(entryKey)) continue;
+    seenEntries.add(entryKey);
+    if (entry.relatedLinks.length > 1) {
+      entry.relatedLinks = dedupeCrossLinks(entry.relatedLinks);
+    }
+    deduped.push(entry);
+  }
+
+  return deduped;
 }

@@ -48,7 +48,7 @@ export const CLASSES: ClassDef[] = [
         classId: 'warrior',
         nameKey: 'subclass.executioner.name',
         descriptionKey: 'subclass.executioner.desc',
-        unlockClassLevel: 20,
+        unlockClassLevel: 40,
         abilityIds: ['ab_executioner_guillotine', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_executioner],
         passiveModifiers: [
           { stat: 'critChancePct', op: 'add', value: 6 },
@@ -109,7 +109,7 @@ export const CLASSES: ClassDef[] = [
         classId: 'mage',
         nameKey: 'subclass.arcanist.name',
         descriptionKey: 'subclass.arcanist.desc',
-        unlockClassLevel: 20,
+        unlockClassLevel: 40,
         abilityIds: ['ab_arcanist_ley_surge', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_arcanist],
         passiveModifiers: [
           { stat: 'cooldownReductionPct', op: 'add', value: 10 },

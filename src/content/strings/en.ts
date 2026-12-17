@@ -11,6 +11,7 @@ import { MEGA_BATCH_2_RSS_STRINGS } from '../skills/megaBatch2RogueSocialSupport
 import { PART3A_STRINGS } from './part3aStrings';
 import { PART3B_STRINGS } from './part3bStrings';
 import { PART4A_STRINGS } from './part4aStrings';
+import { SET_STRINGS } from '../sets';
 
 export const STRINGS_EN: StringTable = {
   // 7 Item Tiers
@@ -493,5 +494,8 @@ export const STRINGS_EN: StringTable = {
   'quest.beyond_the_pale.name': 'Beyond the Pale (Chapter 3)',
   'quest.beyond_the_pale.desc':
     'Chart the Runewild Threshold and Umbra Reach to stabilize the outer ley-beacons and open the Procedural Infinite Frontier.',
+
+  // v0.7.0 Equipment Sets, Items & Recipes
+  ...SET_STRINGS,
 };
 

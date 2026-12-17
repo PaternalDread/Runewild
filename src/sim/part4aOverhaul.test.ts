@@ -128,12 +128,12 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     expect(getBrokenEffectivenessMult(intactChar.toolBelt.hammer)).toBe(1);
 
     // Drop weapon & tool durability to 0 (broken, NOT destroyed)
-    intactChar.equipment.weapon!.durability = 0;
+    intactChar.equipment.main_hand!.durability = 0;
     intactChar.toolBelt.hammer!.durability = 0;
 
-    expect(isItemBroken(intactChar.equipment.weapon)).toBe(true);
+    expect(isItemBroken(intactChar.equipment.main_hand)).toBe(true);
     expect(isItemBroken(intactChar.toolBelt.hammer)).toBe(true);
-    expect(getBrokenEffectivenessMult(intactChar.equipment.weapon)).toBeCloseTo(0.01, 4);
+    expect(getBrokenEffectivenessMult(intactChar.equipment.main_hand)).toBeCloseTo(0.01, 4);
     expect(getBrokenEffectivenessMult(intactChar.toolBelt.hammer)).toBeCloseTo(0.01, 4);
 
     const brokenStats = computeCharacterDerivedStats(intactChar, contentRegistry);
@@ -145,7 +145,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
       contentRegistry
     );
 
-    expect(intactChar.equipment.weapon).not.toBeNull();
+    expect(intactChar.equipment.main_hand).not.toBeNull();
     expect(intactChar.toolBelt.hammer).not.toBeNull();
     expect(brokenStats.effectiveAttackPower).toBeLessThan(intactStats.effectiveAttackPower);
     expect(brokenCombat.attack).toBeLessThan(intactCombat.attack);
@@ -157,7 +157,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
 
     state = dispatchIntent(state, {
       type: 'REPAIR_EQUIPPED_ITEM',
-      slot: 'weapon',
+      slot: 'main_hand',
       mode: 'workshop',
     }).state;
     state = dispatchIntent(state, {
@@ -167,8 +167,8 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     }).state;
 
     const repairedChar = state.characters[charId];
-    expect(repairedChar.equipment.weapon?.durability).toBe(
-      repairedChar.equipment.weapon?.maxDurability
+    expect(repairedChar.equipment.main_hand?.durability).toBe(
+      repairedChar.equipment.main_hand?.maxDurability
     );
     expect(repairedChar.toolBelt.hammer?.durability).toBe(
       repairedChar.toolBelt.hammer?.maxDurability
@@ -314,7 +314,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
       skipFirstRunModal: true,
     });
     const charId = state.activeCharacterId;
-    state.characters[charId].classLevels.warrior.level = 22;
+    state.characters[charId].classLevels.warrior.level = 40;
 
     const blockedRespec = dispatchIntent(state, { type: 'RESPEC_CLASS', classId: 'mage' });
     expect(blockedRespec.state.characters[charId].classId).toBe('warrior');
@@ -325,19 +325,22 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     }).state;
     expect(state.characters[charId].subclassId).toBe('subclass_vanguard');
 
-    addItemToInventory(state.sharedBank.items, 'item_class_change_rune', 2, contentRegistry);
+    addItemToInventory(state.sharedBank.items, 'item_class_change_rune', 1, contentRegistry);
     const goldBefore = state.characters[charId].carriedGold;
 
+    // v0.7.0: Subclass swapping is 100% FREE once unlocked (0 Runes, 0 gold)
     state = dispatchIntent(state, {
       type: 'CHANGE_SUBCLASS_WITH_RUNE',
       subclassId: 'subclass_executioner',
     }).state;
     expect(state.characters[charId].subclassId).toBe('subclass_executioner');
     expect(state.characters[charId].carriedGold).toBe(goldBefore);
+    expect(state.sharedBank.items.some((i) => i.itemId === 'item_class_change_rune')).toBe(true);
 
+    // Base Class respec still consumes 1 Class Change Rune
     state = dispatchIntent(state, { type: 'RESPEC_CLASS', classId: 'mage' }).state;
     expect(state.characters[charId].classId).toBe('mage');
-    expect(state.characters[charId].classLevels.warrior.level).toBe(22);
+    expect(state.characters[charId].classLevels.warrior.level).toBe(40);
     expect(state.sharedBank.items.some((i) => i.itemId === 'item_class_change_rune')).toBe(false);
   });
 
@@ -457,8 +460,8 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     });
     const charId = state.activeCharacterId;
 
-    state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 50 }).state;
-    expect(state.settings.simSpeedMultiplier).toBe(20);
+    state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 99 }).state;
+    expect(state.settings.simSpeedMultiplier).toBe(50);
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 0 }).state;
     expect(state.settings.simSpeedMultiplier).toBe(1);
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 12 }).state;

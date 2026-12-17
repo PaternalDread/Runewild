@@ -10,6 +10,7 @@ import type {
   DialogueDef,
   DungeonDef,
   EnemyDef,
+  EquipmentSetDef,
   FactionDef,
   ItemDef,
   ItemTierDef,
@@ -173,6 +174,13 @@ export interface ContentRegistry {
     get: (id: ContentId) => ToolDef | undefined;
     byType: (toolType: string) => readonly ToolDef[];
   };
+  readonly sets: {
+    all: () => readonly EquipmentSetDef[];
+    get: (id: ContentId) => EquipmentSetDef | undefined;
+    byClass: (classId: ContentId) => readonly EquipmentSetDef[];
+    bySkillCategory: (category: SkillCategory) => readonly EquipmentSetDef[];
+    byBand: (band: number) => readonly EquipmentSetDef[];
+  };
   readonly shops: {
     all: () => readonly ShopDef[];
     get: (id: ContentId) => ShopDef | undefined;
@@ -288,6 +296,7 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
   const materialsList = deepFreeze(structuredClone(bundle.materials));
   const itemsList = deepFreeze(structuredClone(bundle.items));
   const toolsList = deepFreeze(structuredClone(bundle.tools));
+  const setsList = deepFreeze(structuredClone(bundle.equipmentSets ?? []));
   const shopsList = deepFreeze(structuredClone(bundle.shops ?? []));
   const stationsList = deepFreeze(structuredClone(bundle.stations));
   const recipesList = deepFreeze(structuredClone(bundle.recipes));
@@ -321,6 +330,7 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
   const materialMap = indexById(materialsList);
   const itemMap = indexById(itemsList);
   const toolMap = indexById(toolsList);
+  const setMap = indexById(setsList);
   const shopMap = indexById(shopsList);
   const stationMap = indexById(stationsList);
   const recipeMap = indexById(recipesList);
@@ -371,6 +381,9 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
   const itemsByMaterialMap = groupBy(itemsList, (i) => i.materialId);
   const itemsByKindMap = groupBy(itemsList, (i) => i.kind);
   const toolsByTypeMap = groupBy(toolsList, (t) => t.toolType);
+  const setsByClassMap = groupBy(setsList, (s) => s.classId);
+  const setsByCategoryMap = groupBy(setsList, (s) => s.skillCategory);
+  const setsByBandMap = groupBy(setsList, (s) => String(s.progressionBand));
   const shopsByRegionMap = groupBy(shopsList, (s) => s.regionId);
   const recipesBySkillMap = groupBy(recipesList, (r) => r.skillId);
   const recipesByStationMap = groupBy(recipesList, (r) => r.stationReq?.stationId);
@@ -438,6 +451,13 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
       all: () => toolsList,
       get: (id) => toolMap.get(resolveId(id)),
       byType: (toolType) => toolsByTypeMap.get(toolType) ?? EMPTY_ARRAY,
+    },
+    sets: {
+      all: () => setsList,
+      get: (id) => setMap.get(resolveId(id)),
+      byClass: (classId) => setsByClassMap.get(resolveId(classId)) ?? EMPTY_ARRAY,
+      bySkillCategory: (category) => setsByCategoryMap.get(category) ?? EMPTY_ARRAY,
+      byBand: (band) => setsByBandMap.get(String(band)) ?? EMPTY_ARRAY,
     },
     shops: {
       all: () => shopsList,

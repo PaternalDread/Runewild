@@ -130,6 +130,13 @@ export function findEquippedToolDef(
   toolType: string,
   registry: ContentRegistry = contentRegistry
 ): ToolDef | undefined {
+  const equipTool = character.equipment.tool;
+  if (equipTool) {
+    const equipToolDef = getToolByItemId(registry, equipTool.itemId);
+    if (equipToolDef && equipToolDef.toolType === toolType) {
+      return equipToolDef;
+    }
+  }
   const inst = character.toolBelt[toolType];
   if (!inst) {
     return undefined;
@@ -143,6 +150,13 @@ export function findEquippedTool(
   toolType: string,
   registry: ContentRegistry = contentRegistry
 ): EquippedToolInfo | null {
+  const equipTool = character.equipment.tool;
+  if (equipTool) {
+    const equipToolDef = getToolByItemId(registry, equipTool.itemId);
+    if (equipToolDef && equipToolDef.toolType === toolType) {
+      return { instance: equipTool, toolDef: equipToolDef, isBroken: (equipTool.durability ?? 0) <= 0 };
+    }
+  }
   const inst = character.toolBelt[toolType];
   if (!inst) {
     return null;
@@ -166,9 +180,8 @@ export function getStationQsBonus(
 }
 
 /**
- * Unified Quality Score formula (Section 6.4):
- * QS = clamp((skill - req)/50, 0, 2.0) + mastery_lvl*0.01 + tool_tier*0.15 + station_tier*0.15
- *    + racial_bonus + class_bonus + luck/200 + milestone_qs_bonus + input_tier_bonus
+ * Unified Quality Score formula (Section 6.4, extended smoothly to Lv 500):
+ * Base skill margin up to +2.0 for (skill - req)/50, plus gentle +0.005/level bonus beyond +100 margin up to +3.5 at Lv 500.
  */
 export function computeQualityScoreFast(
   skillLevel: number,
@@ -182,8 +195,15 @@ export function computeQualityScoreFast(
   milestoneQsBonus: number,
   avgInputTierRank: number
 ): number {
-  const diff = (skillLevel - levelReq) / 50;
-  const skillMargin = diff <= 0 ? 0 : diff >= 2.0 ? 2.0 : diff;
+  const rawDiff = skillLevel - levelReq;
+  let skillMargin = 0;
+  if (rawDiff > 0) {
+    if (rawDiff <= 100) {
+      skillMargin = rawDiff / 50;
+    } else {
+      skillMargin = Math.min(3.5, 2.0 + (rawDiff - 100) * 0.004);
+    }
+  }
   const masteryPart = effectiveMasteryLevel > 0 ? effectiveMasteryLevel * 0.01 : 0;
   const toolPart = toolTier > 0 ? toolTier * 0.15 : 0;
   const stationPart = stationTier > 0 ? stationTier * 0.15 : 0;

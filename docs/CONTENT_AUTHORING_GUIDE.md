@@ -1,6 +1,6 @@
 # Runewild Content Authoring Guide
 
-Runewild (`v0.6.0-final`) is **strictly data-driven**: all 150 skills, actions, Phase 0 mechanics, 96 materials (8 ladders × 12 tiers), items, crafting recipes, workshop stations, passives, 10 races, 20 classes (40 subclasses), 200 race×class synergies, enemies, dungeons, 10 factions, 10 Anchor regions, NPCs, dialogues, quests, lore entries, and achievements are authored as typed content modules under `src/content/**` and compiled into the immutable `ContentRegistry`.
+Runewild (`v0.7.0-final`) is **strictly data-driven**: all 150 skills (Level Cap 500), actions, Phase 0 mechanics, 96 materials (8 ladders × 12 tiers), 113 modular Equipment Sets (across 13 canonical slots), 785 crafting recipes, workshop stations, passives, 10 races, 20 classes (40 subclasses, Lv 20/40 free swap), 200 race×class synergies, enemies, dungeons, 10 factions, 10 Anchor regions, NPCs, dialogues, quests, lore entries, and achievements are authored as typed content modules under `src/content/**` and compiled into the immutable `ContentRegistry`.
 
 Every content change is validated at build/CI time by the Content Linter (`npm run lint:content`) and automatically surfaces in the **3-Pane Master Lore Codex** without duplicating any game data.
 
@@ -20,6 +20,7 @@ Every content change is validated at build/CI time by the Content Linter (`npm r
    - Enemy `attackIntervalTicks` must be an integer multiple of `6` (`>= 6`), and UI must never expose enemy cooldown/intent telegraphs.
    - Faction Tokens are tracked **per character** (`character.factionTokens`), never account-wide.
    - Frontier factions obey geographical Lore Bible constraints in `src/sim/frontier.ts` (`LORE_COHERENT_FACTIONS_BY_SECTOR`).
+   - All equipment & tool items must use one of the **13 canonical slots** (`main_hand`, `off_hand`, `head`, `chest`, `legs`, `feet`, `ring_1`, `ring_2`, `earring_1`, `earring_2`, `necklace`, `belt`, `tool`) and must be **100% obtainable** (0 orphaned gear/tools — backed by at least one acyclic recipe, loot table, Band 1–5 risk/reward drop pool, vendor, or quest reward).
 
 ---
 
@@ -71,6 +72,15 @@ In `src/content/lore/part4aLore.ts` (or a new lore module wired into `src/conten
 - **Factions** (`src/content/world/part4aFactions.ts`): Define `ranks`, `relationships`, `philosophyKey`, `disposition`, and vendor offers in `src/sim/factions.ts`.
 - **Quests & NPCs** (`src/content/quests/part4aQuests.ts`): Reference valid `giverNpcId`, `objectives`, `rewards`, and optional `worldStateEffects` (such as `anchor_spine_complete` or `beyond_the_pale_complete`).
 - **Frontier Geography Rules** (`src/sim/frontier.ts`): When adding new factions or biomes, update `FRONTIER_SECTOR_CONFIGS` and `LORE_COHERENT_FACTIONS_BY_SECTOR` so generated territories stay lore-coherent.
+
+---
+
+## Worked Example 5: Adding an Equipment Set (`src/content/sets/index.ts`)
+
+1. Choose an `archetypeTag` (`weapon_2h`, `weapon_pair`, `armor_4pc`, `jewelry_6pc`, `skill_category_hybrid`, `subclass_armor`, or `generic_filler`) and a `progressionBand` (`1`–`5`).
+2. Author each piece as an `ItemDef` with `setId`, canonical `equipSlot`, and optional `isTwoHanded`, `classId`, `subclassId`, or `skillCategoryTag`.
+3. Add an acyclic crafting recipe (using strictly raw/refined materials so Kahn's DAG sort remains cycle-free) and register the item in `SET_DROP_POOLS_BY_BAND[band]` so harder content yields higher-band, higher-tier drops.
+4. Register the `EquipmentSetDef` with `bonuses` (`1pc`, `2pc`, `4pc`, `6pc`, or `11pc` with `requiresMatchingTool: true` for Skill Category Hybrids), add strings to `SET_STRINGS`, and append all new item, recipe, and set IDs to `src/content/id-manifest.lock.json`.
 
 ---
 

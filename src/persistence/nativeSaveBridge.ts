@@ -5,6 +5,25 @@ import {
   type StorageLike,
 } from './atomicSave';
 
+export type DesktopUpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'up_to_date'
+  | 'offline_or_error'
+  | 'unsupported';
+
+export interface DesktopUpdateStatus {
+  state: DesktopUpdateState;
+  currentVersion: string;
+  availableVersion?: string;
+  progressPct?: number;
+  releaseNotes?: string;
+  message: string;
+}
+
 export interface RunewildDesktopBridge {
   platform: string;
   readSaveKeySync?: (key: string) => string | null;
@@ -12,6 +31,12 @@ export interface RunewildDesktopBridge {
   removeSaveKeySync?: (key: string) => boolean;
   mirrorSaveKey?: (key: string, value: string) => Promise<boolean>;
   toggleFullscreen?: () => Promise<boolean>;
+  getAppVersion?: () => Promise<string>;
+  getUpdateStatus?: () => Promise<DesktopUpdateStatus>;
+  checkForUpdates?: () => Promise<DesktopUpdateStatus>;
+  installUpdate?: () => Promise<boolean>;
+  openReleasesPage?: () => Promise<boolean>;
+  onUpdateStatus?: (callback: (status: DesktopUpdateStatus) => void) => () => void;
 }
 
 declare global {

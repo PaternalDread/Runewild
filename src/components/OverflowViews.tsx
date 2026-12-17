@@ -16,13 +16,11 @@ import {
   Moon,
   Pause,
   Play,
-  RotateCcw,
   Save,
   ScrollText,
   Settings as SettingsIcon,
   Shield,
   Sparkles,
-  StepForward,
   Sun,
   Swords,
   Terminal,
@@ -32,27 +30,24 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { ASSET_MANIFEST } from '../assets/manifest';
 import { isHapticsSupported, soundEngine, triggerHaptic } from '../audio/soundEngine';
 import { AssetCrest } from './AssetCrest';
+import { DevToolsPanel } from './DevToolsPanel';
 import { EndgameView } from './EndgameView';
 import { InteractiveWorldMap } from './InteractiveWorldMap';
 import { MasterLoreCodex, type CodexNavigationTarget } from './MasterLoreCodex';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
+import { UpdatesPanel } from './UpdatesPanel';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import type { SaveMetaIndex } from '../persistence/atomicSave';
 import { contentRegistry } from '../registry/contentRegistry';
-import { formatLintIssue, lintContentBundle } from '../registry/linter';
-import { formatTicksDuration } from '../sim/clock';
+import { lintContentBundle } from '../registry/linter';
 import { getFactionRankInfo, getFactionVendorOffers } from '../sim/factions';
-import { ALL_ITEM_TIERS } from '../sim/inventoryRules';
-import { OFFLINE_MAX_TICKS } from '../sim/offlineSummary';
 import type {
   CharacterState,
   ContentId,
   GameIntent,
-  ItemTierId,
   SaveState,
   SettingsState,
   SimEvent,
@@ -729,6 +724,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   saveState,
+  activeChar,
   isDark,
   onToggleTheme,
   isRunning,
@@ -749,18 +745,9 @@ export function SettingsView({
   const [confirmingImport, setConfirmingImport] = useState(false);
   const [exportPreview, setExportPreview] = useState('');
   const [devToolsOpen, setDevToolsOpen] = useState(false);
-  const [devSpawnItemId, setDevSpawnItemId] = useState<ContentId>('item_class_change_rune');
-  const [devSpawnTier, setDevSpawnTier] = useState<ItemTierId>('common');
-  const [devSpawnQty, setDevSpawnQty] = useState<string>('5');
-  const [devSkillId, setDevSkillId] = useState<ContentId>('woodcutting');
-  const [devSkillLevel, setDevSkillLevel] = useState<string>('25');
-  const [devAllSkillsLevel, setDevAllSkillsLevel] = useState<string>('50');
 
-  const allItems = useMemo(() => contentRegistry.items.all(), []);
-  const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const settings = saveState.settings;
   const hapticsSupported = isHapticsSupported();
-  const simSpeed = Math.max(1, Math.min(20, Math.floor(settings.simSpeedMultiplier ?? 1)));
 
   const patchSettings = (patch: Partial<SettingsState>) => {
     sendIntent({ type: 'UPDATE_SETTINGS', patch });
@@ -1275,7 +1262,10 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Collapsible Developer Tools (Collapsed by Default — All Dev/Debug Chrome Lives Here) */}
+      {/* PC Auto-Update & Release Channel Panel */}
+      <UpdatesPanel settings={settings} onPatchSettings={patchSettings} />
+
+      {/* Collapsible Developer Tools (Collapsed by Default — All Dev/Cheat Chrome Lives Here) */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
         <button
           type="button"
@@ -1288,7 +1278,7 @@ export function SettingsView({
             <div>
               <div className="text-sm font-bold">Developer Tools</div>
               <div className="text-xs text-[var(--text-secondary)]">
-                Time-step simulation, offline fast-forward, PRNG state, linter &amp; diagnostics
+                8-section cheat &amp; sandbox suite: Simulation, Character, Currencies, Items &amp; Sets, Unlocks, Combat/World, Skills (Lv 500) &amp; Diagnostics
               </div>
             </div>
           </div>
@@ -1300,299 +1290,17 @@ export function SettingsView({
         </button>
 
         {devToolsOpen && (
-          <div className="p-4 sm:p-5 border-t border-[var(--border-hairline)] space-y-4">
-            {/* Dev Simulation Speed Slider (1x - 20x — Req #15) */}
-            <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-3.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[var(--accent-gold)]">
-                  Simulation Speed Multiplier (1× – 20×)
-                </span>
-                <div className="flex items-center gap-2 font-mono-num">
-                  <strong className="text-sm text-[var(--accent-gold)]">{simSpeed}×</strong>
-                  <button
-                    type="button"
-                    onClick={() => sendIntent({ type: 'SET_SIM_SPEED', multiplier: 1 })}
-                    className="min-h-[28px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px]"
-                  >
-                    Reset 1×
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                aria-label="Simulation Speed Multiplier"
-                min={1}
-                max={20}
-                step={1}
-                value={simSpeed}
-                onChange={(e) =>
-                  sendIntent({ type: 'SET_SIM_SPEED', multiplier: Number(e.target.value) })
-                }
-                className="w-full accent-[var(--accent-gold)]"
-              />
-            </div>
-
-            {/* Dev Spawn Item & Set Skill Level Cheats (Req #15) */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 text-xs">
-                <div className="font-semibold text-[var(--text-secondary)]">
-                  Spawn Item Cheat (Direct to Bag / Overflow)
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    aria-label="Dev spawn item"
-                    value={devSpawnItemId}
-                    onChange={(e) => setDevSpawnItemId(e.target.value)}
-                    className="flex-1 min-w-[140px] min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs"
-                  >
-                    {allItems.map((it) => (
-                      <option key={it.id} value={it.id}>
-                        {contentRegistry.strings.t(it.nameKey)}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Dev spawn tier"
-                    value={devSpawnTier}
-                    onChange={(e) => setDevSpawnTier(e.target.value as ItemTierId)}
-                    className="min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs capitalize"
-                  >
-                    {ALL_ITEM_TIERS.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    aria-label="Dev spawn quantity"
-                    value={devSpawnQty}
-                    onChange={(e) => setDevSpawnQty(e.target.value)}
-                    className="w-20 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendIntent({
-                        type: 'DEV_SPAWN_ITEM',
-                        itemId: devSpawnItemId,
-                        tier: devSpawnTier,
-                        quantity: Math.max(1, Math.floor(Number(devSpawnQty) || 1)),
-                      })
-                    }
-                    className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
-                  >
-                    Spawn
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 text-xs">
-                <div className="font-semibold text-[var(--text-secondary)]">
-                  Set Skill Level Cheats (1–120)
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    aria-label="Dev target skill"
-                    value={devSkillId}
-                    onChange={(e) => setDevSkillId(e.target.value)}
-                    className="flex-1 min-w-[130px] min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs"
-                  >
-                    {allSkills.map((sk) => (
-                      <option key={sk.id} value={sk.id}>
-                        {contentRegistry.strings.t(sk.nameKey)}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    aria-label="Dev skill level"
-                    value={devSkillLevel}
-                    onChange={(e) => setDevSkillLevel(e.target.value)}
-                    className="w-18 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendIntent({
-                        type: 'DEV_SET_SKILL_LEVEL',
-                        skillId: devSkillId,
-                        level: Math.max(1, Math.min(120, Math.floor(Number(devSkillLevel) || 1))),
-                      })
-                    }
-                    className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
-                  >
-                    Set Skill
-                  </button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
-                  <span className="text-[11px] text-[var(--text-secondary)]">All 150 Skills:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    aria-label="Dev all skills level"
-                    value={devAllSkillsLevel}
-                    onChange={(e) => setDevAllSkillsLevel(e.target.value)}
-                    className="w-18 min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendIntent({
-                        type: 'DEV_SET_ALL_SKILLS_LEVEL',
-                        level: Math.max(1, Math.min(120, Math.floor(Number(devAllSkillsLevel) || 1))),
-                      })
-                    }
-                    className="min-h-[32px] px-3 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] font-bold"
-                  >
-                    Set All Skills
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Simulation Stepping & Offline Fast-Forward */}
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                Tick Stepping &amp; Fast-Forward
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => onStepTicks(1)}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-mono-num flex items-center gap-1"
-                >
-                  <StepForward className="h-3.5 w-3.5" /> +1t
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStepTicks(10)}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-mono-num"
-                >
-                  +10t (1s)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStepTicks(600)}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-mono-num"
-                >
-                  +1m (600t)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSimulateOffline(36_000)}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-xs font-mono-num font-semibold"
-                >
-                  +1h Offline
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSimulateOffline(216_000)}
-                  className="min-h-[40px] px-3 rounded-xl border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-xs font-mono-num font-semibold"
-                >
-                  +6h Offline
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSimulateOffline(OFFLINE_MAX_TICKS)}
-                  className="min-h-[40px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-mono-num font-bold"
-                >
-                  +48h Offline
-                </button>
-              </div>
-            </div>
-
-            {/* Reset & Save Wipe */}
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={onResetSeed}
-                className="min-h-[40px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold flex items-center gap-1.5"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Seed
-              </button>
-              <button
-                type="button"
-                onClick={onNewSave}
-                className="min-h-[40px] px-3.5 rounded-xl border border-red-500/40 bg-red-500/12 text-red-300 text-xs font-semibold"
-              >
-                New Save (Trigger First-Run Creation)
-              </button>
-            </div>
-
-            {/* PRNG & Clock Diagnostics */}
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-xs font-mono-num space-y-1">
-              <div>
-                Tick: {saveState.totalTicks} ({formatTicksDuration(saveState.totalTicks)}) · Day{' '}
-                {saveState.world.inWorldDay}
-              </div>
-              <div>
-                PRNG: 0x
-                {saveState.rngState
-                  .map((n) => (n >>> 0).toString(16).padStart(8, '0').toUpperCase())
-                  .join(':')} · Schema v{saveState.schemaVersion}
-              </div>
-              {lintReport && (
-                <div>
-                  Content Linter: {lintReport.ok ? 'OK' : 'FAILED'} · {lintReport.issues.length}{' '}
-                  issues ({lintReport.stats.recipes} recipes, {lintReport.stats.items} items,{' '}
-                  {lintReport.stats.dagNodes} DAG nodes)
-                </div>
-              )}
-              {lintReport && lintReport.issues.length > 0 && (
-                <div className="text-red-300">
-                  {lintReport.issues.map(formatLintIssue).join(' | ')}
-                </div>
-              )}
-            </div>
-
-            {/* Asset Manifest Preview */}
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                Asset Manifest ({Object.keys(ASSET_MANIFEST).length} entries)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {Object.values(ASSET_MANIFEST)
-                  .slice(0, 8)
-                  .map((entry) => (
-                    <div
-                      key={entry.imageKey}
-                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 flex items-center gap-2 text-[11px]"
-                    >
-                      <AssetCrest imageKey={entry.imageKey} alt={entry.label} sizeClass="w-7 h-7" />
-                      <span className="font-mono-num">{entry.imageKey}</span>
-                    </div>
-                  ))}
-              </div>
-            </div>
-
-            {/* Raw Simulation Event Stream */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                Simulation Event Stream ({eventLog.length})
-              </div>
-              <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-                {eventLog.length === 0 ? (
-                  <p className="text-xs text-[var(--text-secondary)]">No recent events.</p>
-                ) : (
-                  eventLog.slice(0, 30).map((ev, i) => (
-                    <div
-                      key={`${ev.type}_${i}`}
-                      className="text-[11px] font-mono-num rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 border border-[var(--border-hairline)] truncate"
-                    >
-                      {JSON.stringify(ev)}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
+          <DevToolsPanel
+            saveState={saveState}
+            activeChar={activeChar}
+            sendIntent={sendIntent}
+            onStepTicks={onStepTicks}
+            onSimulateOffline={onSimulateOffline}
+            onResetSeed={onResetSeed}
+            onNewSave={onNewSave}
+            eventLog={eventLog}
+            lintReport={lintReport}
+          />
         )}
       </section>
     </div>

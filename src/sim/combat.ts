@@ -19,6 +19,8 @@ import {
 import { nextFloatInPlace, nextIntInPlace } from './rng';
 import { checkMilestonesForSkill } from './skills';
 import { applyXpGainInPlace, xpForLevel } from './xp';
+import { calculateActiveSetBonuses } from './equipmentSets';
+import { SET_DROP_POOLS_BY_BAND } from '../content/sets';
 import {
   computeActiveEventBonuses,
   getAccountLevelBonuses,
@@ -227,7 +229,7 @@ export function computeCombatDerivedStats(
   for (let i = 0; i < EQUIP_SLOTS.length; i++) {
     const slot = EQUIP_SLOTS[i];
     // Lycanth Feral Shift disables weapon & shield slots while active, substituting natural claws/bite
-    if (feralShiftActive && (slot === 'weapon' || slot === 'offhand')) continue;
+    if (feralShiftActive && (slot === 'main_hand' || slot === 'off_hand')) continue;
     const inst = character.equipment[slot];
     if (!inst) continue;
     const itemDef = registry.items.get(inst.itemId);
@@ -264,15 +266,22 @@ export function computeCombatDerivedStats(
     bonusStrength += 10 + Math.round(strengthLv * 0.5);
   }
 
-  const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp;
-  const attack = attackLv + bonusAttack + rcBonus.attack;
-  const strength = strengthLv + bonusStrength + rcBonus.strength;
-  const defense = defenseLv + bonusDefense + rcBonus.defense;
-  let armor = bonusArmor + rcBonus.armor;
-  const magicPower = bonusMagic + rcBonus.magicPower;
-  const luck = bonusLuck + rcBonus.luck;
+  const activeSetBonuses = calculateActiveSetBonuses(
+    character.equipment,
+    registry,
+    character.toolBelt
+  );
+  const setCs = activeSetBonuses.combatStats;
 
-  const weaponInst = feralShiftActive ? null : character.equipment.weapon;
+  const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp + setCs.maxHp;
+  const attack = attackLv + bonusAttack + rcBonus.attack + setCs.attack;
+  const strength = strengthLv + bonusStrength + rcBonus.strength + setCs.strength;
+  const defense = defenseLv + bonusDefense + rcBonus.defense + setCs.defense;
+  let armor = bonusArmor + rcBonus.armor + setCs.armor;
+  const magicPower = bonusMagic + rcBonus.magicPower + setCs.magicPower;
+  const luck = bonusLuck + rcBonus.luck + setCs.luck;
+
+  const weaponInst = feralShiftActive ? null : character.equipment.main_hand;
   const weaponDef = weaponInst ? registry.items.get(weaponInst.itemId) : undefined;
   const weaponBroken =
     !!weaponInst &&
@@ -288,17 +297,17 @@ export function computeCombatDerivedStats(
 
   let accuracy = 65 + attack * 1.4 + rcBonus.accuracyPct + accuracyBonus;
   let evasion = 5 + defense * 0.7 + rcBonus.evasionPct + evasionBonus;
-  let critChancePct = 5 + luck * 0.25 + rcBonus.critChancePct + critBonus;
-  const critDamageMult = 1.5 + rcBonus.critDamageMult;
-  let blockPct = rcBonus.blockPct;
-  const cooldownReductionPct = rcBonus.cooldownReductionPct + cdrBonus;
-  const lifestealPct = rcBonus.lifestealPct + lifestealBonus;
-  let damageMultPct = weaponBroken ? -99 : 0;
+  let critChancePct = 5 + luck * 0.25 + rcBonus.critChancePct + critBonus + setCs.critChancePct;
+  const critDamageMult = 1.5 + rcBonus.critDamageMult + setCs.critDamageMult;
+  let blockPct = rcBonus.blockPct + setCs.blockPct;
+  const cooldownReductionPct = rcBonus.cooldownReductionPct + cdrBonus + setCs.cooldownReductionPct;
+  const lifestealPct = rcBonus.lifestealPct + lifestealBonus + setCs.lifestealPct;
+  let damageMultPct = (weaponBroken ? -99 : 0) + setCs.allDamagePct;
   let attackIntervalTicks = weaponDef?.combatStyle === 'magic' || classDef?.category === 'magic' ? 12 : 18;
   let stunned = false;
   let stunImmune = false;
 
-  const offhandInst = feralShiftActive ? null : character.equipment.offhand;
+  const offhandInst = feralShiftActive ? null : character.equipment.off_hand;
   const offhandDef = offhandInst ? registry.items.get(offhandInst.itemId) : undefined;
   const offhandBroken =
     !!offhandInst &&
@@ -616,6 +625,85 @@ function rollLootEntryTier(
   return boosted?.id ?? baseTier;
 }
 
+export interface RiskRewardDropResult {
+  itemId: ContentId;
+  tier: ItemTierId;
+  band: 1 | 2 | 3 | 4 | 5;
+  difficultyScore: number;
+}
+
+/**
+ * Pure deterministic risk/reward gear drop resolver.
+ * Harder content (higher Region levelBand, deeper Frontier ring, higher World Tier,
+ * deeper Infinite Dungeon floor, Elite/Boss enemy tier) maps to strictly higher
+ * progression bands (1..5) and higher item tier distributions.
+ */
+export function resolveRiskRewardGearDrop(params: {
+  region?: RegionDef;
+  enemy?: EnemyDef;
+  worldTier: number;
+  infiniteFloor: number;
+  rng: RngStateTuple;
+  forceTranscendent?: boolean;
+  registry?: ContentRegistry;
+}): RiskRewardDropResult | null {
+  const { region, enemy, worldTier, infiniteFloor, rng, forceTranscendent } = params;
+
+  const isBoss =
+    enemy?.tier === 'boss' || enemy?.tier === 'world_boss';
+  const isElite = enemy?.tier === 'elite';
+
+  // Drop rate scales with encounter danger (guaranteed on boss/world_boss/infinite floor)
+  const dropChance =
+    isBoss || infiniteFloor > 0 ? 1.0 : isElite ? 0.25 : 0.06;
+  if (dropChance < 1 && nextFloatInPlace(rng) >= dropChance) {
+    return null;
+  }
+
+  const regionMaxLv = region?.levelBand?.[1] ?? enemy?.level ?? 15;
+  const ringDepth = region?.frontierMeta?.ringDepth ?? 0;
+  const wtBonus = Math.max(0, worldTier - 1) * 35;
+  const floorBonus = Math.max(0, infiniteFloor) * 14;
+  const ringBonus = ringDepth * 22;
+  const roleBonus = isBoss ? 55 : isElite ? 20 : 0;
+
+  const difficultyScore = regionMaxLv + ringBonus + wtBonus + floorBonus + roleBonus;
+
+  let band: 1 | 2 | 3 | 4 | 5 = 1;
+  if (difficultyScore >= 360) band = 5;
+  else if (difficultyScore >= 240) band = 4;
+  else if (difficultyScore >= 140) band = 3;
+  else if (difficultyScore >= 60) band = 2;
+  else band = 1;
+
+  const pool = SET_DROP_POOLS_BY_BAND[band];
+  if (!pool || pool.length === 0) return null;
+
+  const pickedIdx = nextIntInPlace(rng, 0, pool.length - 1);
+  const itemId = pool[pickedIdx] ?? pool[0];
+
+  let tier: ItemTierId;
+  if (forceTranscendent) {
+    tier = 'transcendent';
+  } else {
+    const r = nextFloatInPlace(rng);
+    if (band === 1) {
+      tier = r < 0.5 ? 'common' : r < 0.85 ? 'uncommon' : 'rare';
+    } else if (band === 2) {
+      tier = r < 0.4 ? 'uncommon' : r < 0.85 ? 'rare' : 'epic';
+    } else if (band === 3) {
+      tier = r < 0.45 ? 'rare' : r < 0.9 ? 'epic' : 'artifact';
+    } else if (band === 4) {
+      tier = r < 0.4 ? 'epic' : r < 0.88 ? 'artifact' : 'transcendent';
+    } else {
+      // Band 5 pinnacle content (deep Frontier, WT8+, high Infinite floors, World Bosses)
+      tier = r < 0.2 ? 'epic' : r < 0.7 ? 'artifact' : 'transcendent';
+    }
+  }
+
+  return { itemId, tier, band, difficultyScore };
+}
+
 function grantLootFromTable(params: {
   state: SaveState;
   table: LootTableDef;
@@ -645,7 +733,9 @@ function grantLootFromTable(params: {
     const rawQty =
       entry.minQty === entry.maxQty ? entry.minQty : nextIntInPlace(rng, entry.minQty, entry.maxQty);
     const qty = Math.max(1, Math.round(rawQty * Math.max(0.4, lootMult)));
-    const tier = rollLootEntryTier(entry.tierRange, rng, registry, totalTierBoost);
+    const tier: ItemTierId = state.settings.devCheats?.forceTranscendent
+      ? 'transcendent'
+      : rollLootEntryTier(entry.tierRange, rng, registry, totalTierBoost);
     const routed = routeItemWithSpillover({
       state,
       character,
@@ -724,6 +814,42 @@ function grantLootFromTable(params: {
           }
         }
       }
+    }
+  }
+
+  // Risk/Reward Bonus Equipment Set Drop Scaling (Higher Region/Frontier Ring/WT/Infinite Floor/Boss = Higher Band & Tier!)
+  const enemyDef = registry.enemies.get(cs.enemyId);
+  const regionDef = getRegionById(cs.regionId, state.world, registry);
+  const bonusDrop = resolveRiskRewardGearDrop({
+    region: regionDef,
+    enemy: enemyDef,
+    worldTier: account.activeWorldTier ?? 1,
+    infiniteFloor: cs.infiniteDungeonRun?.floor ?? 0,
+    rng,
+    forceTranscendent: Boolean(state.settings.devCheats?.forceTranscendent),
+    registry,
+  });
+  if (bonusDrop) {
+    const routed = routeItemWithSpillover({
+      state,
+      character,
+      spec: { itemId: bonusDrop.itemId, tier: bonusDrop.tier, quantity: 1 },
+      source: 'combat',
+      registry,
+      events,
+      emitDetailed,
+    });
+    if (routed.toCarried > 0 || routed.toBank > 0) {
+      droppedGearOrTool = true;
+    }
+    if (emitDetailed && routed.autoDiscarded === 0) {
+      events.push({
+        type: 'LOOT_DROPPED',
+        characterId: character.id,
+        itemId: bonusDrop.itemId,
+        tier: bonusDrop.tier,
+        quantity: 1,
+      });
     }
   }
 
@@ -1433,30 +1559,34 @@ function executePlayerAbilityInCombat(params: {
   const { state, ability, character, account, cs, enemy, rng, registry, events, currentTick, emitDetailed } =
     params;
 
-  if ((cs.abilityCooldowns[ability.id] ?? 0) > 0) return false;
+  const cheats = state?.settings.devCheats;
+  if (!cheats?.noCooldowns && (cs.abilityCooldowns[ability.id] ?? 0) > 0) return false;
   if (
+    !cheats?.noCooldowns &&
     ONCE_PER_COMBAT_ABILITIES.has(ability.id) &&
     cs.usedOncePerCombatAbilityIds?.includes(ability.id)
   ) {
     return false;
   }
   const currentDay = state?.world.inWorldDay ?? 1;
-  if (ability.id === 'ab_vaelborn_pact' && character.pactUsedDay === currentDay) {
+  if (!cheats?.noCooldowns && ability.id === 'ab_vaelborn_pact' && character.pactUsedDay === currentDay) {
     return false;
   }
   const stats = computeCombatDerivedStats(character, registry);
   if (stats.stunned) return false;
 
-  for (const cost of ability.resourceCost) {
-    if ((character.resources[cost.resourceId] ?? 0) < cost.amount) {
-      return false;
+  if (!cheats?.infiniteResources) {
+    for (const cost of ability.resourceCost) {
+      if ((character.resources[cost.resourceId] ?? 0) < cost.amount) {
+        return false;
+      }
     }
-  }
-  for (const cost of ability.resourceCost) {
-    character.resources[cost.resourceId] = Math.max(
-      0,
-      (character.resources[cost.resourceId] ?? 0) - cost.amount
-    );
+    for (const cost of ability.resourceCost) {
+      character.resources[cost.resourceId] = Math.max(
+        0,
+        (character.resources[cost.resourceId] ?? 0) - cost.amount
+      );
+    }
   }
 
   if (ONCE_PER_COMBAT_ABILITIES.has(ability.id)) {
@@ -1467,8 +1597,32 @@ function executePlayerAbilityInCombat(params: {
   }
   if (ability.id === 'ab_vaelborn_pact') {
     character.pactUsedDay = currentDay;
-    const hpCost = Math.max(1, Math.round(character.hp * 0.15));
-    character.hp = Math.max(1, character.hp - hpCost);
+    if (!cheats?.godMode) {
+      const hpCost = Math.max(1, Math.round(character.hp * 0.15));
+      character.hp = Math.max(1, character.hp - hpCost);
+    }
+  }
+
+  // Check active Subclass Armor Set ability boost if this ability belongs to the character's active subclass
+  const activeSetSummary = calculateActiveSetBonuses(
+    character.equipment,
+    registry,
+    character.toolBelt
+  );
+  let subBoostDmgPct = 0;
+  let subBoostCdrPct = 0;
+  let subBoostHealPct = 0;
+  if (character.subclassId) {
+    const classDef = registry.classes.get(character.classId);
+    const subDef = classDef?.subclasses.find((s) => s.id === character.subclassId);
+    if (subDef && subDef.abilityIds.includes(ability.id)) {
+      const boost = activeSetSummary.subclassAbilityBoosts[character.subclassId];
+      if (boost) {
+        subBoostDmgPct = boost.damageMultPct;
+        subBoostCdrPct = boost.cooldownReductionPct;
+        subBoostHealPct = boost.healMultPct;
+      }
+    }
   }
 
   // Vaelborn Rift Affinity: -20% cooldown on shadow/dark/pact abilities
@@ -1480,14 +1634,16 @@ function executePlayerAbilityInCombat(params: {
   const riftCdrPct = isDarkAbility
     ? getRacialRuleValue(character, 'rift_affinity', 'darkCooldownReductionPct', registry)
     : 0;
-  const cdrScale = Math.max(0.4, 1 - (stats.cooldownReductionPct + riftCdrPct) / 100);
-  cs.abilityCooldowns[ability.id] = Math.max(10, Math.round((ability.cooldownTicks * cdrScale) / 10) * 10);
+  const cdrScale = Math.max(0.35, 1 - (stats.cooldownReductionPct + riftCdrPct + subBoostCdrPct) / 100);
+  cs.abilityCooldowns[ability.id] = cheats?.noCooldowns
+    ? 0
+    : Math.max(10, Math.round((ability.cooldownTicks * cdrScale) / 10) * 10);
 
   let dmgDealt = 0;
   let healed = 0;
 
   if (ability.healCoeff && ability.healCoeff > 0) {
-    healed = Math.max(1, Math.round(stats.maxHp * ability.healCoeff));
+    healed = Math.max(1, Math.round(stats.maxHp * ability.healCoeff * (1 + subBoostHealPct / 100)));
     character.hp = Math.min(stats.maxHp, character.hp + healed);
   }
 
@@ -1531,7 +1687,7 @@ function executePlayerAbilityInCombat(params: {
     const rawDamage =
       (8 + rawStat) *
       ability.damageCoeff *
-      (1 + stats.damageMultPct / 100) *
+      (1 + (stats.damageMultPct + subBoostDmgPct) / 100) *
       tri.damageMult *
       critMult *
       magicBonus *
@@ -1540,7 +1696,9 @@ function executePlayerAbilityInCombat(params: {
       depthHunterMult *
       Math.max(0.2, 1 - enemyResist / 100);
 
-    dmgDealt = Math.max(1, Math.round(rawDamage));
+    dmgDealt = cheats?.oneShot
+      ? Math.max(1, cs.enemyHp + cs.enemyShield)
+      : Math.max(1, Math.round(rawDamage));
     if (cs.enemyShield > 0) {
       const absorbed = Math.min(cs.enemyShield, dmgDealt);
       cs.enemyShield -= absorbed;
@@ -2560,7 +2718,8 @@ export function advanceCombatInPlace(params: {
         20,
         Math.min(98, stats.accuracy - eProfile.evasion + tri.accuracyModPct)
       );
-      if (nextFloatInPlace(rng) * 100 < hitChance) {
+      const devOneShot = Boolean(state.settings.devCheats?.oneShot);
+      if (devOneShot || nextFloatInPlace(rng) * 100 < hitChance) {
         const isCrit = nextFloatInPlace(rng) * 100 < stats.critChancePct;
         const critMult = isCrit ? stats.critDamageMult : 1;
         const baseDmg =
@@ -2593,20 +2752,22 @@ export function advanceCombatInPlace(params: {
           if (r < 1) r = 0.85 + nextFloatInPlace(rng) * 0.3;
           variance = r;
         }
-        let dmg = Math.max(
-          1,
-          Math.round(
-            baseDmg *
-              variance *
-              (1 + stats.damageMultPct / 100) *
-              tri.damageMult *
-              critMult *
-              magicVulnMult *
-              armorMit *
-              depthHunterMult *
-              Math.max(0.2, 1 - enemyResist / 100)
-          )
-        );
+        let dmg = devOneShot
+          ? Math.max(1, cs.enemyHp + cs.enemyShield)
+          : Math.max(
+              1,
+              Math.round(
+                baseDmg *
+                  variance *
+                  (1 + stats.damageMultPct / 100) *
+                  tri.damageMult *
+                  critMult *
+                  magicVulnMult *
+                  armorMit *
+                  depthHunterMult *
+                  Math.max(0.2, 1 - enemyResist / 100)
+              )
+            );
         if (cs.enemyShield > 0) {
           const abs = Math.min(cs.enemyShield, dmg);
           cs.enemyShield -= abs;
@@ -2808,7 +2969,9 @@ export function advanceCombatInPlace(params: {
                 Math.max(0.2, 1 - pResist / 100)
             )
           );
-          if (cs.playerShield > 0) {
+          if (state.settings.devCheats?.godMode) {
+            abDmg = 0;
+          } else if (cs.playerShield > 0) {
             const abs = Math.min(cs.playerShield, abDmg);
             cs.playerShield -= abs;
             abDmg -= abs;
@@ -2914,7 +3077,9 @@ export function advanceCombatInPlace(params: {
                   Math.max(0.2, 1 - pResist / 100)
               )
             );
-            if (cs.playerShield > 0) {
+            if (state.settings.devCheats?.godMode) {
+              eDmg = 0;
+            } else if (cs.playerShield > 0) {
               const abs = Math.min(cs.playerShield, eDmg);
               cs.playerShield -= abs;
               eDmg -= abs;

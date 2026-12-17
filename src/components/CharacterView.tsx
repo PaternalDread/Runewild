@@ -26,6 +26,7 @@ import {
   getRaceClassSynergy,
   isClassEarnedByProgression,
 } from '../sim/raceClass';
+import { getLevelBand, MAX_LEVEL } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
@@ -106,15 +107,20 @@ export function CharacterView({
             />
             <div className="min-w-0">
               <h2 className="font-display text-lg font-bold truncate">{activeChar.name}</h2>
-              <div className="text-xs text-[var(--text-secondary)]">
-                {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId} ·{' '}
-                {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} Lv{' '}
-                {currentClassLv}
-                {activeChar.subclassId
-                  ? ` · ${contentRegistry.strings.t(
-                      `subclass.${activeChar.subclassId.replace(/^subclass_/, '')}.name`
-                    )}`
-                  : ''}
+              <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5">
+                <span>
+                  {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId} ·{' '}
+                  {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} Lv{' '}
+                  {currentClassLv} / {MAX_LEVEL}
+                  {activeChar.subclassId
+                    ? ` · ${contentRegistry.strings.t(
+                        `subclass.${activeChar.subclassId.replace(/^subclass_/, '')}.name`
+                      )}`
+                    : ''}
+                </span>
+                <span className="px-1.5 py-0.5 rounded border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[10px] font-mono-num uppercase text-[var(--accent-gold)]">
+                  {getLevelBand(currentClassLv)}
+                </span>
               </div>
               {synergy && (
                 <div className="text-xs text-[var(--accent-gold)] font-medium mt-0.5">
@@ -230,15 +236,15 @@ export function CharacterView({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-          {/* Subclasses */}
+          {/* Subclasses (Lv 20 & Lv 40 — Free Swap Once Unlocked) */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId}{' '}
-                Subclasses
+                Subclasses (Free Swap)
               </span>
               <span className="font-mono-num text-[var(--accent-gold)]">
-                Lv {currentClassLv} / 20
+                Lv {currentClassLv} / {MAX_LEVEL}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -265,36 +271,26 @@ export function CharacterView({
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       {contentRegistry.strings.t(sub.descriptionKey)}
                     </p>
-                    {hasExistingOtherSubclass ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })
-                        }
-                        className="w-full min-h-[44px] rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-xs font-bold"
-                      >
-                        Switch at Class Master (1 Rune)
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!unlocked || selected}
-                        onClick={() => sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })}
-                        className={`w-full min-h-[44px] rounded-xl text-xs font-bold ${
-                          selected
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : !unlocked
-                              ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
-                              : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                        }`}
-                      >
-                        {selected
-                          ? 'Active Subclass'
+                    <button
+                      type="button"
+                      disabled={!unlocked || selected}
+                      onClick={() => sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })}
+                      className={`w-full min-h-[44px] rounded-xl text-xs font-bold ${
+                        selected
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                           : !unlocked
-                            ? `Unlocks Lv ${sub.unlockClassLevel}`
+                            ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
+                            : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                      }`}
+                    >
+                      {selected
+                        ? 'Active Subclass'
+                        : !unlocked
+                          ? `Unlocks Lv ${sub.unlockClassLevel}`
+                          : hasExistingOtherSubclass
+                            ? 'Switch Free'
                             : 'Select Subclass'}
-                      </button>
-                    )}
+                    </button>
                   </div>
                 );
               })}
@@ -306,7 +302,7 @@ export function CharacterView({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Class &amp; Subclass Respec
+                  Base Class Respec
                 </span>
                 <span className="text-xs font-mono-num px-2.5 py-0.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold">
                   Class Change Runes: {classChangeRunes}
@@ -318,10 +314,11 @@ export function CharacterView({
                   Vaelor, Arbiter of Paths (Oakhaven Reach)
                 </div>
                 <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                  Changing your active Class or switching an already chosen Subclass requires visiting
-                  the Class Master with 1 Class Change Rune (etched via Runecrafting Lv 25, purchased
-                  from Faction Vendors at Rank 2, or looted from Anchor bosses). All past Class levels
-                  are preserved and incompatible gear is safely returned to your bag.
+                  Changing your Base Class requires visiting the Class Master with 1 Class Change
+                  Rune (etched via Runecrafting Lv 25, purchased from Faction Vendors at Rank 2, or
+                  looted from Anchor bosses). Subclasses unlock at Class Lv 20 &amp; Lv 40 and can
+                  be swapped freely anytime. All past Class levels are preserved and incompatible
+                  gear is safely returned to your bag.
                 </p>
               </div>
 

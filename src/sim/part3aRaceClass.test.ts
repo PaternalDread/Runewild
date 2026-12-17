@@ -55,8 +55,9 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
       for (const abId of cls.coreAbilityIds) {
         expect(contentRegistry.abilities.get(abId)).toBeDefined();
       }
+      expect(cls.subclasses[0].unlockClassLevel).toBe(20);
+      expect(cls.subclasses[1].unlockClassLevel).toBe(40);
       for (const sub of cls.subclasses) {
-        expect(sub.unlockClassLevel).toBe(20);
         expect(sub.abilityIds).toHaveLength(2);
         for (const abId of sub.abilityIds) {
           expect(contentRegistry.abilities.get(abId)).toBeDefined();
@@ -285,7 +286,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     expect(state.characters[state.activeCharacterId].equipment.chest?.itemId).toBe(
       'item_iron_cuirass'
     );
-    expect(state.characters[state.activeCharacterId].equipment.offhand?.itemId).toBe(
+    expect(state.characters[state.activeCharacterId].equipment.off_hand?.itemId).toBe(
       'item_wooden_buckler'
     );
 
@@ -297,7 +298,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     );
     const bzkChar = afterBzk.state.characters[afterBzk.state.activeCharacterId];
     expect(bzkChar.classId).toBe('berserker');
-    expect(bzkChar.equipment.offhand).toBeNull();
+    expect(bzkChar.equipment.off_hand).toBeNull();
 
     // Respec to Druid -> metal iron cuirass safely unequipped and cannot re-equip
     const afterDruid = dispatchIntent(
@@ -318,9 +319,9 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     );
     expect(druidMetalCheck.canEquip).toBe(false);
 
-    // Select Class Lv 20 Subclass on Druid
+    // Select Class Lv 40 Subclass 2 on Druid
     const sSub = structuredClone(afterDruid.state);
-    sSub.characters[sSub.activeCharacterId].classLevels.druid = { level: 20, xp: 0 };
+    sSub.characters[sSub.activeCharacterId].classLevels.druid = { level: 40, xp: 0 };
     const subRes = dispatchIntent(
       sSub,
       { type: 'SELECT_SUBCLASS', subclassId: 'subclass_grove_warden' },

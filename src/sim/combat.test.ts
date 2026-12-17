@@ -225,8 +225,8 @@ describe('Milestone 6 — Combat System, 5 Enemies, Sunken Smeltery Dungeon & De
       acquiredSeq: 99,
     });
     // Set weapon durability low so death breaks it cleanly
-    if (riskyChar.equipment.weapon) {
-      riskyChar.equipment.weapon.durability = 1;
+    if (riskyChar.equipment.main_hand) {
+      riskyChar.equipment.main_hand.durability = 1;
     }
 
     const perilousRegion = contentRegistry.regions.get('ironcrag_foothills')!;
@@ -244,9 +244,9 @@ describe('Milestone 6 — Combat System, 5 Enemies, Sunken Smeltery Dungeon & De
     expect(riskyOutcome.severityTier).not.toBe('catastrophic');
     expect(riskyOutcome.goldLost).toBeGreaterThan(0);
     expect(riskyOutcome.goldLost).toBeLessThanOrEqual(50); // <= 10% of 500
-    expect(riskyOutcome.brokenSlots).toContain('weapon');
-    expect(riskyChar.equipment.weapon).not.toBeNull();
-    expect(riskyChar.equipment.weapon?.durability).toBe(0);
+    expect(riskyOutcome.brokenSlots).toContain('main_hand');
+    expect(riskyChar.equipment.main_hand).not.toBeNull();
+    expect(riskyChar.equipment.main_hand?.durability).toBe(0);
     // Shared Bank is 100% immune
     expect(riskyState.account.currencies.gold).toBe(999);
     expect(riskyState.sharedBank.items[0].quantity).toBe(20);

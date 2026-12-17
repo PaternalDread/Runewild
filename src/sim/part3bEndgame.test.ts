@@ -279,7 +279,7 @@ describe('Part 3B — Endgame & Meta Systems', () => {
     ch.skills.blades = { level: 60, xp: 0 };
     ch.skills.combat_tactics = { level: 60, xp: 0 };
     ch.classLevels.warrior = { level: 40, xp: 0 };
-    ch.equipment.weapon = {
+    ch.equipment.main_hand = {
       instanceId: 'end_blade',
       itemId: 'item_transcendent_edge',
       tier: 'artifact',

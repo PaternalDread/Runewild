@@ -285,13 +285,13 @@ export function MasterLoreCodex({
           aria-label="Codex Category Spine"
           className="lg:col-span-2 border-b lg:border-b-0 lg:border-r border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 p-2 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto shrink-0"
         >
-          {CODEX_CATEGORIES.map((cat) => {
+          {CODEX_CATEGORIES.map((cat, catIdx) => {
             const Icon = CATEGORY_ICONS[cat.id];
             const st = categoryStats.get(cat.id) ?? { total: 0, unread: 0 };
             const active = activeCategory === cat.id;
             return (
               <button
-                key={cat.id}
+                key={`cat_${cat.id}_${catIdx}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
@@ -376,8 +376,8 @@ export function MasterLoreCodex({
                   className="min-h-[28px] px-2 rounded-lg text-[11px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] capitalize"
                 >
                   <option value="all">All Tags ({categoryEntries.length})</option>
-                  {availableTags.map((tag) => (
-                    <option key={tag} value={tag}>
+                  {availableTags.map((tag, tagIdx) => (
+                    <option key={`tag_${activeCategory}_${tag}_${tagIdx}`} value={tag}>
                       {tag.replace(/_/g, ' ')}
                     </option>
                   ))}
@@ -393,11 +393,11 @@ export function MasterLoreCodex({
                 No entries match the current search or filter.
               </div>
             ) : (
-              filteredEntries.map((entry) => {
+              filteredEntries.map((entry, entryIdx) => {
                 const isSelected = activeEntry?.id === entry.id;
                 return (
                   <button
-                    key={entry.id}
+                    key={`${entry.category}_${entry.id}_${entryIdx}`}
                     type="button"
                     onClick={() => handleSelectEntry(entry)}
                     className={`w-full rounded-xl border px-2.5 py-2 text-left flex items-center gap-2.5 transition-colors ${
@@ -523,9 +523,9 @@ export function MasterLoreCodex({
                   {/* Quick-Stat Strip (tabular numerals) */}
                   {activeEntry.quickStats.length > 0 && (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-num tabular-nums">
-                      {activeEntry.quickStats.map((st) => (
+                      {activeEntry.quickStats.map((st, statIdx) => (
                         <div
-                          key={st.label}
+                          key={`stat_${activeEntry.category}_${activeEntry.id}_${st.label}_${statIdx}`}
                           className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2"
                         >
                           <div className="text-[10px] text-[var(--text-secondary)]">{st.label}</div>
@@ -544,11 +544,11 @@ export function MasterLoreCodex({
                       aria-label="Entry sections"
                       className="flex flex-wrap gap-1 border-b border-[var(--border-hairline)] pb-2"
                     >
-                      {subTabs.map((tab) => {
+                      {subTabs.map((tab, tabIdx) => {
                         const active = effectiveSubTab === tab.id;
                         return (
                           <button
-                            key={tab.id}
+                            key={`subtab_${activeEntry.category}_${activeEntry.id}_${tab.id}_${tabIdx}`}
                             type="button"
                             role="tab"
                             aria-selected={active}
@@ -587,9 +587,9 @@ export function MasterLoreCodex({
                     Related Entries
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {activeEntry.relatedLinks.map((link) => (
+                    {activeEntry.relatedLinks.map((link, linkIdx) => (
                       <button
-                        key={`${link.category}_${link.id}`}
+                        key={`rel_${activeEntry.category}_${activeEntry.id}_${link.category}_${link.id}_${linkIdx}`}
                         type="button"
                         onClick={() => handleJumpCrossLink(link.id, link.category)}
                         className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)] text-xs font-semibold text-[var(--text-primary)] transition-colors whitespace-nowrap"
@@ -634,9 +634,9 @@ function CodexDetailSubPane({
     if (subTab === 'subclasses') {
       return (
         <div className="space-y-2.5">
-          {cls.subclasses.map((sub) => (
+          {cls.subclasses.map((sub, idx) => (
             <div
-              key={sub.id}
+              key={`cls_sub_${cls.id}_${sub.id}_${idx}`}
               className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
@@ -665,18 +665,17 @@ function CodexDetailSubPane({
       );
     }
     if (subTab === 'abilities') {
-      const allClassAbIds = [
-        ...cls.coreAbilityIds,
-        ...cls.subclasses.flatMap((s) => s.abilityIds),
-      ];
+      const allClassAbIds = Array.from(
+        new Set([...cls.coreAbilityIds, ...cls.subclasses.flatMap((s) => s.abilityIds)])
+      );
       return (
         <div className="space-y-2">
-          {allClassAbIds.map((aid) => {
+          {allClassAbIds.map((aid, idx) => {
             const ab = contentRegistry.abilities.get(aid);
             if (!ab) return null;
             return (
               <div
-                key={ab.id}
+                key={`cls_ab_${cls.id}_${ab.id}_${idx}`}
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -734,11 +733,11 @@ function CodexDetailSubPane({
             {gatherSources.length === 0 ? (
               <div className="text-[var(--text-secondary)]">Not directly gathered by a skill action.</div>
             ) : (
-              gatherSources.slice(0, 8).map((a) => {
+              gatherSources.slice(0, 8).map((a, idx) => {
                 const sk = contentRegistry.skills.get(a.skillId);
                 return (
                   <button
-                    key={a.id}
+                    key={`mat_src_${item.id}_${a.id}_${idx}`}
                     type="button"
                     onClick={() => onJumpCrossLink(a.skillId, 'skills')}
                     className="w-full text-left rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 hover:border-[var(--accent-gold)]"
@@ -756,9 +755,9 @@ function CodexDetailSubPane({
           {enemySources.length > 0 && (
             <div className="space-y-1.5">
               <div className="font-semibold">Enemy Drops ({enemySources.length})</div>
-              {enemySources.slice(0, 6).map((en) => (
+              {enemySources.slice(0, 6).map((en, idx) => (
                 <button
-                  key={en.id}
+                  key={`mat_drop_${item.id}_${en.id}_${idx}`}
                   type="button"
                   onClick={() => onJumpCrossLink(en.id, 'bestiary')}
                   className="w-full text-left rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 hover:border-[var(--accent-gold)]"
@@ -793,12 +792,12 @@ function CodexDetailSubPane({
             {usedInRecipes.length === 0 ? (
               <div className="text-[var(--text-secondary)]">Not consumed as a recipe ingredient.</div>
             ) : (
-              usedInRecipes.map((rec) => {
+              usedInRecipes.map((rec, idx) => {
                 const needQty = rec.inputs.find((i) => i.itemId === item.id)?.quantity ?? 1;
                 const hasEnough = carried + bank >= needQty;
                 return (
                   <button
-                    key={rec.id}
+                    key={`mat_used_${item.id}_${rec.id}_${idx}`}
                     type="button"
                     onClick={() => onJumpCrossLink(rec.id, 'crafting')}
                     className="w-full text-left rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2 hover:border-[var(--accent-gold)]"
@@ -833,9 +832,9 @@ function CodexDetailSubPane({
               No crafting recipe directly outputs this item.
             </div>
           ) : (
-            recipes.map((rec) => (
+            recipes.map((rec, idx) => (
               <button
-                key={rec.id}
+                key={`mat_rec_${item.id}_${rec.id}_${idx}`}
                 type="button"
                 onClick={() => onJumpCrossLink(rec.id, 'crafting')}
                 className="w-full text-left rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1 hover:border-[var(--accent-gold)]"
@@ -867,9 +866,9 @@ function CodexDetailSubPane({
       return (
         <div className="space-y-2">
           {entry.loreBody && <p className="text-[var(--text-secondary)]">{entry.loreBody}</p>}
-          {actions.map((a) => (
+          {actions.map((a, idx) => (
             <div
-              key={a.id}
+              key={`sk_act_${sk.id}_${a.id}_${idx}`}
               className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex items-center justify-between gap-2"
             >
               <div>
@@ -890,17 +889,17 @@ function CodexDetailSubPane({
       const actions = contentRegistry.actions.bySkill(sk.id);
       return (
         <div className="space-y-2">
-          {actions.map((a) => {
+          {actions.map((a, idx) => {
             const m = contentRegistry.masteries.get(a.masteryId);
             const curM = saveState.account.masteryTracks[a.masteryId]?.level ?? 0;
             return (
               <div
-                key={a.masteryId}
+                key={`sk_mast_${sk.id}_${a.masteryId}_${idx}`}
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 font-mono-num tabular-nums"
               >
                 <div className="font-sans font-bold">{contentRegistry.strings.t(a.nameKey)}</div>
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  Mastery Lv {curM} / {m?.maxRecommendedLevel ?? 99} · Speed +
+                  Mastery Lv {curM} / 500 · Speed +
                   {m?.bonusesPerLevel.speedPct ?? 0}%/lv · Yield +{m?.bonusesPerLevel.yieldPct ?? 0}%/lv
                 </div>
               </div>
@@ -914,9 +913,9 @@ function CodexDetailSubPane({
       const curLv = activeChar.skills[sk.id]?.level ?? 1;
       return (
         <div className="space-y-2">
-          {milestones.map((m) => (
+          {milestones.map((m, idx) => (
             <div
-              key={m.id}
+              key={`sk_ms_${sk.id}_${m.id}_${idx}`}
               className={`rounded-xl border p-3 flex items-center justify-between ${
                 curLv >= m.level
                   ? 'border-emerald-500/45 bg-emerald-500/10'
@@ -943,9 +942,9 @@ function CodexDetailSubPane({
           {passives.length === 0 ? (
             <div className="text-[var(--text-secondary)]">No passive automation tracks for this skill.</div>
           ) : (
-            passives.map((p) => (
+            passives.map((p, idx) => (
               <div
-                key={p.id}
+                key={`sk_pas_${sk.id}_${p.id}_${idx}`}
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
               >
                 <div className="font-bold">{contentRegistry.strings.t(p.nameKey)}</div>
@@ -968,7 +967,7 @@ function CodexDetailSubPane({
               const target = contentRegistry.skills.get(edge.targetSkillId);
               return (
                 <button
-                  key={`${edge.targetSkillId}_${idx}`}
+                  key={`sk_syn_${sk.id}_${edge.targetSkillId}_${idx}`}
                   type="button"
                   onClick={() => onJumpCrossLink(edge.targetSkillId, 'skills')}
                   className="w-full text-left rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 hover:border-[var(--accent-gold)]"
@@ -996,9 +995,9 @@ function CodexDetailSubPane({
       return (
         <div className="space-y-3 font-mono-num tabular-nums">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {Object.entries(enemy.stats).map(([k, v]) => (
+            {Object.entries(enemy.stats).map(([k, v], idx) => (
               <div
-                key={k}
+                key={`en_stat_${enemy.id}_${k}_${idx}`}
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2"
               >
                 <div className="text-[10px] text-[var(--text-secondary)] capitalize">{k}</div>
@@ -1012,8 +1011,8 @@ function CodexDetailSubPane({
               {Object.entries(enemy.resistances).length === 0 ? (
                 <span>No elemental resistances.</span>
               ) : (
-                Object.entries(enemy.resistances).map(([dmg, pct]) => (
-                  <span key={dmg}>
+                Object.entries(enemy.resistances).map(([dmg, pct], idx) => (
+                  <span key={`en_res_${enemy.id}_${dmg}_${idx}`}>
                     {dmg}: <strong>{pct}%</strong>
                   </span>
                 ))
@@ -1029,11 +1028,11 @@ function CodexDetailSubPane({
           {enemy.abilities.length === 0 ? (
             <div className="text-[var(--text-secondary)]">Uses basic {enemy.combatStyle} strikes only.</div>
           ) : (
-            enemy.abilities.map((a) => {
+            enemy.abilities.map((a, idx) => {
               const ab = contentRegistry.abilities.get(a.abilityId);
               return (
                 <div
-                  key={a.abilityId}
+                  key={`en_ab_${enemy.id}_${a.abilityId}_${idx}`}
                   className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
                 >
                   <div className="font-bold">
@@ -1064,7 +1063,7 @@ function CodexDetailSubPane({
                 const it = contentRegistry.items.get(d.itemId);
                 return (
                   <button
-                    key={`${d.itemId}_${idx}`}
+                    key={`en_drop_${enemy.id}_${d.itemId}_${idx}`}
                     type="button"
                     onClick={() => onJumpCrossLink(d.itemId, 'materials')}
                     className="w-full text-left rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between hover:border-[var(--accent-gold)]"

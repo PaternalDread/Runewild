@@ -334,7 +334,7 @@ export function SkillsView({
                 <div>
                   <h3 className="font-display text-base font-bold">
                     {contentRegistry.strings.t(selectedSkillDef.nameKey)} · Lv{' '}
-                    {selectedSkillProg.level}
+                    {selectedSkillProg.level} / 500
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
                     {contentRegistry.strings.t(selectedSkillDef.descriptionKey)}

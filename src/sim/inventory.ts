@@ -58,19 +58,15 @@ import {
 } from './skills';
 import { createInitialCharacter } from './stateFactory';
 import { applyXpGainInPlace } from './xp';
+import {
+  CANONICAL_EQUIP_SLOTS,
+  calculateActiveSetBonuses,
+  itemMatchesEquipSlot,
+  scoreLoadoutSetBonusValue,
+  type ActiveSetBonusSummary,
+} from './equipmentSets';
 
-export const EQUIP_SLOTS: readonly EquipSlotId[] = [
-  'weapon',
-  'offhand',
-  'head',
-  'chest',
-  'legs',
-  'hands',
-  'feet',
-  'ring',
-  'amulet',
-  'talisman',
-];
+export const EQUIP_SLOTS: readonly EquipSlotId[] = CANONICAL_EQUIP_SLOTS;
 
 export const TOOL_BELT_SLOTS = [
   'axe',
@@ -113,6 +109,7 @@ export interface DerivedCharacterStats {
   effectiveDefenseRating: number;
   equippedCount: number;
   brokenEquippedSlots: EquipSlotId[];
+  activeSetBonuses: ActiveSetBonusSummary;
   toolBeltSummary: Record<
     string,
     {
@@ -232,6 +229,9 @@ export function checkEquipEligibility(
   character: CharacterState,
   registry: ContentRegistry = contentRegistry
 ): EquipCheckResult {
+  if (itemDef.kind === 'tool') {
+    return { canEquip: true };
+  }
   if (itemDef.kind !== 'equipment' || !itemDef.equipSlot) {
     return { canEquip: false, reason: 'Item is not equippable gear.' };
   }
@@ -299,7 +299,13 @@ export function checkEquipEligibility(
         reason: `${character.classId} cannot wear ${itemDef.armorWeight} armor.`,
       };
     }
-    if (classDef.disallowMetalArmor && itemDef.equipSlot && itemDef.equipSlot !== 'weapon' && itemDef.equipSlot !== 'offhand') {
+    if (
+      classDef.disallowMetalArmor &&
+      itemDef.equipSlot &&
+      itemDef.equipSlot !== 'main_hand' &&
+      itemDef.equipSlot !== 'off_hand' &&
+      itemDef.equipSlot !== 'tool'
+    ) {
       const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
       if (mat?.ladder === 'metal') {
         return {
@@ -380,13 +386,21 @@ export function computeCharacterDerivedStats(
   }
 
   const rcBonus = computeRaceClassStatBonuses(character, registry);
-  const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp;
-  const attack = attackLv + bonusAttack + rcBonus.attack;
-  const strength = strengthLv + bonusStrength + rcBonus.strength;
-  const defense = defenseLv + bonusDefense + rcBonus.defense;
-  const armor = bonusArmor + rcBonus.armor;
-  const magicPower = bonusMagic + rcBonus.magicPower;
-  const luck = bonusLuck + rcBonus.luck;
+  const activeSetBonuses = calculateActiveSetBonuses(
+    character.equipment,
+    registry,
+    character.toolBelt
+  );
+  const setCs = activeSetBonuses.combatStats;
+
+  const maxHp =
+    100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp + setCs.maxHp;
+  const attack = attackLv + bonusAttack + rcBonus.attack + setCs.attack;
+  const strength = strengthLv + bonusStrength + rcBonus.strength + setCs.strength;
+  const defense = defenseLv + bonusDefense + rcBonus.defense + setCs.defense;
+  const armor = bonusArmor + rcBonus.armor + setCs.armor;
+  const magicPower = bonusMagic + rcBonus.magicPower + setCs.magicPower;
+  const luck = bonusLuck + rcBonus.luck + setCs.luck;
 
   const toolBeltSummary: DerivedCharacterStats['toolBeltSummary'] = {};
   for (const toolType of TOOL_BELT_SLOTS) {
@@ -420,6 +434,7 @@ export function computeCharacterDerivedStats(
     effectiveDefenseRating: Math.round(defense * 1.15 + armor * 1.0),
     equippedCount,
     brokenEquippedSlots,
+    activeSetBonuses,
     toolBeltSummary,
   };
 }
@@ -441,42 +456,83 @@ export function equipItemOnDraft(params: {
   account: AccountState;
   registry: ContentRegistry;
   events: SimEvent[];
+  targetSlotOverride?: EquipSlotId;
 }): boolean {
-  const { instanceId, character, account, registry, events } = params;
+  const { instanceId, character, account, registry, events, targetSlotOverride } = params;
   const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
 
   const inst = character.inventory[idx];
   const itemDef = registry.items.get(inst.itemId);
-  if (!itemDef || !itemDef.equipSlot) return false;
+  if (!itemDef) return false;
 
   const eligibility = checkEquipEligibility(itemDef, inst, character, registry);
   if (!eligibility.canEquip) return false;
 
-  const slot = itemDef.equipSlot;
+  let slot: EquipSlotId;
+  if (targetSlotOverride && itemMatchesEquipSlot(itemDef, targetSlotOverride)) {
+    slot = targetSlotOverride;
+  } else if (itemDef.kind === 'tool') {
+    slot = 'tool';
+  } else if (itemDef.equipSlot) {
+    slot = itemDef.equipSlot;
+    if (slot === 'ring_1' && character.equipment.ring_1 && !character.equipment.ring_2) {
+      slot = 'ring_2';
+    } else if (slot === 'ring_2' && character.equipment.ring_2 && !character.equipment.ring_1) {
+      slot = 'ring_1';
+    } else if (
+      slot === 'earring_1' &&
+      character.equipment.earring_1 &&
+      !character.equipment.earring_2
+    ) {
+      slot = 'earring_2';
+    } else if (
+      slot === 'earring_2' &&
+      character.equipment.earring_2 &&
+      !character.equipment.earring_1
+    ) {
+      slot = 'earring_1';
+    }
+  } else {
+    return false;
+  }
+
   const prevEquipped = character.equipment[slot];
   const willFreeSlot = inst.quantity <= 1;
 
-  if (prevEquipped && !willFreeSlot) {
-    const canFitPrev = canFitItemsInContainer(
-      character.inventory,
-      [
-        {
-          itemId: prevEquipped.itemId,
-          tier: prevEquipped.tier,
-          quantity: 1,
-          durability: prevEquipped.durability,
-          maxDurability: prevEquipped.maxDurability,
-          enchantmentIds: prevEquipped.enchantmentIds,
-          uniqueEffectId: prevEquipped.uniqueEffectId,
-          upgradeLevel: prevEquipped.upgradeLevel,
-          locked: prevEquipped.locked,
-        },
-      ],
-      BASE_INVENTORY_SLOTS,
-      registry
-    );
-    if (!canFitPrev) {
+  // Handle Two-Handed weapon <-> Off-Hand mutual exclusion
+  const extraToUnequip: { slot: EquipSlotId; inst: ItemInstance }[] = [];
+  if (slot === 'main_hand' && itemDef.isTwoHanded && character.equipment.off_hand) {
+    extraToUnequip.push({ slot: 'off_hand', inst: character.equipment.off_hand });
+  } else if (slot === 'off_hand' && character.equipment.main_hand) {
+    const mainDef = registry.items.get(character.equipment.main_hand.itemId);
+    if (mainDef?.isTwoHanded) {
+      extraToUnequip.push({ slot: 'main_hand', inst: character.equipment.main_hand });
+    }
+  }
+
+  const returnedSpecs: IncomingItemSpec[] = [];
+  const toSpec = (x: ItemInstance): IncomingItemSpec => ({
+    itemId: x.itemId,
+    tier: x.tier,
+    quantity: 1,
+    durability: x.durability,
+    maxDurability: x.maxDurability,
+    enchantmentIds: x.enchantmentIds,
+    uniqueEffectId: x.uniqueEffectId,
+    upgradeLevel: x.upgradeLevel,
+    locked: x.locked,
+  });
+  if (prevEquipped) returnedSpecs.push(toSpec(prevEquipped));
+  for (const ex of extraToUnequip) returnedSpecs.push(toSpec(ex.inst));
+
+  // Verify inventory capacity when returning swapped-out item(s)
+  const netExtraSlotsNeeded = returnedSpecs.length - (willFreeSlot ? 1 : 0);
+  if (netExtraSlotsNeeded > 0) {
+    const effectiveInventory = willFreeSlot
+      ? character.inventory.filter((_, i) => i !== idx)
+      : character.inventory;
+    if (!canFitItemsInContainer(effectiveInventory, returnedSpecs, BASE_INVENTORY_SLOTS, registry)) {
       events.push({
         type: 'INVENTORY_FULL_BLOCKED',
         action: 'EQUIP_ITEM',
@@ -492,20 +548,19 @@ export function equipItemOnDraft(params: {
     inst.quantity -= 1;
   }
 
-  if (prevEquipped) {
+  for (const ex of extraToUnequip) {
+    character.equipment[ex.slot] = null;
+    events.push({
+      type: 'ITEM_UNEQUIPPED',
+      slot: ex.slot,
+      itemId: ex.inst.itemId,
+    });
+  }
+
+  for (const spec of returnedSpecs) {
     addItemToContainerWithCap({
       items: character.inventory,
-      spec: {
-        itemId: prevEquipped.itemId,
-        tier: prevEquipped.tier,
-        quantity: 1,
-        durability: prevEquipped.durability,
-        maxDurability: prevEquipped.maxDurability,
-        enchantmentIds: prevEquipped.enchantmentIds,
-        uniqueEffectId: prevEquipped.uniqueEffectId,
-        upgradeLevel: prevEquipped.upgradeLevel,
-        locked: prevEquipped.locked,
-      },
+      spec,
       maxSlots: BASE_INVENTORY_SLOTS,
       account,
       idPrefix: 'inst',
@@ -1548,32 +1603,12 @@ export function changeSubclassWithRuneOnDraft(params: {
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, character, subclassId, registry, events } = params;
-  const classDef = registry.classes.get(character.classId);
-  if (!classDef) return false;
-  const sub = classDef.subclasses.find((s) => s.id === subclassId);
-  if (!sub) return false;
-  if (character.subclassId === sub.id) return false;
-  const classLv = character.classLevels[character.classId]?.level ?? 1;
-  if (classLv < sub.unlockClassLevel) return false;
-
-  if (
-    character.activeTask.kind === 'combat' ||
-    character.activeTask.kind === 'dungeon'
-  ) {
-    return false;
-  }
-
-  const consumed = consumeCombinedInputs(
-    character.inventory,
-    state.sharedBank.items,
-    [{ itemId: CLASS_CHANGE_RUNE_ITEM_ID, quantity: 1 }]
-  );
-  if (!consumed) return false;
-
+  // v0.7.0: Swapping between already-unlocked subclasses (Class Lv 20 / Lv 40) is ALWAYS FREE
+  // with zero Class Change Rune or gold cost. Base Class respec still requires Vaelor + Rune.
+  const { character, subclassId, registry, events } = params;
   return selectSubclassOnDraft({
     character,
-    subclassId: sub.id,
+    subclassId,
     registry,
     events,
   });
@@ -1661,6 +1696,8 @@ export function selectSubclassOnDraft(params: {
       character.slottedAbilityIds[3] = primarySubAb;
     }
   }
+
+  syncCharacterMaxHp(character, registry);
 
   events.push({
     type: 'SUBCLASS_SELECTED',
@@ -1995,8 +2032,15 @@ export function autoEquipBestGearOnDraft(params: {
   let spilledCount = 0;
   const slotsChanged: string[] = [];
 
-  // 1. Evaluate all 10 gear slots from Carried Inventory & Shared Bank
+  // 1. Evaluate all 13 canonical gear slots (respecting 2H mutual exclusion & Set Bonus synergy)
   for (const slot of EQUIP_SLOTS) {
+    // Skip off_hand if main_hand currently holds a 2H weapon
+    if (slot === 'off_hand' && character.equipment.main_hand) {
+      const mhDef = registry.items.get(character.equipment.main_hand.itemId);
+      if (mhDef?.isTwoHanded) continue;
+    }
+
+    const baseSetScore = scoreLoadoutSetBonusValue(character.equipment, character, registry);
     const current = character.equipment[slot];
     const currentDef = current ? registry.items.get(current.itemId) : undefined;
     const currentBroken =
@@ -2007,7 +2051,7 @@ export function autoEquipBestGearOnDraft(params: {
         : false;
     const currentScore =
       current && currentDef && currentEligible
-        ? scoreEquipmentForCharacter(current, currentDef, character, registry)
+        ? scoreEquipmentForCharacter(current, currentDef, character, registry) + baseSetScore
         : -1;
 
     const candidates: {
@@ -2022,12 +2066,26 @@ export function autoEquipBestGearOnDraft(params: {
         const inst = list[i];
         if (inst.locked) continue;
         const def = registry.items.get(inst.itemId);
-        if (!def || def.kind !== 'equipment' || def.equipSlot !== slot) continue;
+        if (!def || !itemMatchesEquipSlot(def, slot)) continue;
+        // For the dedicated equipment.tool slot, only auto-slot Set-paired tools (regular tools belong in toolBelt) and honor mid-cycle locks
+        if (slot === 'tool') {
+          if (!def.setId) continue;
+          const toolDef = registry.tools.all().find((t) => t.itemId === def.id);
+          if (toolDef && isToolTypeLockedByActiveOrPassive(character, toolDef.toolType)) {
+            continue;
+          }
+        }
         // Never auto-equip broken (0-durability) gear over functional gear
         if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
         if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
-        const score = scoreEquipmentForCharacter(inst, def, character, registry);
-        candidates.push({ score, inst, source, itemDef: def });
+        // Simulate equipping this candidate to capture Set Bonus threshold completions!
+        const trialEquip = { ...character.equipment, [slot]: inst };
+        if (slot === 'main_hand' && def.isTwoHanded) {
+          trialEquip.off_hand = null;
+        }
+        const setBonusVal = scoreLoadoutSetBonusValue(trialEquip, character, registry);
+        const itemScore = scoreEquipmentForCharacter(inst, def, character, registry);
+        candidates.push({ score: itemScore + setBonusVal, inst, source, itemDef: def });
       }
     };
 
@@ -2061,6 +2119,31 @@ export function autoEquipBestGearOnDraft(params: {
       (best.itemDef.baseDurability > 0
         ? Math.max(1, Math.round(best.itemDef.baseDurability * tierDurMult))
         : undefined);
+
+    // If equipping a 2H weapon in main_hand, safely return existing off_hand
+    if (slot === 'main_hand' && best.itemDef.isTwoHanded && character.equipment.off_hand) {
+      const oldOff = character.equipment.off_hand;
+      character.equipment.off_hand = null;
+      const spillOff = routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: oldOff.itemId,
+          tier: oldOff.tier,
+          quantity: 1,
+          durability: oldOff.durability,
+          maxDurability: oldOff.maxDurability,
+          enchantmentIds: oldOff.enchantmentIds,
+          uniqueEffectId: oldOff.uniqueEffectId,
+          upgradeLevel: oldOff.upgradeLevel,
+          locked: oldOff.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spillOff.toBank > 0 || spillOff.toOverflow > 0) spilledCount += 1;
+    }
 
     character.equipment[slot] = {
       ...chosen,
