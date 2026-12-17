@@ -11,9 +11,22 @@ import {
   getRacialRuleValue,
 } from './raceClass';
 import { recordQuestProgressOnDraft } from './quests';
+import {
+  computeCombatSpecializationBonuses,
+  computeDeathMitigationFactor,
+} from './mechanics';
 import { nextFloatInPlace, nextIntInPlace } from './rng';
 import { checkMilestonesForSkill } from './skills';
 import { applyXpGainInPlace, xpForLevel } from './xp';
+import {
+  computeActiveEventBonuses,
+  getAccountLevelBonuses,
+  getLegacyUpgradeBonuses,
+  getWorldTierDef,
+  grantAccountXpOnDraft,
+  grantEndgameCurrencyOnDraft,
+  syncUnlockedWorldTiersInPlace,
+} from './endgame';
 import type {
   AbilityDef,
   AccountState,
@@ -27,12 +40,16 @@ import type {
   ContentId,
   DamageType,
   DeathSeverityTier,
+  DuelResult,
+  DuelRuleSet,
   DungeonDef,
   DungeonRoomDef,
   EnemyDef,
+  InfiniteDungeonRunState,
   ItemTierId,
   LootDropEntry,
   LootTableDef,
+  PartyMemberCombatState,
   RegionDef,
   ResourceId,
   RngStateTuple,
@@ -65,7 +82,32 @@ const DEATH_SEVERITY_WEIGHTS: readonly { tier: DeathSeverityTier; weight: number
   { tier: 'catastrophic', weight: 2 },
 ];
 
-const COMBAT_SKILL_IDS = new Set(['attack', 'strength', 'defense', 'constitution']);
+const COMBAT_SKILL_IDS = new Set([
+  'attack',
+  'strength',
+  'defense',
+  'constitution',
+  'melee',
+  'ranged',
+  'magic_combat',
+  'archery',
+  'crossbow',
+  'throwing',
+  'dual_wield',
+  'shield',
+  'two_handed',
+  'unarmed',
+  'polearms',
+  'blades',
+  'blunt',
+  'axes',
+  'combat_tactics',
+  'war_lore',
+  'wrestling',
+  'siege_weapons',
+  'explosives',
+  'dueling',
+]);
 
 export interface CombatTriangleResult {
   relation: 'advantage' | 'disadvantage' | 'neutral';
@@ -178,8 +220,13 @@ export function computeCombatDerivedStats(
     poison: rcBonus.resistances.poison ?? 0,
   };
 
+  const feralShiftActive =
+    character.combatState?.playerStatuses.some((s) => s.statusId === 'st_feral_shift') ?? false;
+
   for (let i = 0; i < EQUIP_SLOTS.length; i++) {
     const slot = EQUIP_SLOTS[i];
+    // Lycanth Feral Shift disables weapon & shield slots while active, substituting natural claws/bite
+    if (feralShiftActive && (slot === 'weapon' || slot === 'offhand')) continue;
     const inst = character.equipment[slot];
     if (!inst) continue;
     const itemDef = registry.items.get(inst.itemId);
@@ -210,6 +257,11 @@ export function computeCombatDerivedStats(
     }
   }
 
+  if (feralShiftActive) {
+    bonusAttack += 10 + Math.round(attackLv * 0.5);
+    bonusStrength += 10 + Math.round(strengthLv * 0.5);
+  }
+
   const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp;
   const attack = attackLv + bonusAttack + rcBonus.attack;
   const strength = strengthLv + bonusStrength + rcBonus.strength;
@@ -218,7 +270,7 @@ export function computeCombatDerivedStats(
   const magicPower = bonusMagic + rcBonus.magicPower;
   const luck = bonusLuck + rcBonus.luck;
 
-  const weaponInst = character.equipment.weapon;
+  const weaponInst = feralShiftActive ? null : character.equipment.weapon;
   const weaponDef = weaponInst ? registry.items.get(weaponInst.itemId) : undefined;
   const weaponBroken =
     !!weaponInst &&
@@ -244,7 +296,7 @@ export function computeCombatDerivedStats(
   let stunned = false;
   let stunImmune = false;
 
-  const offhandInst = character.equipment.offhand;
+  const offhandInst = feralShiftActive ? null : character.equipment.offhand;
   const offhandDef = offhandInst ? registry.items.get(offhandInst.itemId) : undefined;
   const offhandBroken =
     !!offhandInst &&
@@ -254,6 +306,34 @@ export function computeCombatDerivedStats(
   if (offhandDef?.weaponClass === 'shield' && !offhandBroken) {
     blockPct += 10;
   }
+
+  // Sylvani Night Vision (+12%) & Vaelborn Darkvision (+10%) in dark/underground/perilous regions or dungeons
+  const activeRegion = registry.regions.get(character.combatState?.regionId ?? character.currentRegionId);
+  const isDarkRegion =
+    !!character.combatState?.dungeonRun ||
+    activeRegion?.safetyProfile === 'perilous' ||
+    activeRegion?.safetyProfile === 'abyssal' ||
+    activeRegion?.tags?.includes('dark') ||
+    activeRegion?.tags?.includes('underground');
+  if (isDarkRegion) {
+    accuracy += getRacialRuleValue(character, 'night_vision', 'darkAccuracyPct', registry);
+    accuracy += getRacialRuleValue(character, 'darkvision', 'darkAccuracyPct', registry);
+  }
+
+  // Expanded Combat specialization & Support/Science bonuses (0 at Lv 1 -> exact MVP parity)
+  const specBonus = computeCombatSpecializationBonuses(
+    character,
+    weaponBroken ? undefined : weaponDef?.weaponClass,
+    combatStyle
+  );
+  accuracy += specBonus.accuracyPct;
+  evasion += specBonus.evasionPct;
+  critChancePct += specBonus.critChancePct;
+  const effectiveCritDamageMult = critDamageMult + specBonus.critDamageMult;
+  blockPct += specBonus.blockPct;
+  armor += specBonus.armorBonus;
+  damageMultPct += specBonus.damageMultPct;
+  resistances.poison += specBonus.poisonResistPct;
 
   // Active status modifiers on player
   const statuses = character.combatState?.playerStatuses ?? [];
@@ -268,7 +348,9 @@ export function computeCombatDerivedStats(
       else if (m.stat === 'damagePct') damageMultPct += m.value * active.stacks;
       else if (m.stat === 'critChancePct') critChancePct += m.value * active.stacks;
       else if (m.stat === 'accuracyPct') accuracy += m.value * active.stacks;
+      else if (m.stat === 'evasionPct') evasion += m.value * active.stacks;
       else if (m.stat === 'armor') armor += m.value * active.stacks;
+      else if (m.stat === 'armorPctPenalty') armor = Math.round(armor * Math.max(0, 1 - m.value / 100));
       else if (m.stat === 'blockPct') blockPct += m.value * active.stacks;
       else if (m.stat === 'attackIntervalAddTicks') {
         attackIntervalTicks += Math.round(m.value / 6) * 6;
@@ -293,7 +375,7 @@ export function computeCombatDerivedStats(
     accuracy: Math.max(10, Math.round(accuracy)),
     evasion: Math.max(0, Math.round(evasion)),
     critChancePct: Math.max(0, Math.min(75, critChancePct)),
-    critDamageMult,
+    critDamageMult: effectiveCritDamageMult,
     blockPct: Math.max(0, Math.min(60, blockPct)),
     armor: Math.max(0, armor),
     resistances,
@@ -372,7 +454,7 @@ function appendCombatLog(
   cs.summaryLog = dedupeAndCapCombatLog([entry, ...cs.summaryLog], MAX_COMBAT_LOG_ENTRIES);
 }
 
-function buildEnemyInitialState(enemy: EnemyDef): {
+function buildEnemyInitialState(enemy: EnemyDef, hpMult = 1): {
   enemyHp: number;
   enemyMaxHp: number;
   enemyAbilityCooldowns: Record<ContentId, TickCount>;
@@ -381,9 +463,10 @@ function buildEnemyInitialState(enemy: EnemyDef): {
   for (const ab of enemy.abilities) {
     cooldowns[ab.abilityId] = ab.hiddenCooldownTicks;
   }
+  const scaledHp = Math.max(1, Math.round(enemy.maxHp * hpMult));
   return {
-    enemyHp: enemy.maxHp,
-    enemyMaxHp: enemy.maxHp,
+    enemyHp: scaledHp,
+    enemyMaxHp: scaledHp,
     enemyAbilityCooldowns: cooldowns,
   };
 }
@@ -392,7 +475,8 @@ function getEffectiveEnemyCombatProfile(
   enemy: EnemyDef,
   cs: CombatRuntimeState,
   charStats: CombatDerivedStats,
-  registry: ContentRegistry
+  registry: ContentRegistry,
+  account?: AccountState
 ): {
   attackIntervalTicks: number;
   damageMult: number;
@@ -457,10 +541,14 @@ function getEffectiveEnemyCombatProfile(
     }
   }
 
+  const wtDef = getWorldTierDef(account?.activeWorldTier ?? 1);
+  const infDmgMult = cs.infiniteDungeonRun?.enemyDmgMult ?? 1;
+  const infArmorBonus = cs.infiniteDungeonRun ? Math.floor((cs.infiniteDungeonRun.floor - 1) * 1.5) : 0;
+
   return {
     attackIntervalTicks: Math.max(6, Math.round(interval / 6) * 6),
-    damageMult: 1 + dmgPct / 100,
-    armor: Math.max(0, armor),
+    damageMult: (1 + dmgPct / 100) * wtDef.enemyDmgMult * infDmgMult,
+    armor: Math.max(0, armor + infArmorBonus),
     evasion: enemy.stats.evasion ?? 0,
     accuracy: 65 + (enemy.stats.accuracy ?? enemy.level * 2),
     stunned,
@@ -509,15 +597,21 @@ function applyStatusEffectInPlace(
 function rollLootEntryTier(
   tierRange: [ItemTierId, ItemTierId],
   rng: RngStateTuple,
-  registry: ContentRegistry
+  registry: ContentRegistry,
+  tierBoost = 0
 ): ItemTierId {
   const minRank = getTierRank(tierRange[0], registry);
   const maxRank = getTierRank(tierRange[1], registry);
-  if (maxRank <= minRank) return tierRange[0];
-  const tiers = registry.itemTiers.all().filter((t) => t.rank >= minRank && t.rank <= maxRank);
-  if (tiers.length === 0) return tierRange[0];
-  const idx = nextIntInPlace(rng, 0, tiers.length - 1);
-  return tiers[idx]?.id ?? tierRange[0];
+  const allTiers = registry.itemTiers.all();
+  const tiers = allTiers.filter((t) => t.rank >= minRank && t.rank <= maxRank);
+  const baseTier =
+    tiers.length > 1
+      ? tiers[nextIntInPlace(rng, 0, tiers.length - 1)]?.id ?? tierRange[0]
+      : tierRange[0];
+  if (tierBoost <= 0) return baseTier;
+  const boostedRank = getTierRank(baseTier, registry) + tierBoost;
+  const boosted = allTiers.find((t) => t.rank === boostedRank);
+  return boosted?.id ?? baseTier;
 }
 
 function grantLootFromTable(params: {
@@ -540,12 +634,16 @@ function grantLootFromTable(params: {
   const goldDropped = Math.max(1, Math.round(baseGold * lootMult));
   character.carriedGold += goldDropped;
   let droppedGearOrTool = false;
+  const halflingTierBoost = getRacialRuleValue(character, 'halfling_luck', 'lootTierBoost', registry);
+  const wtTierBoost = getWorldTierDef(account.activeWorldTier ?? 1).lootTierBoost;
+  const infTierBoost = cs.infiniteDungeonRun ? Math.floor(cs.infiniteDungeonRun.floor / 5) : 0;
+  const totalTierBoost = halflingTierBoost + wtTierBoost + infTierBoost;
 
   const grantEntry = (entry: LootDropEntry) => {
     const rawQty =
       entry.minQty === entry.maxQty ? entry.minQty : nextIntInPlace(rng, entry.minQty, entry.maxQty);
     const qty = Math.max(1, Math.round(rawQty * Math.max(0.4, lootMult)));
-    const tier = rollLootEntryTier(entry.tierRange, rng, registry);
+    const tier = rollLootEntryTier(entry.tierRange, rng, registry, totalTierBoost);
     const routed = routeItemWithSpillover({
       state,
       character,
@@ -716,14 +814,19 @@ function awardCombatKillXp(params: {
 
 export function resolveDeathSeverity(
   rolledTier: DeathSeverityTier,
-  isOffline: boolean
+  isOffline: boolean,
+  deathSeverityStep = 0
 ): DeathSeverityTier {
+  const baseIdx = DEATH_SEVERITY_ORDER.indexOf(rolledTier);
+  const escalatedIdx = Math.min(
+    DEATH_SEVERITY_ORDER.length - 1,
+    Math.max(0, baseIdx + Math.max(0, deathSeverityStep))
+  );
   if (!isOffline) {
-    return rolledTier;
+    return DEATH_SEVERITY_ORDER[escalatedIdx] ?? rolledTier;
   }
-  // Offline policy: block 'catastrophic' and shift rolled severity down 1 step, floored at 'minor'
-  const idx = DEATH_SEVERITY_ORDER.indexOf(rolledTier);
-  const shiftedIdx = Math.max(0, idx - 1);
+  // Offline policy: block 'catastrophic' and shift resolved severity down 1 step, floored at 'minor'
+  const shiftedIdx = Math.max(0, escalatedIdx - 1);
   const resolved = DEATH_SEVERITY_ORDER[shiftedIdx] ?? 'minor';
   return resolved === 'catastrophic' ? 'critical' : resolved;
 }
@@ -780,7 +883,8 @@ export function applyCombatDeathPenalty(params: {
       break;
     }
   }
-  const severityTier = resolveDeathSeverity(rolledTier, isOffline);
+  const wtStep = getWorldTierDef(account?.activeWorldTier ?? 1).deathSeverityStep;
+  const severityTier = resolveDeathSeverity(rolledTier, isOffline, wtStep);
 
   const tierParams: Record<
     DeathSeverityTier,
@@ -803,13 +907,16 @@ export function applyCombatDeathPenalty(params: {
     },
   };
   const cfg = tierParams[severityTier];
+  const deathMitigation = computeDeathMitigationFactor(character);
+  const effectiveDurabilityLossPct = cfg.durabilityLossPct * (1 - deathMitigation);
+  const effectiveGoldLossPct = cfg.goldLossPct * (1 - deathMitigation);
 
   // 1. Gear durability damage + destruction at 0 durability
   const brokenSlots: string[] = [];
   for (const slot of EQUIP_SLOTS) {
     const inst = character.equipment[slot];
     if (!inst || !inst.maxDurability || inst.maxDurability <= 0) continue;
-    const dmg = Math.max(1, Math.round(inst.maxDurability * cfg.durabilityLossPct));
+    const dmg = Math.max(1, Math.round(inst.maxDurability * effectiveDurabilityLossPct));
     const nextDur = Math.max(0, (inst.durability ?? inst.maxDurability) - dmg);
     inst.durability = nextDur;
     if (nextDur <= 0) {
@@ -818,8 +925,18 @@ export function applyCombatDeathPenalty(params: {
     }
   }
 
-  // 2. Tiered Level Loss (Combat skills weighted 3x, floored at Lv 1)
-  const levelBudget = nextIntInPlace(rng, cfg.levelRange[0], cfg.levelRange[1]);
+  // 2. Tiered Level Loss (Combat skills weighted 3x, floored at Lv 1; Sylvani Long-Lived -15%)
+  const rawLevelBudget = nextIntInPlace(rng, cfg.levelRange[0], cfg.levelRange[1]);
+  const longLivedReductionPct = getRacialRuleValue(
+    character,
+    'long_lived',
+    'deathXpLossReductionPct',
+    registry
+  );
+  const levelBudget =
+    longLivedReductionPct > 0
+      ? Math.max(1, Math.floor(rawLevelBudget * (1 - longLivedReductionPct / 100)))
+      : rawLevelBudget;
   const levelsLostMap: Record<ContentId, number> = {};
   for (let i = 0; i < levelBudget; i++) {
     const candidates: { skillId: ContentId; weight: number }[] = [];
@@ -854,7 +971,9 @@ export function applyCombatDeathPenalty(params: {
 
   // 3. Up to 10% Carried Gold & Inventory Loss (Shared Bank untouched!)
   const goldLost =
-    character.carriedGold > 0 ? Math.max(1, Math.floor(character.carriedGold * cfg.goldLossPct)) : 0;
+    character.carriedGold > 0
+      ? Math.max(1, Math.floor(character.carriedGold * effectiveGoldLossPct))
+      : 0;
   character.carriedGold = Math.max(0, character.carriedGold - goldLost);
 
   let itemsLostCount = 0;
@@ -1040,11 +1159,15 @@ export function startCombatOnDraft(params: {
   if (!region || !enemy) return false;
   if (!region.enemyIds.includes(enemyId)) return false;
 
+  // Release any previously recruited party members before starting a solo encounter
+  releasePartyMembersInPlace(state, character, 'fled', events);
+
   character.currentRegionId = regionId;
   syncCharacterMaxHp(character, registry);
   if (character.hp <= 0) character.hp = character.maxHp;
 
-  const init = buildEnemyInitialState(enemy);
+  const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
+  const init = buildEnemyInitialState(enemy, wtDef.enemyHpMult);
   const stats = computeCombatDerivedStats(character, registry);
   const prevLog = dedupeAndCapCombatLog(
     character.combatState?.summaryLog ?? [],
@@ -1237,6 +1360,8 @@ export function fleeCombatOnDraft(params: {
       true
     );
     character.combatState.dungeonRun = undefined;
+    character.combatState.infiniteDungeonRun = undefined;
+    releasePartyMembersInPlace(state, character, 'fled', events);
   }
   character.activeTask = {
     kind: 'idle',
@@ -1285,7 +1410,14 @@ export function setSlottedAbilityOnDraft(params: {
   return true;
 }
 
+const ONCE_PER_COMBAT_ABILITIES = new Set([
+  'ab_valeri_adapt',
+  'ab_lumen_lucky_dodge',
+  'ab_drakoni_breath_weapon',
+]);
+
 function executePlayerAbilityInCombat(params: {
+  state?: SaveState;
   ability: AbilityDef;
   character: CharacterState;
   account: AccountState;
@@ -1297,14 +1429,18 @@ function executePlayerAbilityInCombat(params: {
   currentTick: number;
   emitDetailed: boolean;
 }): boolean {
-  const { ability, character, account, cs, enemy, rng, registry, events, currentTick, emitDetailed } =
+  const { state, ability, character, account, cs, enemy, rng, registry, events, currentTick, emitDetailed } =
     params;
 
   if ((cs.abilityCooldowns[ability.id] ?? 0) > 0) return false;
   if (
-    ability.id === 'ab_valeri_adapt' &&
+    ONCE_PER_COMBAT_ABILITIES.has(ability.id) &&
     cs.usedOncePerCombatAbilityIds?.includes(ability.id)
   ) {
+    return false;
+  }
+  const currentDay = state?.world.inWorldDay ?? 1;
+  if (ability.id === 'ab_vaelborn_pact' && character.pactUsedDay === currentDay) {
     return false;
   }
   const stats = computeCombatDerivedStats(character, registry);
@@ -1322,14 +1458,28 @@ function executePlayerAbilityInCombat(params: {
     );
   }
 
-  if (ability.id === 'ab_valeri_adapt') {
+  if (ONCE_PER_COMBAT_ABILITIES.has(ability.id)) {
     cs.usedOncePerCombatAbilityIds = [
       ...(cs.usedOncePerCombatAbilityIds ?? []),
       ability.id,
     ];
   }
+  if (ability.id === 'ab_vaelborn_pact') {
+    character.pactUsedDay = currentDay;
+    const hpCost = Math.max(1, Math.round(character.hp * 0.15));
+    character.hp = Math.max(1, character.hp - hpCost);
+  }
 
-  const cdrScale = Math.max(0.5, 1 - stats.cooldownReductionPct / 100);
+  // Vaelborn Rift Affinity: -20% cooldown on shadow/dark/pact abilities
+  const isDarkAbility =
+    ability.damageType === 'shadow' ||
+    ability.resourceCost.some((c) => c.resourceId === 'pact') ||
+    ability.id.includes('blink') ||
+    ability.id.includes('rift');
+  const riftCdrPct = isDarkAbility
+    ? getRacialRuleValue(character, 'rift_affinity', 'darkCooldownReductionPct', registry)
+    : 0;
+  const cdrScale = Math.max(0.4, 1 - (stats.cooldownReductionPct + riftCdrPct) / 100);
   cs.abilityCooldowns[ability.id] = Math.max(10, Math.round((ability.cooldownTicks * cdrScale) / 10) * 10);
 
   let dmgDealt = 0;
@@ -1349,7 +1499,11 @@ function executePlayerAbilityInCombat(params: {
         : stats.attack * 0.7 + stats.strength * 0.85;
     const isCrit = nextFloatInPlace(rng) * 100 < stats.critChancePct;
     const critMult = isCrit ? stats.critDamageMult : 1;
-    const dmgType: DamageType = ability.damageType ?? (stats.combatStyle === 'magic' ? 'arcane' : 'physical');
+    // Drakoni Breath Weapon inherits chosen elemental lineage
+    const dmgType: DamageType =
+      ability.id === 'ab_drakoni_breath_weapon'
+        ? character.racialChoice?.drakoniElement ?? 'fire'
+        : ability.damageType ?? (stats.combatStyle === 'magic' ? 'arcane' : 'physical');
     const enemyResist = enemy.resistances[dmgType] ?? 0;
     const magicBonus =
       stats.combatStyle === 'magic' || dmgType !== 'physical'
@@ -1357,6 +1511,21 @@ function executePlayerAbilityInCombat(params: {
         : 1;
     const mitigation =
       dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+    // Lycanth Pack Bond: +25% summon/pet ability damage
+    const summonMult = ability.summonId
+      ? 1 + getRacialRuleValue(character, 'pack_bond', 'summonDamagePct', registry) / 100
+      : 1;
+    // Pelagic Depth Hunter: +15% ranged damage vs aquatic enemies/regions
+    const isAquaticTarget =
+      enemy.id.includes('aquatic') ||
+      enemy.id.includes('reef') ||
+      enemy.id.includes('sea') ||
+      registry.regions.get(cs.regionId)?.tags?.includes('aquatic') ||
+      registry.regions.get(cs.regionId)?.biome?.includes('water');
+    const depthHunterMult =
+      stats.combatStyle === 'ranged' && isAquaticTarget
+        ? 1 + getRacialRuleValue(character, 'depth_hunter', 'rangedAquaticDmgPct', registry) / 100
+        : 1;
 
     const rawDamage =
       (8 + rawStat) *
@@ -1366,6 +1535,8 @@ function executePlayerAbilityInCombat(params: {
       critMult *
       magicBonus *
       mitigation *
+      summonMult *
+      depthHunterMult *
       Math.max(0.2, 1 - enemyResist / 100);
 
     dmgDealt = Math.max(1, Math.round(rawDamage));
@@ -1438,6 +1609,7 @@ export function triggerAbilityOnDraft(params: {
   if (!ability || !enemy) return false;
 
   const fired = executePlayerAbilityInCombat({
+    state,
     ability,
     character,
     account: state.account,
@@ -1521,11 +1693,24 @@ function handleEnemyDefeatedInCombat(params: {
 }): void {
   const { state, character, cs, enemy, rng, registry, events, currentTick, emitDetailed } = params;
   const region = registry.regions.get(cs.regionId);
-  const xpMult = region?.xpMult ?? 1;
-  const lootMult = region?.lootMult ?? 1;
+  const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
+  const accBonus = getAccountLevelBonuses(state.account.accountLevel ?? 1);
+  const legBonus = getLegacyUpgradeBonuses(state.account);
+  const evtBonus = computeActiveEventBonuses(state.account, registry);
+  const infRewardMult = cs.infiniteDungeonRun?.rewardMult ?? 1;
+  const metaXpMult = 1 + (accBonus.xpPct + legBonus.xpPct + evtBonus.xpPct) / 100;
+  const xpMult = (region?.xpMult ?? 1) * wtDef.xpMult * infRewardMult * metaXpMult;
+  const lootMult = (region?.lootMult ?? 1) * infRewardMult;
 
   cs.kills += 1;
   character.activeTask.cyclesCompleted += 1;
+
+  // Gruum Bloodlust: heal 6% Max HP on kill
+  const bloodlustPct = getRacialRuleValue(character, 'bloodlust', 'killHealMaxHpPct', registry);
+  if (bloodlustPct > 0 && character.hp > 0 && character.hp < character.maxHp) {
+    const heal = Math.max(1, Math.round((character.maxHp * bloodlustPct) / 100));
+    character.hp = Math.min(character.maxHp, character.hp + heal);
+  }
 
   const { xpAwarded, classXpAwarded } = awardCombatKillXp({
     character,
@@ -1535,6 +1720,20 @@ function handleEnemyDefeatedInCombat(params: {
     registry,
     events,
   });
+
+  // Account XP from combat defeat
+  grantAccountXpOnDraft(state, Math.max(2, Math.round(enemy.level * 1.5 * wtDef.xpMult)), events);
+
+  // Endgame currency drops (Bosses + World Tier 2+ kills)
+  if (enemy.tier === 'boss' || enemy.tier === 'world_boss') {
+    grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'resonance', baseAmount: 3, registry });
+    grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'relic_shards', baseAmount: 2, registry });
+  } else if (wtDef.tier >= 2) {
+    grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'resonance', baseAmount: 1, registry });
+    if (cs.kills % 3 === 0) {
+      grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'relic_shards', baseAmount: 1, registry });
+    }
+  }
 
   const lt = registry.lootTables.get(enemy.lootTableId);
   const goldDropped = lt
@@ -1552,6 +1751,42 @@ function handleEnemyDefeatedInCombat(params: {
         emitDetailed,
       })
     : 0;
+
+  // Party Combat: grant XP & shared loot to recruited party members and revive downed allies on kill
+  if (cs.partyMembers && cs.partyMembers.length > 0) {
+    for (const pm of cs.partyMembers) {
+      const mChar = state.characters[pm.characterId];
+      if (!mChar) continue;
+      awardCombatKillXp({
+        character: mChar,
+        account: state.account,
+        enemy,
+        xpMult,
+        registry,
+        events,
+      });
+      if (lt) {
+        grantLootFromTable({
+          state,
+          table: lt,
+          lootMult: Math.max(0.5, lootMult * 0.65),
+          character: mChar,
+          account: state.account,
+          rng,
+          registry,
+          events,
+          cs,
+          currentTick,
+          emitDetailed: false,
+        });
+      }
+      if (!pm.alive) {
+        pm.alive = true;
+        pm.hp = Math.max(1, Math.round(pm.maxHp * 0.3));
+        mChar.hp = pm.hp;
+      }
+    }
+  }
 
   recordQuestProgressOnDraft({
     character,
@@ -1664,6 +1899,11 @@ function handleEnemyDefeatedInCombat(params: {
           });
         }
         run.completed = true;
+        // Endgame rewards for clearing Anchor Dungeon
+        grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'resonance', baseAmount: 8, registry });
+        grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'relic_shards', baseAmount: 5, registry });
+        grantAccountXpOnDraft(state, 100, events);
+        syncUnlockedWorldTiersInPlace(state);
         appendCombatLog(
           cs,
           character.id,
@@ -1675,6 +1915,7 @@ function handleEnemyDefeatedInCombat(params: {
           true
         );
         cs.dungeonRun = undefined;
+        releasePartyMembersInPlace(state, character, 'cleared', events);
         character.activeTask = {
           kind: 'idle',
           progressTicks: 0,
@@ -1724,8 +1965,92 @@ function handleEnemyDefeatedInCombat(params: {
     }
   }
 
-  // Open-world hunting respawn
-  const init = buildEnemyInitialState(enemy);
+  // Infinite Dungeon progression (endless challenge mode, distinct from Anchor dungeons)
+  if (cs.infiniteDungeonRun) {
+    const inf = cs.infiniteDungeonRun;
+    inf.killsOnFloor += 1;
+    if (inf.killsOnFloor >= inf.killsRequired) {
+      const clearedFloor = inf.floor;
+      state.account.deepestInfiniteDungeonFloor = Math.max(
+        state.account.deepestInfiniteDungeonFloor ?? 0,
+        clearedFloor
+      );
+      const resEarned = grantEndgameCurrencyOnDraft({
+        account: state.account,
+        currencyId: 'resonance',
+        baseAmount: 2 + Math.floor(clearedFloor * 0.8),
+        registry,
+      });
+      const shardsEarned = grantEndgameCurrencyOnDraft({
+        account: state.account,
+        currencyId: 'relic_shards',
+        baseAmount: 1 + Math.floor(clearedFloor / 3) + (inf.isBossFloor ? 2 : 0),
+        registry,
+      });
+      grantAccountXpOnDraft(state, 25 + clearedFloor * 8, events);
+      syncUnlockedWorldTiersInPlace(state);
+      events.push({
+        type: 'INFINITE_FLOOR_CLEARED',
+        characterId: character.id,
+        floorCleared: clearedFloor,
+        deepestFloor: state.account.deepestInfiniteDungeonFloor,
+        resonanceEarned: resEarned,
+        relicShardsEarned: shardsEarned,
+      });
+      appendCombatLog(
+        cs,
+        character.id,
+        state.account,
+        currentTick,
+        'dungeon',
+        'Infinite Dungeon',
+        `Cleared Floor ${clearedFloor}! (+${resEarned} Resonance, +${shardsEarned} Relic Shards)`,
+        true
+      );
+      // Advance seamlessly to next floor
+      const nextFloor = clearedFloor + 1;
+      const nextCfg = getInfiniteDungeonFloorConfig(nextFloor, registry);
+      cs.infiniteDungeonRun = {
+        floor: nextFloor,
+        killsOnFloor: 0,
+        killsRequired: nextCfg.killsRequired,
+        isBossFloor: nextCfg.isBossFloor,
+        enemyHpMult: nextCfg.enemyHpMult,
+        enemyDmgMult: nextCfg.enemyDmgMult,
+        rewardMult: nextCfg.rewardMult,
+        totalFloorsCleared: (inf.totalFloorsCleared ?? 0) + 1,
+      };
+      const nextEnemy = registry.enemies.get(nextCfg.enemyId) ?? enemy;
+      const nextInit = buildEnemyInitialState(nextEnemy, wtDef.enemyHpMult * nextCfg.enemyHpMult);
+      cs.enemyId = nextEnemy.id;
+      cs.enemyHp = nextInit.enemyHp;
+      cs.enemyMaxHp = nextInit.enemyMaxHp;
+      cs.enemyShield = 0;
+      cs.enemyAttackProgressTicks = 0;
+      cs.enemyAbilityCooldowns = nextInit.enemyAbilityCooldowns;
+      cs.enemyStatuses = [];
+      cs.activeBossPhaseIndex = -1;
+      cs.usedOncePerCombatAbilityIds = [];
+      character.activeTask.targetId = nextEnemy.id;
+      character.activeTask.label = `Infinite Floor ${nextFloor}${nextCfg.isBossFloor ? ' (Boss)' : ''}: ${registry.strings.t(nextEnemy.nameKey)}`;
+      return;
+    }
+
+    // Respawn next enemy on the same Infinite Dungeon floor
+    const sameInit = buildEnemyInitialState(enemy, wtDef.enemyHpMult * inf.enemyHpMult);
+    cs.enemyHp = sameInit.enemyHp;
+    cs.enemyMaxHp = sameInit.enemyMaxHp;
+    cs.enemyShield = 0;
+    cs.enemyAttackProgressTicks = 0;
+    cs.enemyAbilityCooldowns = sameInit.enemyAbilityCooldowns;
+    cs.enemyStatuses = [];
+    cs.activeBossPhaseIndex = -1;
+    cs.usedOncePerCombatAbilityIds = [];
+    return;
+  }
+
+  // Open-world hunting respawn (scaled by active World Tier)
+  const init = buildEnemyInitialState(enemy, wtDef.enemyHpMult);
   cs.enemyHp = init.enemyHp;
   cs.enemyMaxHp = init.enemyMaxHp;
   cs.enemyShield = 0;
@@ -1813,15 +2138,39 @@ function tryAutoEatFood(
   if (threshold <= 0) return;
   if ((character.hp / Math.max(1, character.maxHp)) * 100 > threshold) return;
 
+  const isIronboundRepair =
+    getRacialRuleValue(character, 'repair_self', 'metalRepairConsume', registry) > 0;
   const idx = character.inventory.findIndex((inst) => {
     const def = registry.items.get(inst.itemId);
-    return def?.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
+    if (!def) return false;
+    if (isIronboundRepair) {
+      const mat = def.materialId ? registry.materials.get(def.materialId) : undefined;
+      return (
+        (mat?.ladder === 'metal' || mat?.ladder === 'stone') &&
+        (def.kind === 'refined' || def.kind === 'raw')
+      );
+    }
+    return def.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
   });
   if (idx < 0) return;
 
   const inst = character.inventory[idx];
   const def = registry.items.get(inst.itemId)!;
-  const heal = def.consumeEffect?.healHp ?? 0;
+  let heal = def.consumeEffect?.healHp ?? 0;
+  if (isIronboundRepair) {
+    const mat = def.materialId ? registry.materials.get(def.materialId) : undefined;
+    heal = 24 + (mat?.tierIndex ?? 1) * 8;
+  } else {
+    const foodBonusPct = getRacialRuleValue(
+      character,
+      'second_breakfast',
+      'foodHealBonusPct',
+      registry
+    );
+    if (foodBonusPct > 0) {
+      heal = Math.round(heal * (1 + foodBonusPct / 100));
+    }
+  }
   const cd = Math.max(10, def.consumeEffect?.cooldownTicks ?? 20);
 
   character.hp = Math.min(character.maxHp, character.hp + heal);
@@ -1904,6 +2253,13 @@ export function advanceCombatInPlace(params: {
       const cur = character.resources[rId] ?? 0;
       character.resources[rId] = Math.min(def.maxBase, cur + def.regenPer10Ticks);
     }
+    // Support/Medical passive combat sustain from First Aid / Medicine / Surgery (0 at Lv 1)
+    if (character.hp > 0 && character.hp < character.maxHp) {
+      const medSustain = computeCombatSpecializationBonuses(character, undefined, 'melee').sustainHpPer10Ticks;
+      if (medSustain > 0) {
+        character.hp = Math.min(character.maxHp, character.hp + medSustain);
+      }
+    }
   }
 
   // 3. Status Effects DoTs / HoTs / Expirations
@@ -1982,44 +2338,55 @@ export function advanceCombatInPlace(params: {
             hotHeal
           );
         } else if (def.kind === 'dot' && def.tickPower > 0) {
-          const resist = def.damageType ? stats.resistances[def.damageType] ?? 0 : 0;
-          const dotDmg = Math.max(
-            1,
-            Math.round(def.tickPower * se.stacks * Math.max(0.25, 1 - resist / 100))
-          );
-          let remDmg = dotDmg;
-          if (cs.playerShield > 0) {
-            const abs = Math.min(cs.playerShield, remDmg);
-            cs.playerShield -= abs;
-            remDmg -= abs;
+          // Ironbound Tireless: poison immunity
+          const poisonImmune =
+            def.damageType === 'poison' &&
+            getRacialRuleValue(character, 'tireless', 'poisonImmune', registry) > 0;
+          if (!poisonImmune) {
+            const resist = def.damageType ? stats.resistances[def.damageType] ?? 0 : 0;
+            const dotDmg = Math.max(
+              1,
+              Math.round(def.tickPower * se.stacks * Math.max(0.25, 1 - resist / 100))
+            );
+            let remDmg = dotDmg;
+            if (cs.playerShield > 0) {
+              const abs = Math.min(cs.playerShield, remDmg);
+              cs.playerShield -= abs;
+              remDmg -= abs;
+            }
+            character.hp = Math.max(0, character.hp - remDmg);
+            appendCombatLog(
+              cs,
+              character.id,
+              state.account,
+              currentTick,
+              'status',
+              registry.strings.t(def.nameKey),
+              `${registry.strings.t(def.nameKey)} deals ${dotDmg} dmg to ${character.name}`,
+              emitDetailed,
+              character.name,
+              dotDmg
+            );
           }
-          character.hp = Math.max(0, character.hp - remDmg);
-          appendCombatLog(
-            cs,
-            character.id,
-            state.account,
-            currentTick,
-            'status',
-            registry.strings.t(def.nameKey),
-            `${registry.strings.t(def.nameKey)} deals ${dotDmg} dmg to ${character.name}`,
-            emitDetailed,
-            character.name,
-            dotDmg
-          );
         }
       }
     }
     if (se.remainingTicks <= 0) {
       if (def?.kind === 'shield') cs.playerShield = 0;
+      const expiredId = se.statusId;
       cs.playerStatuses.splice(i, 1);
+      // Ironbound Overclock triggers a cooling debuff once the speed surge ends
+      if (expiredId === 'st_overclock') {
+        applyStatusEffectInPlace(cs.playerStatuses, 'st_overclock_cooling', 'player', registry);
+      }
     }
   }
 
   // 4. Player Auto-Attack
-  const eProfile = getEffectiveEnemyCombatProfile(enemy, cs, stats, registry);
+  const eProfile = getEffectiveEnemyCombatProfile(enemy, cs, stats, registry, state.account);
   character.activeTask.durationTicks = stats.attackIntervalTicks;
 
-  if (!stats.stunned && cs.autoAttackEnabled) {
+  if (character.hp > 0 && !stats.stunned && cs.autoAttackEnabled) {
     cs.playerAttackProgressTicks += step;
     character.activeTask.progressTicks = cs.playerAttackProgressTicks;
     if (cs.playerAttackProgressTicks >= stats.attackIntervalTicks) {
@@ -2044,15 +2411,37 @@ export function advanceCombatInPlace(params: {
           stats.combatStyle === 'magic' ? 1 + eProfile.magicVulnPct / 100 : 1;
         const armorMit =
           dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+        // Pelagic Depth Hunter (+15% ranged vs aquatic)
+        const isAquaticTarget =
+          enemy.id.includes('aquatic') ||
+          enemy.id.includes('reef') ||
+          enemy.id.includes('sea') ||
+          region.tags?.includes('aquatic') ||
+          region.biome?.includes('water');
+        const depthHunterMult =
+          stats.combatStyle === 'ranged' && isAquaticTarget
+            ? 1 + getRacialRuleValue(character, 'depth_hunter', 'rangedAquaticDmgPct', registry) / 100
+            : 1;
+        // Gruum Warrior Spirit: reroll below-average variance roll once
+        const hasWarriorSpirit =
+          getRacialRuleValue(character, 'warrior_spirit', 'rerollLowDmg', registry) > 0;
+        let variance = 1;
+        if (hasWarriorSpirit) {
+          let r = 0.85 + nextFloatInPlace(rng) * 0.3;
+          if (r < 1) r = 0.85 + nextFloatInPlace(rng) * 0.3;
+          variance = r;
+        }
         let dmg = Math.max(
           1,
           Math.round(
             baseDmg *
+              variance *
               (1 + stats.damageMultPct / 100) *
               tri.damageMult *
               critMult *
               magicVulnMult *
               armorMit *
+              depthHunterMult *
               Math.max(0.2, 1 - enemyResist / 100)
           )
         );
@@ -2110,6 +2499,103 @@ export function advanceCombatInPlace(params: {
     }
   }
 
+  // 4b. Recruited Party Members Auto-Attack & Ability Execution
+  if (cs.partyMembers && cs.partyMembers.length > 0 && cs.enemyHp > 0) {
+    for (const pm of cs.partyMembers) {
+      if (!pm.alive) continue;
+      const mChar = state.characters[pm.characterId];
+      if (!mChar) continue;
+      // Tick member ability cooldowns
+      for (const abId of Object.keys(pm.abilityCooldowns)) {
+        const rem = (pm.abilityCooldowns[abId] ?? 0) - step;
+        if (rem <= 0) delete pm.abilityCooldowns[abId];
+        else pm.abilityCooldowns[abId] = rem;
+      }
+      const mStats = computeCombatDerivedStats(mChar, registry);
+      pm.maxHp = mStats.maxHp;
+      pm.attackProgressTicks += step;
+      if (pm.attackProgressTicks >= mStats.attackIntervalTicks) {
+        pm.attackProgressTicks -= mStats.attackIntervalTicks;
+        // Fire first ready offensive slotted ability if available
+        let abilityCoeff = 1;
+        let usedAbName: string | null = null;
+        for (const abId of mChar.slottedAbilityIds) {
+          if (!abId) continue;
+          if ((pm.abilityCooldowns[abId] ?? 0) > 0) continue;
+          const abDef = registry.abilities.get(abId);
+          if (!abDef) continue;
+          if (abDef.healCoeff && abDef.healCoeff > 0 && pm.hp < pm.maxHp * 0.65) {
+            pm.abilityCooldowns[abId] = abDef.cooldownTicks;
+            const heal = Math.max(1, Math.round(pm.maxHp * abDef.healCoeff));
+            pm.hp = Math.min(pm.maxHp, pm.hp + heal);
+            mChar.hp = pm.hp;
+            break;
+          }
+          if (abDef.damageCoeff > 1) {
+            pm.abilityCooldowns[abId] = abDef.cooldownTicks;
+            abilityCoeff = abDef.damageCoeff;
+            usedAbName = registry.strings.t(abDef.nameKey);
+            break;
+          }
+        }
+        const tri = getCombatTriangleModifiers(mStats.combatStyle, enemy.combatStyle);
+        const hitChance = Math.max(20, Math.min(98, mStats.accuracy - eProfile.evasion + tri.accuracyModPct));
+        if (nextFloatInPlace(rng) * 100 < hitChance) {
+          const isCrit = nextFloatInPlace(rng) * 100 < mStats.critChancePct;
+          const baseDmg =
+            mStats.combatStyle === 'magic'
+              ? 7 + Math.max(mStats.magicPower, mStats.attack) * 1.4
+              : 6 + mStats.attack * 0.65 + mStats.strength * 0.8;
+          const dmgType: DamageType = mStats.combatStyle === 'magic' ? 'arcane' : 'physical';
+          const armorMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+          let mDmg = Math.max(
+            1,
+            Math.round(
+              baseDmg *
+                abilityCoeff *
+                (1 + mStats.damageMultPct / 100) *
+                tri.damageMult *
+                (isCrit ? mStats.critDamageMult : 1) *
+                armorMit
+            )
+          );
+          if (cs.enemyShield > 0) {
+            const abs = Math.min(cs.enemyShield, mDmg);
+            cs.enemyShield -= abs;
+            mDmg -= abs;
+          }
+          cs.enemyHp = Math.max(0, cs.enemyHp - mDmg);
+          appendCombatLog(
+            cs,
+            character.id,
+            state.account,
+            currentTick,
+            usedAbName ? 'ability' : 'hit',
+            mChar.name,
+            `${mChar.name} ${usedAbName ? `casts ${usedAbName}` : 'strikes'} for ${mDmg}${isCrit ? ' CRIT!' : ''}`,
+            emitDetailed,
+            registry.strings.t(enemy.nameKey),
+            mDmg
+          );
+          if (cs.enemyHp <= 0) {
+            handleEnemyDefeatedInCombat({
+              state,
+              character,
+              cs,
+              enemy,
+              rng,
+              registry,
+              events,
+              currentTick,
+              emitDetailed,
+            });
+            return;
+          }
+        }
+      }
+    }
+  }
+
   // 5. Enemy Hidden-Cooldown Abilities + Auto-Attack
   if (!eProfile.stunned) {
     // Check any ready hidden ability
@@ -2126,6 +2612,28 @@ export function advanceCombatInPlace(params: {
           const dmgType: DamageType = abDef.damageType ?? 'physical';
           const pResist = stats.resistances[dmgType] ?? 0;
           const pMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + stats.armor * 2.2)) : 1;
+          // Lumen Lucky Dodge: guaranteed evade consumes status once per fight
+          const luckyIdxAb = cs.playerStatuses.findIndex((ps) => ps.statusId === 'st_lucky_dodge');
+          if (luckyIdxAb >= 0) {
+            cs.playerStatuses.splice(luckyIdxAb, 1);
+            appendCombatLog(
+              cs,
+              character.id,
+              state.account,
+              currentTick,
+              'miss',
+              character.name,
+              `${character.name} triggers Lucky Dodge vs ${registry.strings.t(abDef.nameKey)}!`,
+              emitDetailed,
+              registry.strings.t(enemy.nameKey)
+            );
+            break;
+          }
+          // Gruum Pain Resistance: -20% damage taken below 20% HP
+          const painResPct =
+            character.hp / Math.max(1, stats.maxHp) < 0.2
+              ? getRacialRuleValue(character, 'pain_resistance', 'lowHpDamageReductionPct', registry)
+              : 0;
           let abDmg = Math.max(
             1,
             Math.round(
@@ -2134,6 +2642,7 @@ export function advanceCombatInPlace(params: {
                 eProfile.damageMult *
                 tri.damageMult *
                 pMit *
+                (1 - painResPct / 100) *
                 Math.max(0.2, 1 - pResist / 100)
             )
           );
@@ -2144,6 +2653,8 @@ export function advanceCombatInPlace(params: {
           }
           character.hp = Math.max(0, character.hp - abDmg);
           if (abDef.appliesStatus) {
+            const poisonImmune =
+              getRacialRuleValue(character, 'tireless', 'poisonImmune', registry) > 0;
             for (const app of abDef.appliesStatus) {
               if (app.chance >= 1 || nextFloatInPlace(rng) < app.chance) {
                 if (app.target === 'self') {
@@ -2155,6 +2666,10 @@ export function advanceCombatInPlace(params: {
                       ?.modifiers.some((m) => m.stat === 'stunImmune' && m.value > 0)
                   );
                   if (app.statusId === 'st_stunned' && playerStunImmune) {
+                    continue;
+                  }
+                  const statusDef = registry.statusEffects.get(app.statusId);
+                  if (poisonImmune && statusDef?.damageType === 'poison') {
                     continue;
                   }
                   applyStatusEffectInPlace(cs.playerStatuses, app.statusId, 'enemy', registry);
@@ -2192,61 +2707,106 @@ export function advanceCombatInPlace(params: {
       cs.enemyAttackProgressTicks += step;
       if (cs.enemyAttackProgressTicks >= eProfile.attackIntervalTicks) {
         cs.enemyAttackProgressTicks -= eProfile.attackIntervalTicks;
-        const tri = getCombatTriangleModifiers(enemy.combatStyle, stats.combatStyle);
-        const eHitChance = Math.max(
-          15,
-          Math.min(95, eProfile.accuracy - stats.evasion + tri.accuracyModPct)
-        );
-        if (nextFloatInPlace(rng) * 100 < eHitChance) {
-          const blocked = nextFloatInPlace(rng) * 100 < stats.blockPct;
-          const enemyRaw =
-            enemy.combatStyle === 'magic'
-              ? 5 + (enemy.stats.magicPower ?? enemy.level * 1.4) * 1.2
-              : 4 + (enemy.stats.attack ?? enemy.level) * 0.6 + (enemy.stats.strength ?? enemy.level) * 0.7;
-          const dmgType: DamageType = enemy.combatStyle === 'magic' ? 'arcane' : 'physical';
-          const pResist = stats.resistances[dmgType] ?? 0;
-          const pMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + stats.armor * 2.2)) : 1;
-          let eDmg = Math.max(
-            1,
-            Math.round(
-              enemyRaw *
-                eProfile.damageMult *
-                tri.damageMult *
-                (blocked ? 0.45 : 1) *
-                pMit *
-                Math.max(0.2, 1 - pResist / 100)
-            )
-          );
-          if (cs.playerShield > 0) {
-            const abs = Math.min(cs.playerShield, eDmg);
-            cs.playerShield -= abs;
-            eDmg -= abs;
-          }
-          character.hp = Math.max(0, character.hp - eDmg);
-          appendCombatLog(
-            cs,
-            character.id,
-            state.account,
-            currentTick,
-            'hit',
-            registry.strings.t(enemy.nameKey),
-            `${registry.strings.t(enemy.nameKey)} hits for ${eDmg}${blocked ? ' (Blocked)' : ''}`,
-            emitDetailed,
-            character.name,
-            eDmg
-          );
-        } else {
+        const luckyIdxAtk = cs.playerStatuses.findIndex((ps) => ps.statusId === 'st_lucky_dodge');
+        if (luckyIdxAtk >= 0) {
+          cs.playerStatuses.splice(luckyIdxAtk, 1);
           appendCombatLog(
             cs,
             character.id,
             state.account,
             currentTick,
             'miss',
-            registry.strings.t(enemy.nameKey),
-            `${registry.strings.t(enemy.nameKey)} misses`,
+            character.name,
+            `${character.name} triggers Lucky Dodge!`,
             emitDetailed,
-            character.name
+            registry.strings.t(enemy.nameKey)
           );
+        } else {
+          const tri = getCombatTriangleModifiers(enemy.combatStyle, stats.combatStyle);
+          const eHitChance = Math.max(
+            15,
+            Math.min(95, eProfile.accuracy - stats.evasion + tri.accuracyModPct)
+          );
+          if (nextFloatInPlace(rng) * 100 < eHitChance) {
+            const blocked = nextFloatInPlace(rng) * 100 < stats.blockPct;
+            const enemyRaw =
+              enemy.combatStyle === 'magic'
+                ? 5 + (enemy.stats.magicPower ?? enemy.level * 1.4) * 1.2
+                : 4 + (enemy.stats.attack ?? enemy.level) * 0.6 + (enemy.stats.strength ?? enemy.level) * 0.7;
+            const dmgType: DamageType = enemy.combatStyle === 'magic' ? 'arcane' : 'physical';
+            const pResist = stats.resistances[dmgType] ?? 0;
+            const pMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + stats.armor * 2.2)) : 1;
+            const painResPct =
+              character.hp / Math.max(1, stats.maxHp) < 0.2
+                ? getRacialRuleValue(character, 'pain_resistance', 'lowHpDamageReductionPct', registry)
+                : 0;
+            let eDmg = Math.max(
+              1,
+              Math.round(
+                enemyRaw *
+                  eProfile.damageMult *
+                  tri.damageMult *
+                  (blocked ? 0.45 : 1) *
+                  pMit *
+                  (1 - painResPct / 100) *
+                  Math.max(0.2, 1 - pResist / 100)
+              )
+            );
+            if (cs.playerShield > 0) {
+              const abs = Math.min(cs.playerShield, eDmg);
+              cs.playerShield -= abs;
+              eDmg -= abs;
+            }
+            character.hp = Math.max(0, character.hp - eDmg);
+            appendCombatLog(
+              cs,
+              character.id,
+              state.account,
+              currentTick,
+              'hit',
+              registry.strings.t(enemy.nameKey),
+              `${registry.strings.t(enemy.nameKey)} hits for ${eDmg}${blocked ? ' (Blocked)' : ''}`,
+              emitDetailed,
+              character.name,
+              eDmg
+            );
+          } else {
+            appendCombatLog(
+              cs,
+              character.id,
+              state.account,
+              currentTick,
+              'miss',
+              registry.strings.t(enemy.nameKey),
+              `${registry.strings.t(enemy.nameKey)} misses`,
+              emitDetailed,
+              character.name
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 5b. If leader is down (0 HP) while recruited party members still stand, enemy attacks the next living party member
+  if (character.hp <= 0 && cs.partyMembers && cs.partyMembers.length > 0 && !eProfile.stunned) {
+    const aliveMember = cs.partyMembers.find((pm) => pm.alive && pm.hp > 0);
+    if (aliveMember) {
+      cs.enemyAttackProgressTicks += step;
+      if (cs.enemyAttackProgressTicks >= eProfile.attackIntervalTicks) {
+        cs.enemyAttackProgressTicks -= eProfile.attackIntervalTicks;
+        const mChar = state.characters[aliveMember.characterId];
+        const mStats = mChar ? computeCombatDerivedStats(mChar, registry) : stats;
+        const enemyRaw =
+          enemy.combatStyle === 'magic'
+            ? 5 + (enemy.stats.magicPower ?? enemy.level * 1.4) * 1.2
+            : 4 + (enemy.stats.attack ?? enemy.level) * 0.6 + (enemy.stats.strength ?? enemy.level) * 0.7;
+        const pMit = Math.max(0.35, 100 / (100 + mStats.armor * 2.2));
+        const eDmg = Math.max(1, Math.round(enemyRaw * eProfile.damageMult * pMit));
+        aliveMember.hp = Math.max(0, aliveMember.hp - eDmg);
+        if (mChar) mChar.hp = aliveMember.hp;
+        if (aliveMember.hp <= 0) {
+          aliveMember.alive = false;
         }
       }
     }
@@ -2256,9 +2816,23 @@ export function advanceCombatInPlace(params: {
   if (character.hp > 0) {
     tryAutoEatFood(character, state.account, state.settings, cs, registry, events, currentTick, emitDetailed);
   }
+  if (cs.partyMembers && cs.partyMembers.length > 0) {
+    for (const pm of cs.partyMembers) {
+      if (!pm.alive || pm.hp <= 0) continue;
+      const mChar = state.characters[pm.characterId];
+      if (!mChar) continue;
+      mChar.hp = pm.hp;
+      tryAutoEatFood(mChar, state.account, state.settings, cs, registry, events, currentTick, false);
+      pm.hp = mChar.hp;
+    }
+  }
 
-  // 7. Player Death Check
-  if (character.hp <= 0) {
+  // 7. Player Death / Party Wipe Check
+  const anyPartyAlive =
+    cs.partyMembers !== undefined &&
+    cs.partyMembers.some((pm) => pm.alive && pm.hp > 0);
+
+  if (character.hp <= 0 && !anyPartyAlive) {
     cs.deaths += 1;
     applyCombatDeathPenalty({
       character,
@@ -2270,6 +2844,28 @@ export function advanceCombatInPlace(params: {
       events,
       currentTick,
     });
+    // Party wipe: each recruited party member independently suffers their own Section 3 death penalty
+    // while Shared Account Bank remains 100% protected.
+    if (cs.partyMembers && cs.partyMembers.length > 0) {
+      for (const pm of cs.partyMembers) {
+        const mChar = state.characters[pm.characterId];
+        if (!mChar) continue;
+        applyCombatDeathPenalty({
+          character: mChar,
+          account: state.account,
+          region,
+          rng,
+          isOffline,
+          registry,
+          events,
+          currentTick,
+        });
+        syncCharacterMaxHp(mChar, registry);
+        mChar.hp = mChar.maxHp;
+      }
+      releasePartyMembersInPlace(state, character, 'wiped', events);
+    }
+
     // Respawn safely and halt combat cleanly
     syncCharacterMaxHp(character, registry);
     character.hp = character.maxHp;
@@ -2277,6 +2873,7 @@ export function advanceCombatInPlace(params: {
     cs.enemyStatuses = [];
     cs.playerShield = 0;
     cs.dungeonRun = undefined;
+    cs.infiniteDungeonRun = undefined;
     character.activeTask = {
       kind: 'idle',
       progressTicks: 0,
@@ -2474,4 +3071,486 @@ export function applyBatchedOfflineCombatEpochs(params: {
     scaledKills
   );
 }
+
+// ---------------------------------------------------------------------------
+// Part 3B — Infinite Dungeon, Party Combat & Character Duels
+// ---------------------------------------------------------------------------
+
+const INFINITE_NORMAL_ENEMY_ROTATION: ContentId[] = [
+  'enemy_forest_boar',
+  'enemy_briar_bowman',
+  'enemy_ley_wisp',
+  'enemy_ironcrag_marauder',
+];
+
+export interface InfiniteFloorConfig {
+  floor: number;
+  isBossFloor: boolean;
+  killsRequired: number;
+  enemyId: ContentId;
+  enemyHpMult: number;
+  enemyDmgMult: number;
+  rewardMult: number;
+}
+
+export function getInfiniteDungeonFloorConfig(
+  floor: number,
+  registry: ContentRegistry = contentRegistry
+): InfiniteFloorConfig {
+  const f = Math.max(1, Math.floor(floor));
+  const isBossFloor = f % 5 === 0;
+  const killsRequired = isBossFloor ? 1 : 3;
+  const enemyHpMult = Number((1 + (f - 1) * 0.28 + Math.pow(f - 1, 1.35) * 0.08).toFixed(3));
+  const enemyDmgMult = Number((1 + (f - 1) * 0.18 + Math.pow(f - 1, 1.2) * 0.04).toFixed(3));
+  const rewardMult = Number((1 + (f - 1) * 0.25).toFixed(3));
+
+  let enemyId: ContentId = isBossFloor
+    ? 'enemy_slagheart_forgemaster'
+    : INFINITE_NORMAL_ENEMY_ROTATION[(f - 1) % INFINITE_NORMAL_ENEMY_ROTATION.length];
+  if (!registry.enemies.get(enemyId)) {
+    const all = registry.enemies.all();
+    enemyId = all[0]?.id ?? 'enemy_forest_boar';
+  }
+  return {
+    floor: f,
+    isBossFloor,
+    killsRequired,
+    enemyId,
+    enemyHpMult,
+    enemyDmgMult,
+    rewardMult,
+  };
+}
+
+export function releasePartyMembersInPlace(
+  state: SaveState,
+  leader: CharacterState,
+  reason: 'fled' | 'wiped' | 'cleared',
+  events?: SimEvent[]
+): void {
+  const members = leader.combatState?.partyMembers;
+  if (!members || members.length === 0) return;
+  const memberIds: string[] = [];
+  for (const pm of members) {
+    memberIds.push(pm.characterId);
+    const mChar = state.characters[pm.characterId];
+    if (mChar) {
+      mChar.partyPaused = false;
+      if (reason !== 'wiped') {
+        mChar.hp = Math.max(1, Math.min(mChar.maxHp, pm.hp));
+      }
+    }
+  }
+  if (leader.combatState) {
+    leader.combatState.partyMembers = undefined;
+  }
+  if (events) {
+    events.push({
+      type: 'PARTY_COMBAT_ENDED',
+      leaderId: leader.id,
+      memberIds,
+      reason,
+    });
+  }
+}
+
+export function startInfiniteDungeonOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  startFloor?: number;
+  partyMemberIds?: string[];
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  if (character.partyPaused) return false;
+
+  releasePartyMembersInPlace(state, character, 'fled', events);
+
+  const maxAllowedFloor = (state.account.deepestInfiniteDungeonFloor ?? 0) + 1;
+  const startFloor = Math.max(1, Math.min(maxAllowedFloor, Math.floor(params.startFloor ?? 1)));
+  const cfg = getInfiniteDungeonFloorConfig(startFloor, registry);
+  const enemy = registry.enemies.get(cfg.enemyId);
+  const regionId: ContentId = 'ironcrag_foothills'; // Perilous safety profile for standard Section 3 death rules
+  if (!enemy || !registry.regions.get(regionId)) return false;
+
+  character.currentRegionId = regionId;
+  syncCharacterMaxHp(character, registry);
+  if (character.hp <= 0) character.hp = character.maxHp;
+
+  const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
+  const init = buildEnemyInitialState(enemy, wtDef.enemyHpMult * cfg.enemyHpMult);
+  const stats = computeCombatDerivedStats(character, registry);
+  const prevLog = dedupeAndCapCombatLog(
+    character.combatState?.summaryLog ?? [],
+    MAX_COMBAT_LOG_ENTRIES
+  );
+  const prevKills = character.combatState?.kills ?? 0;
+  const prevDeaths = character.combatState?.deaths ?? 0;
+  const prevLogSeq = character.combatState?.nextLogSeq ?? state.account.nextCombatLogSeq ?? 0;
+
+  const infState: InfiniteDungeonRunState = {
+    floor: startFloor,
+    killsOnFloor: 0,
+    killsRequired: cfg.killsRequired,
+    isBossFloor: cfg.isBossFloor,
+    enemyHpMult: cfg.enemyHpMult,
+    enemyDmgMult: cfg.enemyDmgMult,
+    rewardMult: cfg.rewardMult,
+    totalFloorsCleared: 0,
+  };
+
+  character.combatState = {
+    regionId,
+    enemyId: enemy.id,
+    enemyHp: init.enemyHp,
+    enemyMaxHp: init.enemyMaxHp,
+    enemyShield: 0,
+    enemyAttackProgressTicks: 0,
+    enemyAbilityCooldowns: init.enemyAbilityCooldowns,
+    enemyStatuses: [],
+    activeBossPhaseIndex: -1,
+    playerAttackProgressTicks: 0,
+    playerShield: 0,
+    playerStatuses: [],
+    abilityCooldowns: {},
+    resourceTickProgress: 0,
+    autoAttackEnabled: character.combatState?.autoAttackEnabled ?? true,
+    queuedAbilityId: null,
+    usedOncePerCombatAbilityIds: [],
+    kills: prevKills,
+    deaths: prevDeaths,
+    infiniteDungeonRun: infState,
+    nextLogSeq: prevLogSeq,
+    summaryLog: prevLog,
+  };
+
+  character.activeTask = {
+    kind: 'dungeon',
+    targetId: enemy.id,
+    label: `Infinite Floor ${startFloor}${cfg.isBossFloor ? ' (Boss)' : ''}: ${registry.strings.t(enemy.nameKey)}`,
+    progressTicks: 0,
+    durationTicks: stats.attackIntervalTicks,
+    cyclesCompleted: 0,
+  };
+
+  if (params.partyMemberIds && params.partyMemberIds.length > 0) {
+    attachPartyMembersInPlace(state, character, params.partyMemberIds, true, registry, events);
+  }
+
+  appendCombatLog(
+    character.combatState,
+    character.id,
+    state.account,
+    state.totalTicks,
+    'dungeon',
+    character.name,
+    `Entered Infinite Dungeon Floor ${startFloor} (${registry.strings.t(enemy.nameKey)})`,
+    true
+  );
+
+  events.push({
+    type: 'COMBAT_STARTED',
+    characterId: character.id,
+    regionId,
+    enemyId: enemy.id,
+  });
+  return true;
+}
+
+function attachPartyMembersInPlace(
+  state: SaveState,
+  leader: CharacterState,
+  rawMemberIds: string[],
+  infiniteMode: boolean,
+  registry: ContentRegistry,
+  events: SimEvent[]
+): string[] {
+  const uniqueIds: string[] = [];
+  for (const id of rawMemberIds) {
+    if (uniqueIds.length >= 2) break;
+    if (id === leader.id || uniqueIds.includes(id)) continue;
+    const mChar = state.characters[id];
+    if (!mChar || mChar.partyPaused) continue;
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0 || !leader.combatState) return [];
+
+  const partyStates: PartyMemberCombatState[] = [];
+  for (const id of uniqueIds) {
+    const mChar = state.characters[id];
+    syncCharacterMaxHp(mChar, registry);
+    if (mChar.hp <= 0) mChar.hp = mChar.maxHp;
+    mChar.partyPaused = true;
+    partyStates.push({
+      characterId: mChar.id,
+      hp: mChar.hp,
+      maxHp: mChar.maxHp,
+      shield: 0,
+      attackProgressTicks: 0,
+      abilityCooldowns: {},
+      statuses: [],
+      alive: true,
+    });
+  }
+  leader.combatState.partyMembers = partyStates;
+  events.push({
+    type: 'PARTY_COMBAT_STARTED',
+    leaderId: leader.id,
+    memberIds: uniqueIds,
+    infiniteMode,
+  });
+  return uniqueIds;
+}
+
+export function startPartyCombatOnDraft(params: {
+  state: SaveState;
+  leader: CharacterState;
+  memberIds: string[];
+  regionId?: ContentId;
+  enemyId?: ContentId;
+  infiniteStartFloor?: number;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, leader, memberIds, regionId, enemyId, infiniteStartFloor, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  if (leader.partyPaused) return false;
+
+  if (infiniteStartFloor !== undefined) {
+    return startInfiniteDungeonOnDraft({
+      state,
+      character: leader,
+      startFloor: infiniteStartFloor,
+      partyMemberIds: memberIds,
+      registry,
+      events,
+    });
+  }
+
+  if (!regionId || !enemyId) return false;
+  const started = startCombatOnDraft({
+    state,
+    character: leader,
+    regionId,
+    enemyId,
+    registry,
+    events,
+  });
+  if (!started) return false;
+  attachPartyMembersInPlace(state, leader, memberIds, false, registry, events);
+  return true;
+}
+
+export const DEFAULT_DUEL_RULES: DuelRuleSet = {
+  allowGear: true,
+  allowAbilities: true,
+  allowConsumables: false,
+  maxTicks: 1200,
+};
+
+/**
+ * Pure deterministic PvP-Lite arena duel between two saved characters on the same account.
+ * Uses the same combat stats, triangle, abilities, and consumable mechanics in complete isolation:
+ * ZERO rewards, ZERO death penalties, ZERO progression or inventory mutations on either character.
+ */
+export function runCharacterDuelOnDraft(params: {
+  state: SaveState;
+  challengerId: string;
+  opponentId: string;
+  rules?: Partial<DuelRuleSet>;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): DuelResult | null {
+  const { state, challengerId, opponentId, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  if (challengerId === opponentId) return null;
+  const rawA = state.characters[challengerId];
+  const rawB = state.characters[opponentId];
+  if (!rawA || !rawB) return null;
+
+  const rules: DuelRuleSet = {
+    allowGear: params.rules?.allowGear ?? DEFAULT_DUEL_RULES.allowGear,
+    allowAbilities: params.rules?.allowAbilities ?? DEFAULT_DUEL_RULES.allowAbilities,
+    allowConsumables: params.rules?.allowConsumables ?? DEFAULT_DUEL_RULES.allowConsumables,
+    maxTicks: Math.max(60, Math.min(3600, Math.floor(params.rules?.maxTicks ?? DEFAULT_DUEL_RULES.maxTicks))),
+  };
+
+  // Clone into isolated ephemeral fighters so ZERO real state is mutated
+  const cloneFighter = (src: CharacterState) => {
+    const clone: CharacterState = structuredClone(src);
+    if (!rules.allowGear) {
+      clone.equipment = {};
+    }
+    clone.combatState = undefined;
+    const stats = computeCombatDerivedStats(clone, registry);
+    clone.maxHp = stats.maxHp;
+    clone.hp = stats.maxHp;
+    const foods = rules.allowConsumables
+      ? clone.inventory
+          .filter((i) => {
+            const def = registry.items.get(i.itemId);
+            return def?.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
+          })
+          .map((i) => ({
+            healHp: registry.items.get(i.itemId)?.consumeEffect?.healHp ?? 0,
+            qty: i.quantity,
+          }))
+      : [];
+    return {
+      char: clone,
+      stats,
+      hp: stats.maxHp,
+      maxHp: stats.maxHp,
+      atkProg: 0,
+      cooldowns: {} as Record<ContentId, number>,
+      foods,
+    };
+  };
+
+  const a = cloneFighter(rawA);
+  const b = cloneFighter(rawB);
+  // Fork PRNG without mutating state.rngState
+  const duelRng: RngStateTuple = [
+    state.rngState[0] ^ 0x9e3779b9,
+    state.rngState[1] ^ 0x85ebca6b,
+    state.rngState[2] ^ 0xc2b2ae35,
+    state.rngState[3] ^ 0x27d4eb2f,
+  ];
+
+  const summaryLog: string[] = [
+    `Duel started: ${a.char.name} (${a.maxHp} HP) vs ${b.char.name} (${b.maxHp} HP) [Gear:${rules.allowGear ? 'On' : 'Off'}, Abilities:${rules.allowAbilities ? 'On' : 'Off'}, Food:${rules.allowConsumables ? 'On' : 'Off'}]`,
+  ];
+
+  const step = 6;
+  let elapsed = 0;
+
+  const performTurn = (
+    attacker: ReturnType<typeof cloneFighter>,
+    defender: ReturnType<typeof cloneFighter>
+  ) => {
+    for (const k of Object.keys(attacker.cooldowns)) {
+      const rem = attacker.cooldowns[k] - step;
+      if (rem <= 0) delete attacker.cooldowns[k];
+      else attacker.cooldowns[k] = rem;
+    }
+    attacker.atkProg += step;
+    if (attacker.atkProg < attacker.stats.attackIntervalTicks) return;
+    attacker.atkProg -= attacker.stats.attackIntervalTicks;
+
+    let coeff = 1;
+    let abName: string | null = null;
+    if (rules.allowAbilities) {
+      for (const abId of attacker.char.slottedAbilityIds) {
+        if (!abId) continue;
+        if ((attacker.cooldowns[abId] ?? 0) > 0) continue;
+        const abDef = registry.abilities.get(abId);
+        if (!abDef) continue;
+        if (abDef.healCoeff && abDef.healCoeff > 0 && attacker.hp < attacker.maxHp * 0.6) {
+          attacker.cooldowns[abId] = abDef.cooldownTicks;
+          const heal = Math.max(1, Math.round(attacker.maxHp * abDef.healCoeff));
+          attacker.hp = Math.min(attacker.maxHp, attacker.hp + heal);
+          if (summaryLog.length < 30) {
+            summaryLog.push(`${attacker.char.name} casts ${registry.strings.t(abDef.nameKey)} (+${heal} HP)`);
+          }
+          return;
+        }
+        if (abDef.damageCoeff > 1) {
+          attacker.cooldowns[abId] = abDef.cooldownTicks;
+          coeff = abDef.damageCoeff;
+          abName = registry.strings.t(abDef.nameKey);
+          break;
+        }
+      }
+    }
+
+    const tri = getCombatTriangleModifiers(attacker.stats.combatStyle, defender.stats.combatStyle);
+    const hitChance = Math.max(
+      20,
+      Math.min(98, attacker.stats.accuracy - defender.stats.evasion + tri.accuracyModPct)
+    );
+    if (nextFloatInPlace(duelRng) * 100 < hitChance) {
+      const isCrit = nextFloatInPlace(duelRng) * 100 < attacker.stats.critChancePct;
+      const blocked = nextFloatInPlace(duelRng) * 100 < defender.stats.blockPct;
+      const baseDmg =
+        attacker.stats.combatStyle === 'magic'
+          ? 7 + Math.max(attacker.stats.magicPower, attacker.stats.attack) * 1.4
+          : 6 + attacker.stats.attack * 0.65 + attacker.stats.strength * 0.8;
+      const dmgType: DamageType = attacker.stats.combatStyle === 'magic' ? 'arcane' : 'physical';
+      const armorMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + defender.stats.armor * 2.2)) : 1;
+      const dmg = Math.max(
+        1,
+        Math.round(
+          baseDmg *
+            coeff *
+            (1 + attacker.stats.damageMultPct / 100) *
+            tri.damageMult *
+            (isCrit ? attacker.stats.critDamageMult : 1) *
+            (blocked ? 0.5 : 1) *
+            armorMit
+        )
+      );
+      defender.hp = Math.max(0, defender.hp - dmg);
+      if (summaryLog.length < 30) {
+        summaryLog.push(
+          `${attacker.char.name} ${abName ? `casts ${abName}` : 'hits'} ${defender.char.name} for ${dmg}${isCrit ? ' CRIT!' : ''}${blocked ? ' (Blocked)' : ''}`
+        );
+      }
+      if (defender.hp > 0 && rules.allowConsumables && defender.hp < defender.maxHp * 0.45) {
+        const food = defender.foods.find((f) => f.qty > 0);
+        if (food) {
+          food.qty -= 1;
+          defender.hp = Math.min(defender.maxHp, defender.hp + food.healHp);
+          if (summaryLog.length < 30) {
+            summaryLog.push(`${defender.char.name} consumes ration (+${food.healHp} HP)`);
+          }
+        }
+      }
+    }
+  };
+
+  while (elapsed < rules.maxTicks && a.hp > 0 && b.hp > 0) {
+    elapsed += step;
+    performTurn(a, b);
+    if (b.hp <= 0) break;
+    performTurn(b, a);
+  }
+
+  let winnerId: string | null = null;
+  if (a.hp > 0 && b.hp <= 0) winnerId = a.char.id;
+  else if (b.hp > 0 && a.hp <= 0) winnerId = b.char.id;
+  else if (a.hp / a.maxHp > b.hp / b.maxHp) winnerId = a.char.id;
+  else if (b.hp / b.maxHp > a.hp / a.maxHp) winnerId = b.char.id;
+
+  const winnerName =
+    winnerId === a.char.id ? a.char.name : winnerId === b.char.id ? b.char.name : 'Draw';
+  summaryLog.push(
+    `Result: ${winnerName} after ${(elapsed / 10).toFixed(1)}s (${a.char.name}: ${a.hp}/${a.maxHp} HP, ${b.char.name}: ${b.hp}/${b.maxHp} HP). No rewards or penalties applied.`
+  );
+
+  const result: DuelResult = {
+    challengerId: a.char.id,
+    opponentId: b.char.id,
+    winnerId,
+    ticksElapsed: elapsed,
+    challengerRemainingHp: a.hp,
+    challengerMaxHp: a.maxHp,
+    opponentRemainingHp: b.hp,
+    opponentMaxHp: b.maxHp,
+    rules,
+    summaryLog,
+  };
+
+  state.account.lastDuelResult = result;
+  events.push({
+    type: 'DUEL_COMPLETED',
+    challengerId: a.char.id,
+    opponentId: b.char.id,
+    winnerId,
+    ticksElapsed: elapsed,
+  });
+  return result;
+}
+
 

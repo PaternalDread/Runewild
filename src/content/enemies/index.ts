@@ -1,4 +1,5 @@
 import type { BossDef, EnemyDef, LootTableDef, StatusEffectDef } from '../../types/schema';
+import { PART3A_STATUS_EFFECTS } from '../combat/part3aCombat';
 
 export const STATUS_EFFECTS: StatusEffectDef[] = [
   {
@@ -203,6 +204,7 @@ export const STATUS_EFFECTS: StatusEffectDef[] = [
       { stat: 'critChancePct', op: 'add', value: 10 },
     ],
   },
+  ...PART3A_STATUS_EFFECTS,
 ];
 
 export const LOOT_TABLES: LootTableDef[] = [

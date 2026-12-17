@@ -1,4 +1,5 @@
 import type { RaceDef } from '../../types/schema';
+import { PART3A_RACES } from './part3aRaces';
 
 export const RACES: RaceDef[] = [
   {
@@ -104,4 +105,5 @@ export const RACES: RaceDef[] = [
     factionRepMods: [{ factionTag: 'forge_guilds', repPct: 15 }],
     originQuestId: 'quest_ironcrag_cull',
   },
+  ...PART3A_RACES,
 ];

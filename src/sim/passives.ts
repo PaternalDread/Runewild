@@ -4,6 +4,7 @@ import {
   type ContentRegistry,
 } from '../registry/contentRegistry';
 import type {
+  AccountState,
   CharacterState,
   ContentId,
   PassiveDef,
@@ -106,6 +107,8 @@ export function isPassiveSlotEarnedByProgression(
 ): boolean {
   const rule = getPassiveSlotRule(slotIndex);
   if (!rule) return false;
+  // Sylvani racial passive Natural Attunement grants +1 free passive slot (slot 0)
+  if (slotIndex === 0 && char.raceId === 'sylvani') return true;
   if (getCharacterTotalSkillLevel(char) >= rule.totalSkillLevelReq) return true;
   if (rule.classLevelReq !== undefined && getCharacterMaxClassLevel(char) >= rule.classLevelReq) {
     return true;
@@ -116,17 +119,52 @@ export function isPassiveSlotEarnedByProgression(
   return false;
 }
 
+export const MAX_LEGACY_EXTRA_PASSIVE_SLOTS = 3;
+
+export function syncLegacyPassiveSlotsInPlace(
+  char: CharacterState,
+  account: AccountState
+): void {
+  const extra = Math.max(
+    0,
+    Math.min(MAX_LEGACY_EXTRA_PASSIVE_SLOTS, account.legacyUpgrades?.leg_passive_slot ?? 0)
+  );
+  const targetLen = PASSIVE_SLOT_UNLOCK_RULES.length + extra;
+  for (let i = PASSIVE_SLOT_UNLOCK_RULES.length; i < targetLen; i++) {
+    let slot = char.passiveSlots.find((s) => s.slotIndex === i);
+    if (!slot) {
+      slot = {
+        slotIndex: i,
+        unlocked: true,
+        passiveId: null,
+        progressTicks: 0,
+        durationTicks: 0,
+        cyclesCompleted: 0,
+      };
+      char.passiveSlots.push(slot);
+    } else {
+      slot.unlocked = true;
+    }
+  }
+  char.unlockedPassiveSlotCount = getUnlockedPassiveSlotCount(char);
+}
+
 export function isPassiveSlotUnlocked(slotIndex: number, char: CharacterState): boolean {
-  if (slotIndex < 0 || slotIndex >= PASSIVE_SLOT_UNLOCK_RULES.length) return false;
+  if (slotIndex < 0) return false;
+  const maxSlots = Math.max(PASSIVE_SLOT_UNLOCK_RULES.length, char.passiveSlots.length);
+  if (slotIndex >= maxSlots) return false;
   const slot = char.passiveSlots.find((s) => s.slotIndex === slotIndex);
-  if (slot?.unlocked === true) return true;
-  if ((char.unlockedPassiveSlotCount ?? 0) > slotIndex) return true;
+  if (slot && typeof slot.unlocked === 'boolean') return slot.unlocked;
+  if (slotIndex < PASSIVE_SLOT_UNLOCK_RULES.length && (char.unlockedPassiveSlotCount ?? 0) > slotIndex) {
+    return true;
+  }
   return false;
 }
 
 export function getUnlockedPassiveSlotCount(char: CharacterState): number {
+  const maxSlots = Math.max(PASSIVE_SLOT_UNLOCK_RULES.length, char.passiveSlots.length);
   let count = 0;
-  for (let i = 0; i < PASSIVE_SLOT_UNLOCK_RULES.length; i++) {
+  for (let i = 0; i < maxSlots; i++) {
     if (isPassiveSlotUnlocked(i, char)) count++;
   }
   return count;
@@ -260,7 +298,9 @@ export function syncEarnedPassiveUnlocksInPlace(
   for (let i = 0; i < PASSIVE_SLOT_UNLOCK_RULES.length; i++) {
     const slot = char.passiveSlots.find((s) => s.slotIndex === i);
     const alreadyUnlocked =
-      slot?.unlocked === true || (char.unlockedPassiveSlotCount ?? 0) > i;
+      slot && typeof slot.unlocked === 'boolean'
+        ? slot.unlocked
+        : (char.unlockedPassiveSlotCount ?? 0) > i;
     const earned = isPassiveSlotEarnedByProgression(i, char);
     if (alreadyUnlocked || earned) {
       if (slot && !slot.unlocked) {
@@ -280,14 +320,47 @@ export function syncEarnedPassiveUnlocksInPlace(
       slot.unlocked = false;
     }
   }
+  // Preserve extra permanent legacy passive slots (index >= 5)
+  for (const slot of char.passiveSlots) {
+    if (slot.slotIndex >= PASSIVE_SLOT_UNLOCK_RULES.length && slot.unlocked) {
+      unlockedCount++;
+    }
+  }
   char.unlockedPassiveSlotCount = unlockedCount;
 
-  for (const pDef of registry.passives.all()) {
+  const unlockedSet =
+    char.unlockedPassiveIds.length > 0 ? new Set(char.unlockedPassiveIds) : null;
+  const allPassives = registry.passives.all();
+  for (let i = 0; i < allPassives.length; i++) {
+    const pDef = allPassives[i];
+    if (unlockedSet && unlockedSet.has(pDef.id)) continue;
+    // Fast-path inline check for the most common single skill_level condition with no alt conditions
+    const conds = pDef.unlockConditions;
     if (
-      !char.unlockedPassiveIds.includes(pDef.id) &&
-      isPassiveActivityEarnedByProgression(pDef, char, world)
+      conds.length === 1 &&
+      conds[0].type === 'skill_level' &&
+      conds[0].targetId &&
+      (!pDef.altUnlockConditions || pDef.altUnlockConditions.length === 0)
     ) {
+      if ((char.skills[conds[0].targetId]?.level ?? 1) < conds[0].amount) {
+        continue;
+      }
       char.unlockedPassiveIds.push(pDef.id);
+      if (unlockedSet) unlockedSet.add(pDef.id);
+      if (events) {
+        events.push({
+          type: 'PASSIVE_ACTIVITY_UNLOCKED',
+          characterId: char.id,
+          passiveId: pDef.id,
+          viaGold: false,
+          goldSpent: 0,
+        });
+      }
+      continue;
+    }
+    if (isPassiveActivityEarnedByProgression(pDef, char, world)) {
+      char.unlockedPassiveIds.push(pDef.id);
+      if (unlockedSet) unlockedSet.add(pDef.id);
       if (events) {
         events.push({
           type: 'PASSIVE_ACTIVITY_UNLOCKED',

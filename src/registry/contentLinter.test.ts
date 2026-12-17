@@ -13,25 +13,24 @@ describe('Runewild M2 — Content Registry, Query API & DAG Linter', () => {
     const report = lintContentBundle(SHIPPED_CONTENT_BUNDLE);
     expect(report.issues).toEqual([]);
     expect(report.ok).toBe(true);
-    expect(report.stats.skills).toBe(34); // 16 gathering + 14 processing/artisan + 4 canonical combat skills
-    expect(report.stats.recipes).toBeGreaterThanOrEqual(80);
+    expect(report.stats.skills).toBe(150); // Full 150-skill registry (16 gathering + 38 processing + 18 magic + 24 combat + 19 rogue + 25 social + 10 support)
+    expect(report.stats.recipes).toBeGreaterThanOrEqual(150);
     expect(report.stats.materials).toBe(96);
-    expect(report.stats.stations).toBe(12);
-    expect(report.stats.dagNodes).toBeGreaterThanOrEqual(40);
+    expect(report.stats.stations).toBe(22);
+    expect(report.stats.dagNodes).toBeGreaterThanOrEqual(80);
   });
 
   it('enforces immutable registry and exercises runtime Query API + alias resolution', () => {
     expect(Object.isFrozen(contentRegistry)).toBe(true);
     expect(Object.isFrozen(contentRegistry.skills.all())).toBe(true);
 
-    // Canonical combat skill grouping
+    // Canonical combat skill grouping (4 core + 20 Batch 2 combat specializations = 24)
     const combatSkills = contentRegistry.skills.byCategory('combat');
-    expect(combatSkills.map((s) => s.id)).toEqual([
-      'attack',
-      'strength',
-      'defense',
-      'constitution',
-    ]);
+    const combatIds = combatSkills.map((s) => s.id);
+    expect(combatSkills.length).toBe(24);
+    expect(combatIds).toEqual(
+      expect.arrayContaining(['attack', 'strength', 'defense', 'constitution'])
+    );
     // Deprecated alias 'combat' resolves cleanly to 'attack'
     expect(contentRegistry.resolveId('combat')).toBe('attack');
     expect(contentRegistry.skills.get('combat')?.id).toBe('attack');

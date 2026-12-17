@@ -1,13 +1,14 @@
 import { SKILLS } from '../content/skills';
 import { createSeedState } from './rng';
 import {
+  STARTER_CLASS_IDS,
   getDefaultResourcesForClass,
   getDefaultSlottedAbilitiesForClass,
 } from './raceClass';
-import type { CharacterState, SaveState } from '../types/schema';
+import type { CharacterState, RacialChoiceState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.2.0-b1';
+export const CURRENT_CONTENT_VERSION = '0.4.0-p3b';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -17,6 +18,7 @@ export interface InitialSaveOptions {
   createdAtEpochMs?: number;
   saveId?: string;
   skipFirstRunModal?: boolean;
+  racialChoice?: RacialChoiceState;
 }
 
 export function createInitialCharacter(params: {
@@ -24,17 +26,29 @@ export function createInitialCharacter(params: {
   name: string;
   raceId: string;
   classId: string;
+  racialChoice?: RacialChoiceState;
 }): CharacterState {
-  const raceBonusHp = params.raceId === 'dweorg' ? 15 : 0;
+  const raceBonusHp = params.raceId === 'dweorg' ? 15 : params.raceId === 'ironbound' ? 35 : 0;
   const maxHp = 100 + raceBonusHp;
   const initialSkills: CharacterState['skills'] = {};
   for (const sk of SKILLS) {
     initialSkills[sk.id] = { level: 1, xp: 0 };
   }
+  const sylvaniFreeSlot = params.raceId === 'sylvani' ? 1 : 0;
+  const defaultRacialChoice: RacialChoiceState | undefined =
+    params.racialChoice ??
+    (params.raceId === 'drakoni'
+      ? { drakoniElement: 'fire' }
+      : params.raceId === 'vaelborn'
+        ? { vaelbornResist: 'shadow' }
+        : params.raceId === 'ironbound'
+          ? { ironboundCore: 'plating' }
+          : undefined);
   return {
     id: params.id,
     name: params.name,
     raceId: params.raceId,
+    racialChoice: defaultRacialChoice,
     classId: params.classId,
     classLevels: {
       [params.classId]: { level: 1, xp: 0 },
@@ -58,13 +72,13 @@ export function createInitialCharacter(params: {
     actionQueue: [],
     passiveSlots: [0, 1, 2, 3, 4].map((slotIndex) => ({
       slotIndex,
-      unlocked: false,
+      unlocked: slotIndex < sylvaniFreeSlot,
       passiveId: null,
       progressTicks: 0,
       durationTicks: 0,
       cyclesCompleted: 0,
     })),
-    unlockedPassiveSlotCount: 0,
+    unlockedPassiveSlotCount: sylvaniFreeSlot,
     unlockedPassiveIds: [],
     factionReputation: {
       valerian_crown: 0,
@@ -89,6 +103,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
     name: options.characterName ?? 'Aelindor',
     raceId: options.raceId ?? 'valeri',
     classId: options.classId ?? 'warrior',
+    racialChoice: options.racialChoice,
   });
 
   return {
@@ -124,7 +139,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       unlockedAutomationIds: ['auto_repeat'],
       unlockedMilestoneIds: [],
       unlockedActionIds: [],
-      unlockedClassIds: ['warrior', 'mage'],
+      unlockedClassIds: [...STARTER_CLASS_IDS],
       unlockedAchievementIds: [],
       discoveredLoreIds: [],
       discoveredRecipeIds: [],
@@ -133,6 +148,11 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       highestWorldTierUnlocked: 1,
       deepestInfiniteDungeonFloor: 0,
       workshopStations: {},
+      eventState: {
+        activeEventIds: [],
+        lastSyncedInWorldDay: 1,
+      },
+      lastDuelResult: null,
       nextCombatLogSeq: 0,
     },
     world: {

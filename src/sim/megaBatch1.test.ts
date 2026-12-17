@@ -32,9 +32,9 @@ describe('Post-MVP Mega-Batch 1 — Phase 0 Hooks, 34 Skills, 96 Materials, 12 S
     const combat = contentRegistry.skills.byCategory('combat');
 
     expect(gathering.length).toBe(16);
-    expect(processing.length).toBe(14);
-    expect(combat.length).toBe(4);
-    expect(contentRegistry.skills.all().length).toBe(34);
+    expect(processing.length).toBe(38);
+    expect(combat.length).toBe(24);
+    expect(contentRegistry.skills.all().length).toBe(150);
 
     // Every skill has playable actions (%10 ticks), milestones, passives, and a canonical Phase 0 mechanicType
     for (const sk of contentRegistry.skills.all()) {
@@ -97,10 +97,10 @@ describe('Post-MVP Mega-Batch 1 — Phase 0 Hooks, 34 Skills, 96 Materials, 12 S
       expect(contentRegistry.materials.get(legacyMat)).toBeDefined();
     }
 
-    // All 12 stations registered
-    expect(contentRegistry.stations.all().length).toBe(12);
-    expect(contentRegistry.recipes.all().length).toBeGreaterThanOrEqual(100);
-    expect(contentRegistry.tools.all().length).toBeGreaterThanOrEqual(35);
+    // All 22 stations registered (12 from Batch 1 + 10 from Batch 2)
+    expect(contentRegistry.stations.all().length).toBe(22);
+    expect(contentRegistry.recipes.all().length).toBeGreaterThanOrEqual(150);
+    expect(contentRegistry.tools.all().length).toBeGreaterThanOrEqual(50);
   });
 
   it('executes all 7 Phase 0 SkillMechanicType hooks deterministically with exact seed replay parity', () => {

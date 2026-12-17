@@ -15,6 +15,18 @@ import {
   MEGA_BATCH_1_PASSIVES,
   MEGA_BATCH_1_SKILLS,
 } from './megaBatch1Skills';
+import {
+  MEGA_BATCH_2_AMC_ACTIONS,
+  MEGA_BATCH_2_AMC_MILESTONES,
+  MEGA_BATCH_2_AMC_PASSIVES,
+  MEGA_BATCH_2_AMC_SKILLS,
+} from './megaBatch2ArtisanMagicCombat';
+import {
+  MEGA_BATCH_2_RSS_ACTIONS,
+  MEGA_BATCH_2_RSS_MILESTONES,
+  MEGA_BATCH_2_RSS_PASSIVES,
+  MEGA_BATCH_2_RSS_SKILLS,
+} from './megaBatch2RogueSocialSupport';
 
 const STANDARD_XP_CURVE: XpCurveDef = {
   baseXp: 80,
@@ -208,6 +220,8 @@ export const SKILLS: SkillDef[] = [
     synergyEdges: [],
   },
   ...MEGA_BATCH_1_SKILLS,
+  ...MEGA_BATCH_2_AMC_SKILLS,
+  ...MEGA_BATCH_2_RSS_SKILLS,
 ];
 
 export const ACTIONS: ActionDef[] = [
@@ -448,6 +462,8 @@ export const ACTIONS: ActionDef[] = [
   },
   ...EXTRA_ACTIONS_FOR_EXISTING_SKILLS,
   ...MEGA_BATCH_1_ACTIONS,
+  ...MEGA_BATCH_2_AMC_ACTIONS,
+  ...MEGA_BATCH_2_RSS_ACTIONS,
 ];
 
 export const MASTERIES: MasteryDef[] = [
@@ -551,6 +567,8 @@ export const MILESTONES: MilestoneDef[] = [
     rewards: { modifiers: [{ stat: 'maxHp', op: 'add', value: 25 }] },
   },
   ...MEGA_BATCH_1_MILESTONES,
+  ...MEGA_BATCH_2_AMC_MILESTONES,
+  ...MEGA_BATCH_2_RSS_MILESTONES,
 ];
 
 export const PASSIVES: PassiveDef[] = [
@@ -639,4 +657,6 @@ export const PASSIVES: PassiveDef[] = [
   },
   ...EXTRA_PASSIVES_FOR_EXISTING_SKILLS,
   ...MEGA_BATCH_1_PASSIVES,
+  ...MEGA_BATCH_2_AMC_PASSIVES,
+  ...MEGA_BATCH_2_RSS_PASSIVES,
 ];

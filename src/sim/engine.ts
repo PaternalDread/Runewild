@@ -14,11 +14,25 @@ import {
   chooseDungeonRoomOnDraft,
   fleeCombatOnDraft,
   getNextCombatEventDelta,
+  runCharacterDuelOnDraft,
   setSlottedAbilityOnDraft,
   startCombatOnDraft,
   startDungeonOnDraft,
+  startInfiniteDungeonOnDraft,
+  startPartyCombatOnDraft,
   triggerAbilityOnDraft,
 } from './combat';
+import {
+  buyEndgameVendorOfferOnDraft,
+  buyLegacyUpgradeOnDraft,
+  consumeRecipeCurrencyCosts,
+  getLegacyUpgradeBonuses,
+  hasRecipeCurrencyCosts,
+  performPrestigeOnDraft,
+  setWorldTierOnDraft,
+  syncCalendarEventsOnDraft,
+  syncUnlockedWorldTiersInPlace,
+} from './endgame';
 import {
   autoEquipBestGearOnDraft,
   bulkSalvageOnDraft,
@@ -47,6 +61,7 @@ import {
   toggleItemLockOnDraft,
   unequipSlotOnDraft,
   unlockAutoEquipAutomationOnDraft,
+  unlockClassOnDraft,
   withdrawFromBankOnDraft,
 } from './inventory';
 import {
@@ -488,6 +503,9 @@ function prepareNextActiveCycle(
     if (latestRecipe.toolReq && nextToolTier < latestRecipe.toolReq.minTier) {
       return false;
     }
+    if (!hasRecipeCurrencyCosts(latestRecipe, draft.account)) {
+      return false;
+    }
     const consumed = consumeInventoryInputsWithMeta(
       char.inventory,
       latestRecipe.inputs,
@@ -497,6 +515,7 @@ function prepareNextActiveCycle(
     if (!consumed.ok) {
       return false;
     }
+    consumeRecipeCurrencyCosts(latestRecipe, draft.account);
     const nextDur = computeEffectiveDurationTicks(latestRecipe.durationTicks, lastSpeedPct);
 
     if (
@@ -590,6 +609,10 @@ export function advanceState(
   ];
   const emitCycleEvents = ticks <= 36_000;
   const isOffline = options?.isOffline ?? ticks >= 1200;
+  const offlineSpeedPct = isOffline ? getLegacyUpgradeBonuses(draft.account).offlineSpeedPct : 0;
+  const effectiveTicks =
+    offlineSpeedPct > 0 ? Math.max(ticks, Math.round(ticks * (1 + offlineSpeedPct / 100))) : ticks;
+  remaining = effectiveTicks;
   let inventoryDirty = true;
   let spaceDirty = false;
   const OFFLINE_COMBAT_EPOCH_TICKS = 12_000;
@@ -598,7 +621,9 @@ export function advanceState(
     !emitCycleEvents &&
     charIds.length === 1 &&
     draft.characters[charIds[0]]?.activeTask.kind === 'combat' &&
-    !draft.characters[charIds[0]]?.combatState?.dungeonRun;
+    !draft.characters[charIds[0]]?.combatState?.dungeonRun &&
+    !draft.characters[charIds[0]]?.combatState?.infiniteDungeonRun &&
+    !(draft.characters[charIds[0]]?.combatState?.partyMembers?.length);
   const initialSampleKills = canTryOfflineCombatBatch
     ? draft.characters[charIds[0]]?.combatState?.kills ?? 0
     : 0;
@@ -613,19 +638,43 @@ export function advanceState(
   // Pre-normalize slot.unlocked and check activeQuests/waiting passives once outside hot loop
   const charHasActiveQuest = new Uint8Array(charCount);
   let waitingPassiveCount = 0;
-  // Per-batch snapshot plan cache (only used for multi-cycle batches; keyed by snapshot object ref)
+  // Direct O(1) flat slot plan caches (avoids per-cycle Map.get hashing across 250k+ 48h cycles)
   const useHotPlan = ticks >= 100;
-  const hotPlans = useHotPlan ? new Map<ActionSnapshot, SnapshotHotPlan>() : null;
-  const getHotPlan = (
+  const activeSnapCache: (ActionSnapshot | undefined)[] = useHotPlan ? new Array(charCount) : [];
+  const activePlanCache: (SnapshotHotPlan | undefined)[] = useHotPlan ? new Array(charCount) : [];
+  const passiveSnapCache: (ActionSnapshot | undefined)[][] = useHotPlan
+    ? Array.from({ length: charCount }, (_, idx) => new Array(chars[idx].passiveSlots.length))
+    : [];
+  const passivePlanCache: (SnapshotHotPlan | undefined)[][] = useHotPlan
+    ? Array.from({ length: charCount }, (_, idx) => new Array(chars[idx].passiveSlots.length))
+    : [];
+  const getActiveHotPlan = (
+    cIdx: number,
     snap: ActionSnapshot,
     ch: CharacterState
   ): SnapshotHotPlan | undefined => {
-    if (!hotPlans) return undefined;
-    let p = hotPlans.get(snap);
-    if (!p) {
-      p = buildSnapshotHotPlan(snap, ch, registry);
-      hotPlans.set(snap, p);
+    if (!useHotPlan) return undefined;
+    if (activeSnapCache[cIdx] === snap) {
+      return activePlanCache[cIdx];
     }
+    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry);
+    activeSnapCache[cIdx] = snap;
+    activePlanCache[cIdx] = p;
+    return p;
+  };
+  const getPassiveHotPlan = (
+    cIdx: number,
+    sIdx: number,
+    snap: ActionSnapshot,
+    ch: CharacterState
+  ): SnapshotHotPlan | undefined => {
+    if (!useHotPlan) return undefined;
+    if (passiveSnapCache[cIdx][sIdx] === snap) {
+      return passivePlanCache[cIdx][sIdx];
+    }
+    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry);
+    passiveSnapCache[cIdx][sIdx] = snap;
+    passivePlanCache[cIdx][sIdx] = p;
     return p;
   };
   for (let c = 0; c < charCount; c++) {
@@ -758,7 +807,7 @@ export function advanceState(
 
           if (char.activeTask.actionSnapshot) {
             const snap = char.activeTask.actionSnapshot;
-            const snapPlan = getHotPlan(snap, char);
+            const snapPlan = getActiveHotPlan(c, snap, char);
             const res = resolveSnapshotCycleFast(
               snap,
               char,
@@ -836,7 +885,8 @@ export function advanceState(
               }
             } else {
               // Auto-repeat standalone active task — pause cleanly if both Carried & Bank are full
-              if (!hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
+              const hasOutputs = snap.outputs.length > 0 || snap.byproducts.length > 0;
+              if (hasOutputs && !hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
                 char.activeTask.pausedReason = 'inventory_full';
                 char.activeTask.inputsConsumedForCycle = false;
                 events.push({
@@ -846,15 +896,36 @@ export function advanceState(
                   label: char.activeTask.label ?? snap.actionId,
                   reason: 'inventory_full',
                 });
-              } else if (
-                !prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken, snapPlan)
-              ) {
-                char.activeTask = {
-                  kind: 'idle',
-                  progressTicks: 0,
-                  durationTicks: 0,
-                  cyclesCompleted: 0,
-                };
+              } else {
+                const canFastRepeat =
+                  !snap.recipeId &&
+                  !res.toolBroken &&
+                  snap.inputs.length === 0 &&
+                  snapPlan !== undefined &&
+                  snapPlan.latestActionDef !== undefined &&
+                  snapPlan.cachedLastSpeedPct === res.speedPct &&
+                  (!snapPlan.latestActionDef.toolReq || snapPlan.latestActionDef.toolReq.minTier < 2);
+                if (!canFastRepeat) {
+                  if (
+                    !prepareNextActiveCycle(
+                      char,
+                      draft,
+                      registry,
+                      res.speedPct,
+                      res.toolBroken,
+                      snapPlan
+                    )
+                  ) {
+                    char.activeTask = {
+                      kind: 'idle',
+                      progressTicks: 0,
+                      durationTicks: 0,
+                      cyclesCompleted: 0,
+                    };
+                  } else if (snapPlan && char.activeTask.actionSnapshot === snap) {
+                    snapPlan.cachedLastSpeedPct = res.speedPct;
+                  }
+                }
               }
             }
           } else {
@@ -906,7 +977,7 @@ export function advanceState(
               slot.cyclesCompleted,
               true,
               charHasActiveQuest[c] === 1,
-              getHotPlan(snap, char)
+              getPassiveHotPlan(c, s, snap, char)
             );
             if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
               inventoryDirty = true;
@@ -946,7 +1017,10 @@ export function advanceState(
                 : 0;
             }
 
-            if (!hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
+            if (
+              (snap.outputs.length > 0 || snap.byproducts.length > 0) &&
+              !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
+            ) {
               slot.pausedReason = 'inventory_full';
               slot.inputsConsumedForCycle = false;
               const pDef = registry.passives.get(slot.passiveId);
@@ -1037,6 +1111,7 @@ export function advanceState(
       type: 'DAY_ADVANCED',
       inWorldDay: nextDay,
     });
+    syncCalendarEventsOnDraft({ state: draft, registry, events });
   }
 
   events.push({
@@ -1152,6 +1227,9 @@ export function dispatchIntent(
         true
       );
       if (!consumed.ok) return { state, events: [] };
+      if (!consumeRecipeCurrencyCosts(recipeDef, draft.account)) {
+        return { state, events: [] };
+      }
 
       const snapshot = createRecipeSnapshot({
         recipe: recipeDef,
@@ -1771,6 +1849,7 @@ export function dispatchIntent(
         name: intent.name,
         raceId: intent.raceId,
         classId: intent.classId,
+        racialChoice: intent.racialChoice,
         registry,
         events,
       });
@@ -1785,6 +1864,7 @@ export function dispatchIntent(
         name: intent.name,
         raceId: intent.raceId,
         classId: intent.classId,
+        racialChoice: intent.racialChoice,
         registry,
         grantStarterKit: intent.grantStarterKit,
         events,
@@ -1960,6 +2040,8 @@ export function dispatchIntent(
       });
       if (!ok) return { state, events };
       syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      syncUnlockedWorldTiersInPlace(draft);
+      syncCalendarEventsOnDraft({ state: draft, registry, events });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -1986,6 +2068,20 @@ export function dispatchIntent(
       return { state: draft, events };
     }
 
+    case 'UNLOCK_CLASS': {
+      const ok = unlockClassOnDraft({
+        state: draft,
+        character: char,
+        classId: intent.classId,
+        useGold: intent.useGold,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
     case 'SELECT_SUBCLASS': {
       const ok = selectSubclassOnDraft({
         character: char,
@@ -2003,6 +2099,110 @@ export function dispatchIntent(
         ...draft.settings,
         ...intent.patch,
       };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'PERFORM_PRESTIGE': {
+      const targetCharId = intent.characterId ?? draft.activeCharacterId;
+      const res = performPrestigeOnDraft({
+        state: draft,
+        characterId: targetCharId,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'BUY_LEGACY_UPGRADE': {
+      const ok = buyLegacyUpgradeOnDraft({
+        state: draft,
+        upgradeId: intent.upgradeId,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_WORLD_TIER': {
+      const ok = setWorldTierOnDraft({
+        state: draft,
+        worldTier: intent.worldTier,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'START_INFINITE_DUNGEON': {
+      const ok = startInfiniteDungeonOnDraft({
+        state: draft,
+        character: char,
+        startFloor: intent.startFloor,
+        partyMemberIds: intent.partyMemberIds,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'START_PARTY_COMBAT': {
+      const ok = startPartyCombatOnDraft({
+        state: draft,
+        leader: char,
+        memberIds: intent.memberIds,
+        regionId: intent.regionId,
+        enemyId: intent.enemyId,
+        infiniteStartFloor: intent.infiniteStartFloor,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'RUN_CHARACTER_DUEL': {
+      const res = runCharacterDuelOnDraft({
+        state: draft,
+        challengerId: intent.challengerId,
+        opponentId: intent.opponentId,
+        rules: intent.rules,
+        registry,
+        events,
+      });
+      if (!res) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SYNC_CALENDAR_EVENTS': {
+      syncCalendarEventsOnDraft({
+        state: draft,
+        deviceMonth: intent.deviceMonth,
+        deviceDay: intent.deviceDay,
+        registry,
+        events,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'BUY_ENDGAME_VENDOR_ITEM': {
+      const ok = buyEndgameVendorOfferOnDraft({
+        state: draft,
+        character: char,
+        offerId: intent.offerId,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }

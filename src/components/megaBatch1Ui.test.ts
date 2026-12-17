@@ -40,17 +40,17 @@ describe('Post-MVP Mega-Batch 1 — Dynamic UI Rendering (34 Skills, 12 Stations
       })
     ).replace(/<!-- -->/g, '');
 
-    expect(skillsHtml).toContain('Skills (34)');
+    expect(skillsHtml).toContain('Skills (150)');
     expect(skillsHtml).toContain('Gathering (16)');
-    expect(skillsHtml).toContain('Processing (14)');
-    expect(skillsHtml).toContain('Combat (4)');
+    expect(skillsHtml).toContain('Processing (38)');
+    expect(skillsHtml).toContain('Combat (24)');
     expect(skillsHtml).toContain('Fishing');
     expect(skillsHtml).toContain('Beekeeping');
     expect(skillsHtml).toContain('Carpentry');
     expect(skillsHtml).toContain('Herblore');
     expect(skillsHtml).toContain('Mechanic:');
 
-    // 2. WorkshopView dynamically renders all 12 stations, 14 professions, and 17 tool belt slots
+    // 2. WorkshopView dynamically renders all 22 stations, crafting professions, and tool belt slots
     const workshopHtml = renderToString(
       React.createElement(WorkshopView, {
         saveState: state,
@@ -59,14 +59,14 @@ describe('Post-MVP Mega-Batch 1 — Dynamic UI Rendering (34 Skills, 12 Stations
       })
     ).replace(/<!-- -->/g, '');
 
-    expect(workshopHtml).toContain('Workshop Stations (12)');
-    expect(workshopHtml).toContain('All Professions (14)');
+    expect(workshopHtml).toContain('Workshop Stations (22)');
+    expect(workshopHtml).toContain('All Professions (');
     expect(workshopHtml).toContain(`0/${TOOL_BELT_SLOTS.length} Equipped`);
     expect(workshopHtml).toContain('Carpenter Bench');
     expect(workshopHtml).toContain('Herbalist Cauldron');
     expect(workshopHtml).toContain('Artisan Loom');
 
-    // 3. CraftingDagViewer dynamically lists all 14 crafting professions and T1-T6 tier options
+    // 3. CraftingDagViewer dynamically lists all crafting professions and T1-T12 tier options
     const dagHtml = renderToString(
       React.createElement(CraftingDagViewer, {
         saveState: state,
@@ -75,8 +75,8 @@ describe('Post-MVP Mega-Batch 1 — Dynamic UI Rendering (34 Skills, 12 Stations
       })
     ).replace(/<!-- -->/g, '');
 
-    expect(dagHtml).toContain('All Professions (14)');
-    expect(dagHtml).toContain('All Tiers (T1–T6)');
+    expect(dagHtml).toContain('All Professions (');
+    expect(dagHtml).toContain('All Tiers (T1–T12)');
     expect(dagHtml).toContain('Tier 5 · Silver');
     expect(dagHtml).toContain('Tier 6 · Gold');
     expect(dagHtml).toContain('Fletching');

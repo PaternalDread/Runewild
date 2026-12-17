@@ -4,6 +4,12 @@ import { MEGA_BATCH_1_ITEM_STRINGS } from '../items/megaBatch1Items';
 import { EXPANDED_STATION_STRINGS } from '../stations';
 import { MEGA_BATCH_1_SKILL_STRINGS } from '../skills/megaBatch1Skills';
 import { MEGA_BATCH_1_RECIPE_STRINGS } from '../recipes/megaBatch1Recipes';
+import { MEGA_BATCH_2_ITEM_STRINGS } from '../items/megaBatch2Items';
+import { MEGA_BATCH_2_RECIPE_STRINGS } from '../recipes/megaBatch2Recipes';
+import { MEGA_BATCH_2_AMC_STRINGS } from '../skills/megaBatch2ArtisanMagicCombat';
+import { MEGA_BATCH_2_RSS_STRINGS } from '../skills/megaBatch2RogueSocialSupport';
+import { PART3A_STRINGS } from './part3aStrings';
+import { PART3B_STRINGS } from './part3bStrings';
 
 export const STRINGS_EN: StringTable = {
   // 7 Item Tiers
@@ -466,5 +472,17 @@ export const STRINGS_EN: StringTable = {
   ...EXPANDED_STATION_STRINGS,
   ...MEGA_BATCH_1_SKILL_STRINGS,
   ...MEGA_BATCH_1_RECIPE_STRINGS,
+
+  // Mega-Batch 2 Generated Strings (116 Skills, 10 Stations, 62 Items/Tools, 44 Recipes)
+  ...MEGA_BATCH_2_ITEM_STRINGS,
+  ...MEGA_BATCH_2_RECIPE_STRINGS,
+  ...MEGA_BATCH_2_AMC_STRINGS,
+  ...MEGA_BATCH_2_RSS_STRINGS,
+
+  // Part 3A Generated Strings (8 Races, 18 Classes, 36 Subclasses, 11 Resources, 15 Statuses, 116 Abilities)
+  ...PART3A_STRINGS,
+
+  // Part 3B Endgame Strings (3 Endgame Items, 3 Endgame Recipes, 6 World Events)
+  ...PART3B_STRINGS,
 };
 

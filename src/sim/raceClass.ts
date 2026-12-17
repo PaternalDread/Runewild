@@ -1,10 +1,22 @@
-import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
+import {
+  buildRaceClassSynergies,
+  type RaceClassSynergyDef,
+} from '../content/races/synergyMatrix';
+import {
+  checkUnlockCondition,
+  contentRegistry,
+  type ContentRegistry,
+} from '../registry/contentRegistry';
 import type {
   CharacterState,
+  ClassDef,
   ContentId,
   DamageType,
   ResourceId,
+  WorldState,
 } from '../types/schema';
+
+export type { RaceClassSynergyDef };
 
 export interface RaceClassStatSummary {
   maxHp: number;
@@ -32,92 +44,16 @@ export interface RaceClassSkillBonus {
   classQsBonus: number;
 }
 
-export interface RaceClassSynergyDef {
-  id: string;
-  raceId: ContentId;
-  classId: ContentId;
-  title: string;
-  summary: string;
-  statMods: {
-    maxHp?: number;
-    attack?: number;
-    armor?: number;
-    magicPower?: number;
-    accuracyPct?: number;
-    blockPct?: number;
-    cooldownReductionPct?: number;
-  };
-  skillXpBonuses: { skillId: ContentId; xpPct: number; qsBonus?: number }[];
-  craftingQsBonus: number;
-}
+export const STARTER_CLASS_IDS: readonly ContentId[] = [
+  'warrior',
+  'mage',
+  'guardian',
+  'ranger',
+  'cleric',
+  'assassin',
+];
 
-export const RACE_CLASS_SYNERGIES: Record<string, RaceClassSynergyDef> = {
-  'valeri:warrior': {
-    id: 'syn_valeri_warrior',
-    raceId: 'valeri',
-    classId: 'warrior',
-    title: 'Crown Vanguard',
-    summary: '+4 Attack, +5% Accuracy, +4% Attack/Defense XP, +0.04 Crafting QS',
-    statMods: {
-      attack: 4,
-      accuracyPct: 5,
-    },
-    skillXpBonuses: [
-      { skillId: 'attack', xpPct: 4 },
-      { skillId: 'defense', xpPct: 4 },
-    ],
-    craftingQsBonus: 0.04,
-  },
-  'valeri:mage': {
-    id: 'syn_valeri_mage',
-    raceId: 'valeri',
-    classId: 'mage',
-    title: 'Academy Arcanist',
-    summary: '+5 Magic Power, +8% Cooldown Reduction, +5% Attack/Cooking XP, +0.04 QS',
-    statMods: {
-      magicPower: 5,
-      cooldownReductionPct: 8,
-    },
-    skillXpBonuses: [
-      { skillId: 'attack', xpPct: 5 },
-      { skillId: 'cooking', xpPct: 5 },
-    ],
-    craftingQsBonus: 0.04,
-  },
-  'dweorg:warrior': {
-    id: 'syn_dweorg_warrior',
-    raceId: 'dweorg',
-    classId: 'warrior',
-    title: 'Ironcrag Bastion',
-    summary: '+10 Max HP, +10 Armor, +6% Block, +5% Defense/Smithing XP',
-    statMods: {
-      maxHp: 10,
-      armor: 10,
-      blockPct: 6,
-    },
-    skillXpBonuses: [
-      { skillId: 'defense', xpPct: 5 },
-      { skillId: 'smithing', xpPct: 5 },
-    ],
-    craftingQsBonus: 0.03,
-  },
-  'dweorg:mage': {
-    id: 'syn_dweorg_mage',
-    raceId: 'dweorg',
-    classId: 'mage',
-    title: 'Ironcrag Runesmith',
-    summary: '+8 Armor, +6 Magic Power, +5% Mining/Smithing XP, +0.08 Smithing QS',
-    statMods: {
-      armor: 8,
-      magicPower: 6,
-    },
-    skillXpBonuses: [
-      { skillId: 'mining', xpPct: 5 },
-      { skillId: 'smithing', xpPct: 5, qsBonus: 0.08 },
-    ],
-    craftingQsBonus: 0.04,
-  },
-};
+export const RACE_CLASS_SYNERGIES: Record<string, RaceClassSynergyDef> = buildRaceClassSynergies();
 
 export function getRaceClassSynergy(
   raceId: ContentId,
@@ -136,7 +72,8 @@ export function getDefaultResourcesForClass(
   for (const rId of resIds) {
     const def = registry.resources.get(rId);
     const maxBase = def?.maxBase ?? 100;
-    out[rId] = rId === 'resolve' ? Math.round(maxBase * 0.3) : maxBase;
+    const startsLow = rId === 'resolve' || rId === 'rage' || rId === 'momentum' || rId === 'charge';
+    out[rId] = startsLow ? Math.round(maxBase * 0.3) : maxBase;
   }
   return out;
 }
@@ -147,18 +84,52 @@ export function getDefaultSlottedAbilitiesForClass(
 ): (ContentId | null)[] {
   const cls = registry.classes.get(classId);
   const core = cls?.coreAbilityIds ?? [];
-  return [
-    core[0] ?? null,
-    core[1] ?? null,
-    core[2] ?? null,
-    core[3] ?? null,
-  ];
+  return [core[0] ?? null, core[1] ?? null, core[2] ?? null, core[3] ?? null];
 }
 
-export function getStarterKitForClass(classId: ContentId): { itemId: ContentId; quantity: number }[] {
+export function getStarterKitForClass(
+  classId: ContentId
+): { itemId: ContentId; quantity: number }[] {
   if (classId === 'mage') {
     return [
       { itemId: 'item_apprentice_wand', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'ranger' || classId === 'marksman' || classId === 'beastmaster' || classId === 'artificer') {
+    return [
+      { itemId: 'item_birch_bow', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'guardian' || classId === 'paladin') {
+    return [
+      { itemId: 'item_copper_blade', quantity: 1 },
+      { itemId: 'item_wooden_buckler', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'cleric') {
+    return [
+      { itemId: 'item_wooden_buckler', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (
+    classId === 'assassin' ||
+    classId === 'duelist' ||
+    classId === 'berserker' ||
+    classId === 'spellblade' ||
+    classId === 'bard'
+  ) {
+    return [
+      { itemId: 'item_copper_blade', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'warlock' || classId === 'necromancer' || classId === 'druid' || classId === 'shaman' || classId === 'monk' || classId === 'lancer') {
+    return [
+      { itemId: 'item_leather_gloves', quantity: 1 },
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
   }
@@ -167,6 +138,40 @@ export function getStarterKitForClass(classId: ContentId): { itemId: ContentId; 
     { itemId: 'item_wooden_buckler', quantity: 1 },
     { itemId: 'item_hearth_ration', quantity: 2 },
   ];
+}
+
+export function isClassEarnedByProgression(
+  classDef: ClassDef,
+  character: CharacterState,
+  world: WorldState
+): boolean {
+  if (classDef.isStarter || classDef.unlockConditions.length === 0) return true;
+  return classDef.unlockConditions.every((cond) => checkUnlockCondition(cond, character, world));
+}
+
+export function formatClassUnlockRequirement(
+  classDef: ClassDef,
+  registry: ContentRegistry = contentRegistry
+): string {
+  if (classDef.isStarter || classDef.unlockConditions.length === 0) return 'Starter Class';
+  const condText = classDef.unlockConditions
+    .map((c) => {
+      if (c.type === 'skill_level' && c.targetId) {
+        const sk = registry.skills.get(c.targetId);
+        return `${sk ? registry.strings.t(sk.nameKey) : c.targetId} Lv ${c.amount}`;
+      }
+      if (c.type === 'class_level') return `Class Lv ${c.amount}`;
+      if (c.type === 'quest_complete' && c.targetId) {
+        const q = registry.quests.get(c.targetId);
+        return `Quest "${q ? registry.strings.t(q.nameKey) : c.targetId}"`;
+      }
+      return `${c.type} ${c.amount}`;
+    })
+    .join(' & ');
+  if (classDef.goldUnlockCost && classDef.goldUnlockCost > 0) {
+    return `${condText} OR ${classDef.goldUnlockCost.toLocaleString('en-US')}g`;
+  }
+  return condText;
 }
 
 export function getRacialRuleValue(
@@ -187,6 +192,16 @@ export function getRacialRuleValue(
     }
   }
   return total;
+}
+
+export function hasRacialRule(
+  character: CharacterState,
+  specialRuleKey: string,
+  registry: ContentRegistry = contentRegistry
+): boolean {
+  const raceDef = registry.races.get(character.raceId);
+  if (!raceDef) return false;
+  return raceDef.passives.some((p) => p.specialRuleKey === specialRuleKey);
 }
 
 const masterSmithCache = new WeakMap<ContentRegistry, Map<ContentId, number>>();
@@ -253,6 +268,22 @@ export function computeRaceClassStatBonuses(
       case 'luck':
         summary.luck += value;
         break;
+      case 'agility':
+        summary.evasionPct += value * 1.5;
+        summary.attack += Math.round(value * 0.5);
+        break;
+      case 'intelligence':
+        summary.magicPower += value * 2;
+        break;
+      case 'constitution':
+        summary.maxHp += value * 5;
+        break;
+      case 'perception':
+        summary.accuracyPct += value * 2;
+        break;
+      case 'charisma':
+        summary.luck += value;
+        break;
       case 'accuracyPct':
         summary.accuracyPct += value;
         break;
@@ -286,6 +317,15 @@ export function computeRaceClassStatBonuses(
       case 'iceResist':
         summary.resistances.ice = (summary.resistances.ice ?? 0) + value;
         break;
+      case 'lightningResist':
+        summary.resistances.lightning = (summary.resistances.lightning ?? 0) + value;
+        break;
+      case 'shadowResist':
+        summary.resistances.shadow = (summary.resistances.shadow ?? 0) + value;
+        break;
+      case 'holyResist':
+        summary.resistances.holy = (summary.resistances.holy ?? 0) + value;
+        break;
       case 'physicalResist':
         summary.resistances.physical = (summary.resistances.physical ?? 0) + value;
         break;
@@ -296,6 +336,45 @@ export function computeRaceClassStatBonuses(
   if (raceDef) {
     for (const stat in raceDef.attributeMods) {
       applyMod(stat, raceDef.attributeMods[stat]);
+    }
+    // Apply Part 3A racial passive combat stat hooks (Valeri/Dweorg already fold stats into attributeMods)
+    if (character.raceId !== 'valeri' && character.raceId !== 'dweorg') {
+      for (const p of raceDef.passives) {
+        for (const mod of p.modifiers) {
+          if (mod.op !== 'add') continue;
+          if (mod.stat === 'scaleArmorPerCon') {
+            const conLv = character.skills.constitution?.level ?? 1;
+            summary.armor += Math.max(1, Math.round(conLv * mod.value));
+          } else if (mod.stat === 'chosenElementResistPct') {
+            if (p.specialRuleKey === 'elemental_blood') {
+              const elem: DamageType = character.racialChoice?.drakoniElement ?? 'fire';
+              summary.resistances[elem] = (summary.resistances[elem] ?? 0) + mod.value;
+            } else if (p.specialRuleKey === 'vaelborn_resist') {
+              const elem: DamageType = character.racialChoice?.vaelbornResist ?? 'shadow';
+              summary.resistances[elem] = (summary.resistances[elem] ?? 0) + mod.value;
+            }
+          } else if (mod.stat === 'waterConstitutionBonus') {
+            const reg = registry.regions.get(character.currentRegionId);
+            const isWater =
+              reg?.biome?.includes('water') ||
+              reg?.biome?.includes('coast') ||
+              reg?.biome?.includes('sea') ||
+              reg?.tags?.includes('aquatic');
+            if (isWater) {
+              summary.maxHp += mod.value * 5;
+            }
+          } else {
+            applyMod(mod.stat, mod.value);
+          }
+        }
+      }
+      // Ironbound Modular Frame core module choice
+      if (character.raceId === 'ironbound') {
+        const core = character.racialChoice?.ironboundCore ?? 'plating';
+        if (core === 'plating') summary.armor += 6;
+        else if (core === 'servo') summary.accuracyPct += 6;
+        else if (core === 'arcane_core') summary.magicPower += 8;
+      }
     }
   }
 
@@ -393,6 +472,15 @@ export function computeRaceClassSkillBonuses(
         yieldPct += sb.yieldPct ?? 0;
         racialQsBonus += sb.qsBonus ?? 0;
       }
+    }
+    // Lumen Halfling Luck: +10% crafting QS across crafting skills
+    const skillDef = registry.skills.get(skillId);
+    if (
+      skillDef &&
+      skillDef.category === 'processing' &&
+      raceDef.passives.some((p) => p.specialRuleKey === 'halfling_luck')
+    ) {
+      racialQsBonus += 0.1;
     }
   }
 

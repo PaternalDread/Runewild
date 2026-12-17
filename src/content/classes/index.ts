@@ -1,4 +1,5 @@
 import type { ClassDef } from '../../types/schema';
+import { PART3A_CLASSES } from './part3aClasses';
 
 export const CLASSES: ClassDef[] = [
   {
@@ -120,4 +121,5 @@ export const CLASSES: ClassDef[] = [
     ],
     originQuestId: 'quest_origin_mage',
   },
+  ...PART3A_CLASSES,
 ];

@@ -186,11 +186,21 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
   );
   const currentClassDef = contentRegistry.classes.get(activeChar.classId);
   const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-  const otherClassId = activeChar.classId === 'warrior' ? 'mage' : 'warrior';
+  const unlockedOtherClasses = useMemo(
+    () => saveState.account.unlockedClassIds.filter((cId) => cId !== activeChar.classId),
+    [saveState.account.unlockedClassIds, activeChar.classId]
+  );
+  const [selectedRespecClassId, setSelectedRespecClassId] = useState(
+    unlockedOtherClasses[0] ?? 'mage'
+  );
+  const otherClassId = unlockedOtherClasses.includes(selectedRespecClassId)
+    ? selectedRespecClassId
+    : (unlockedOtherClasses[0] ?? activeChar.classId);
   const otherClassDef = contentRegistry.classes.get(otherClassId);
   const inActiveCombat =
     activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon';
   const illegalSlotsAfterRespec = useMemo(() => {
+    if (otherClassId === activeChar.classId) return [];
     const previewChar: CharacterState = { ...activeChar, classId: otherClassId };
     return EQUIP_SLOTS.filter((slot) => {
       const inst = activeChar.equipment[slot];
@@ -591,7 +601,7 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="text-[11px] text-[var(--text-secondary)]">
                 {inActiveCombat
                   ? 'Exit combat/dungeon before respeccing.'
@@ -599,18 +609,38 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                     ? `Will safely unequip: ${illegalSlotsAfterRespec.join(', ')}`
                     : 'All equipped gear remains compatible.'}
               </div>
-              <button
-                type="button"
-                disabled={
-                  inActiveCombat || activeChar.carriedGold < RESPEC_CLASS_GOLD_COST
-                }
-                onClick={() =>
-                  sendIntent({ type: 'RESPEC_CLASS', classId: otherClassId })
-                }
-                className="min-h-[38px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-              >
-                Respec to {otherClassDef ? contentRegistry.strings.t(otherClassDef.nameKey) : otherClassId} ({RESPEC_CLASS_GOLD_COST}g)
-              </button>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Choose class to respec into"
+                  value={otherClassId}
+                  onChange={(e) => setSelectedRespecClassId(e.target.value)}
+                  className="min-h-[38px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-semibold"
+                >
+                  {unlockedOtherClasses.map((cId) => {
+                    const def = contentRegistry.classes.get(cId);
+                    return (
+                      <option key={cId} value={cId}>
+                        {def ? contentRegistry.strings.t(def.nameKey) : cId} (Lv{' '}
+                        {activeChar.classLevels[cId]?.level ?? 1})
+                      </option>
+                    );
+                  })}
+                </select>
+                <button
+                  type="button"
+                  disabled={
+                    inActiveCombat ||
+                    otherClassId === activeChar.classId ||
+                    activeChar.carriedGold < RESPEC_CLASS_GOLD_COST
+                  }
+                  onClick={() =>
+                    sendIntent({ type: 'RESPEC_CLASS', classId: otherClassId })
+                  }
+                  className="min-h-[38px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  Respec to {otherClassDef ? contentRegistry.strings.t(otherClassDef.nameKey) : otherClassId} ({RESPEC_CLASS_GOLD_COST}g)
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1729,7 +1759,7 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                   const def = contentRegistry.items.get(entry.itemId);
                   if (!def) return null;
                   const tierDef = contentRegistry.itemTiers.get(entry.tier);
-                  const unitPrice = computeShopBuyPrice(shop, entry, contentRegistry);
+                  const unitPrice = computeShopBuyPrice(shop, entry, contentRegistry, activeChar);
                   const canFit1 = canFitItemsInContainer(
                     activeChar.inventory,
                     [{ itemId: entry.itemId, tier: entry.tier, quantity: 1 }],
@@ -1847,7 +1877,7 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                         className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono-num"
                       >
                         [{rot.tier}] {def ? contentRegistry.strings.t(def.nameKey) : rot.itemId} (
-                        {computeShopBuyPrice(shop, rot, contentRegistry)}g)
+                        {computeShopBuyPrice(shop, rot, contentRegistry, activeChar)}g)
                       </span>
                     );
                   })}

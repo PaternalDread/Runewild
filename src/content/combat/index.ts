@@ -1,4 +1,5 @@
 import type { AbilityDef, ResourceDef } from '../../types/schema';
+import { PART3A_ABILITIES, PART3A_RESOURCES } from './part3aCombat';
 
 export const RESOURCES: ResourceDef[] = [
   {
@@ -25,6 +26,7 @@ export const RESOURCES: ResourceDef[] = [
     regenPer10Ticks: 7,
     decayOutOfCombatPer10Ticks: 0,
   },
+  ...PART3A_RESOURCES,
 ];
 
 export const ABILITIES: AbilityDef[] = [
@@ -292,4 +294,5 @@ export const ABILITIES: AbilityDef[] = [
       { statusId: 'st_molten_armor', chance: 1, target: 'self' },
     ],
   },
+  ...PART3A_ABILITIES,
 ];

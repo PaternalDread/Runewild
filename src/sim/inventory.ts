@@ -9,6 +9,7 @@ import type {
   ItemInstance,
   ItemSortMode,
   ItemTierId,
+  RacialChoiceState,
   RngStateTuple,
   SaveState,
   ShopDef,
@@ -16,6 +17,7 @@ import type {
   SimEvent,
 } from '../types/schema';
 import { computeRepairCost, computeSalvageOutputs } from './crafting';
+import { syncLegacyPassiveSlotsInPlace } from './passives';
 import {
   AUTO_EQUIP_AUTOMATION_ID,
   AUTO_EQUIP_UNLOCK_REQUIREMENTS,
@@ -42,8 +44,11 @@ import {
   getDefaultSlottedAbilitiesForClass,
   getRacialRuleValue,
   getStarterKitForClass,
+  isClassEarnedByProgression,
 } from './raceClass';
+import { spendGoldFromCarriedThenBank } from './passives';
 import { nextFloatInPlace } from './rng';
+import { computeTradeEconomyBonus } from './mechanics';
 import { addItemToInventory, checkMilestonesForSkill, hasInventoryInputs } from './skills';
 import { createInitialCharacter } from './stateFactory';
 import { applyXpGainInPlace } from './xp';
@@ -79,6 +84,14 @@ export const TOOL_BELT_SLOTS = [
   'saw',
   'mortar',
   'tongs',
+  'blowpipe',
+  'trowel',
+  'loupe',
+  'quill',
+  'wrench',
+  'lockpick',
+  'scalpel',
+  'astrolabe',
 ] as const;
 
 export interface DerivedCharacterStats {
@@ -152,29 +165,42 @@ export function computeItemUnitValue(
   );
 }
 
+export function getEffectiveShopBuyMultiplier(
+  shop: ShopDef,
+  character?: CharacterState
+): number {
+  if (!character) return shop.buyPriceMult;
+  const trade = computeTradeEconomyBonus(character);
+  // Floor buy multiplier safely above 0.75 * base and always > 0.5
+  return Math.max(0.5, shop.buyPriceMult * (1 - trade.buyDiscountFrac));
+}
+
 export function getAppraisalSellMultiplier(
   character: CharacterState,
   shop: ShopDef,
   registry: ContentRegistry = contentRegistry
 ): number {
-  const appraisalLevel = character.skills.appraisal?.level ?? 1;
-  const appraisalBonus = Math.min(0.4, Math.max(0, appraisalLevel - 1) * 0.005);
+  const trade = computeTradeEconomyBonus(character);
   const diplomatPct = getRacialRuleValue(character, 'diplomat_appraisal', 'sellAppraisalPct', registry) / 100;
-  const rawSell = shop.sellPriceMult * (1 + appraisalBonus + diplomatPct);
-  // Guarantee sell price stays strictly below buy price so buy/sell arbitrage cannot occur.
-  return Math.max(0.05, Math.min(shop.buyPriceMult - 0.05, rawSell));
+  const rawSell = shop.sellPriceMult * (1 + trade.sellBonusFrac + diplomatPct);
+  const effectiveBuy = getEffectiveShopBuyMultiplier(shop, character);
+  // Guarantee sell price stays strictly below effective buy price so buy/sell arbitrage cannot occur.
+  return Math.max(0.05, Math.min(effectiveBuy - 0.05, rawSell));
 }
 
 export function computeShopBuyPrice(
   shop: ShopDef,
   entry: ShopStockEntry,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  character?: CharacterState
 ): number {
   if (entry.priceOverride !== undefined) {
-    return Math.max(1, Math.round(entry.priceOverride));
+    if (!character) return Math.max(1, Math.round(entry.priceOverride));
+    const trade = computeTradeEconomyBonus(character);
+    return Math.max(1, Math.ceil(entry.priceOverride * (1 - trade.buyDiscountFrac)));
   }
   const unitVal = computeItemUnitValue(entry.itemId, entry.tier, registry);
-  return Math.max(1, Math.ceil(unitVal * shop.buyPriceMult));
+  return Math.max(1, Math.ceil(unitVal * getEffectiveShopBuyMultiplier(shop, character)));
 }
 
 export function computeShopSellPrice(
@@ -234,21 +260,35 @@ export function checkEquipEligibility(
     }
   }
 
-  // Evaluate ClassDef weapon/armor rules automatically once M8 populates classes
+  // Racial armor restrictions (e.g., Lumen Small Stature cannot equip Heavy Armor)
+  if (
+    itemDef.armorWeight === 'heavy' &&
+    getRacialRuleValue(character, 'small_stature', 'disallowHeavyArmor', registry) > 0
+  ) {
+    return {
+      canEquip: false,
+      reason: 'Lumen Small Stature cannot equip heavy armor.',
+    };
+  }
+
+  // Evaluate ClassDef weapon/armor rules automatically
   const classDef = registry.classes.get(character.classId);
   if (classDef) {
     if (itemDef.weaponClass === 'shield' && !classDef.allowShield) {
       return { canEquip: false, reason: `${character.classId} cannot wield shields.` };
     }
-    if (
-      itemDef.weaponClass &&
-      itemDef.weaponClass !== 'shield' &&
-      !classDef.allowedWeaponClasses.includes(itemDef.weaponClass)
-    ) {
-      return {
-        canEquip: false,
-        reason: `${character.classId} cannot wield ${itemDef.weaponClass}.`,
-      };
+    if (itemDef.weaponClass && itemDef.weaponClass !== 'shield') {
+      const normalized = normalizeWeaponClass(itemDef.weaponClass);
+      const allowedSet = classDef.allowedWeaponClasses;
+      const matches =
+        allowedSet.includes(itemDef.weaponClass) ||
+        normalized.some((alias) => allowedSet.includes(alias));
+      if (!matches) {
+        return {
+          canEquip: false,
+          reason: `${character.classId} cannot wield ${itemDef.weaponClass}.`,
+        };
+      }
     }
     if (itemDef.armorWeight && !classDef.allowedArmorWeights.includes(itemDef.armorWeight)) {
       return {
@@ -256,9 +296,42 @@ export function checkEquipEligibility(
         reason: `${character.classId} cannot wear ${itemDef.armorWeight} armor.`,
       };
     }
+    if (classDef.disallowMetalArmor && itemDef.equipSlot && itemDef.equipSlot !== 'weapon' && itemDef.equipSlot !== 'offhand') {
+      const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
+      if (mat?.ladder === 'metal') {
+        return {
+          canEquip: false,
+          reason: `${character.classId} cannot wear metal armor.`,
+        };
+      }
+    }
   }
 
   return { canEquip: true };
+}
+
+const WEAPON_CLASS_ALIASES: Record<string, string[]> = {
+  sword: ['blades'],
+  blades: ['sword', 'daggers'],
+  dagger: ['daggers', 'blades'],
+  daggers: ['blades'],
+  bow: ['bows'],
+  bows: ['bow'],
+  wand: ['wands', 'focus'],
+  wands: ['focus'],
+  focus: ['wands', 'staves'],
+  hammer: ['blunt', 'hammers'],
+  hammers: ['blunt'],
+  blunt: ['hammers'],
+  axe: ['axes'],
+  staff: ['staves'],
+  crossbow: ['crossbows'],
+  polearm: ['polearms'],
+  totem: ['totems'],
+};
+
+function normalizeWeaponClass(wc: string): string[] {
+  return WEAPON_CLASS_ALIASES[wc] ?? [wc];
 }
 
 export function computeCharacterDerivedStats(
@@ -813,9 +886,40 @@ export function consumeFoodOnDraft(params: {
 
   const inst = character.inventory[idx];
   const itemDef = registry.items.get(inst.itemId);
-  const healAmount = itemDef?.consumeEffect?.healHp ?? 0;
-  if (!itemDef || itemDef.kind !== 'consumable' || healAmount <= 0) {
-    return false;
+  if (!itemDef) return false;
+
+  const isIronboundRepair =
+    getRacialRuleValue(character, 'repair_self', 'metalRepairConsume', registry) > 0;
+  let baseHeal = itemDef.consumeEffect?.healHp ?? 0;
+
+  if (isIronboundRepair) {
+    // Ironbound Repair Self: consume metal bars or stone blocks instead of food
+    const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
+    const isMetalOrStoneBar =
+      (mat?.ladder === 'metal' || mat?.ladder === 'stone') &&
+      (itemDef.kind === 'refined' || itemDef.kind === 'raw');
+    if (isMetalOrStoneBar) {
+      baseHeal = 24 + (mat?.tierIndex ?? 1) * 8;
+    } else if (itemDef.kind === 'consumable') {
+      // Standard food is ineffective for Ironbound constructs
+      return false;
+    } else {
+      return false;
+    }
+  } else {
+    if (itemDef.kind !== 'consumable' || baseHeal <= 0) {
+      return false;
+    }
+    // Lumen Second Breakfast: +25% food healing
+    const foodBonusPct = getRacialRuleValue(
+      character,
+      'second_breakfast',
+      'foodHealBonusPct',
+      registry
+    );
+    if (foodBonusPct > 0) {
+      baseHeal = Math.round(baseHeal * (1 + foodBonusPct / 100));
+    }
   }
 
   syncCharacterMaxHp(character, registry);
@@ -824,7 +928,7 @@ export function consumeFoodOnDraft(params: {
   }
 
   const prevHp = character.hp;
-  character.hp = Math.min(character.maxHp, character.hp + healAmount);
+  character.hp = Math.min(character.maxHp, character.hp + baseHeal);
   const healedHp = character.hp - prevHp;
   const cooldownTicks = Math.max(10, itemDef.consumeEffect?.cooldownTicks ?? 20);
   character.foodCooldownTicks = cooldownTicks;
@@ -1051,7 +1155,7 @@ export function shopBuyOnDraft(params: {
   );
   if (!stockEntry) return false;
 
-  const unitPrice = computeShopBuyPrice(shop, stockEntry, registry);
+  const unitPrice = computeShopBuyPrice(shop, stockEntry, registry, character);
   const totalCost = unitPrice * qty;
   if (character.carriedGold < totalCost) return false;
 
@@ -1146,13 +1250,14 @@ export function completeFirstRunCreationOnDraft(params: {
   name: string;
   raceId: ContentId;
   classId: ContentId;
+  racialChoice?: RacialChoiceState;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, raceId, classId, registry, events } = params;
+  const { state, raceId, classId, racialChoice, registry, events } = params;
   const trimmed = params.name.trim().slice(0, 24);
   if (!trimmed) return false;
-  if (!registry.races.get(raceId) && !['valeri', 'dweorg'].includes(raceId)) return false;
+  if (!registry.races.get(raceId)) return false;
   if (!state.account.unlockedClassIds.includes(classId)) return false;
 
   const targetId = state.characters[state.activeCharacterId]
@@ -1164,9 +1269,12 @@ export function completeFirstRunCreationOnDraft(params: {
     name: trimmed,
     raceId,
     classId,
+    racialChoice,
   });
   freshChar.resources = getDefaultResourcesForClass(classId, registry);
   freshChar.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(classId, registry);
+  syncCharacterMaxHp(freshChar, registry);
+  freshChar.hp = freshChar.maxHp;
 
   for (const starter of getStarterKitForClass(classId)) {
     addItemToInventory(
@@ -1198,15 +1306,16 @@ export function createCharacterOnDraft(params: {
   name: string;
   raceId: ContentId;
   classId: ContentId;
+  racialChoice?: RacialChoiceState;
   registry?: ContentRegistry;
   grantStarterKit?: boolean;
   events: SimEvent[];
 }): boolean {
-  const { state, raceId, classId, events } = params;
+  const { state, raceId, classId, racialChoice, events } = params;
   const registry = params.registry ?? contentRegistry;
   const trimmed = params.name.trim().slice(0, 24);
   if (!trimmed) return false;
-  if (!registry.races.get(raceId) && !['valeri', 'dweorg'].includes(raceId)) return false;
+  if (!registry.races.get(raceId)) return false;
   if (!state.account.unlockedClassIds.includes(classId)) return false;
 
   const seq = allocateInstanceSeq(state.account);
@@ -1216,9 +1325,17 @@ export function createCharacterOnDraft(params: {
     name: trimmed,
     raceId,
     classId,
+    racialChoice,
   });
   created.resources = getDefaultResourcesForClass(classId, registry);
   created.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(classId, registry);
+  syncCharacterMaxHp(created, registry);
+  created.hp = created.maxHp;
+  syncLegacyPassiveSlotsInPlace(created, state.account);
+  const starterKitRank = state.account.legacyUpgrades?.leg_starter_kit ?? 0;
+  if (starterKitRank > 0) {
+    created.carriedGold += starterKitRank * 150;
+  }
 
   if (params.grantStarterKit) {
     for (const starter of getStarterKitForClass(classId)) {
@@ -1396,6 +1513,50 @@ export function respecClassOnDraft(params: {
     unequippedSlots,
   });
   return true;
+}
+
+export function unlockClassOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  classId: ContentId;
+  useGold?: boolean;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, classId, useGold, registry, events } = params;
+  const classDef = registry.classes.get(classId);
+  if (!classDef) return false;
+  if (state.account.unlockedClassIds.includes(classId)) return false;
+
+  const earned = isClassEarnedByProgression(classDef, character, state.world);
+  if (earned) {
+    state.account.unlockedClassIds.push(classId);
+    events.push({
+      type: 'CLASS_UNLOCKED',
+      characterId: character.id,
+      classId,
+      viaGold: false,
+      goldSpent: 0,
+    });
+    return true;
+  }
+
+  if (useGold !== false && classDef.goldUnlockCost && classDef.goldUnlockCost > 0) {
+    if (!spendGoldFromCarriedThenBank(character, state, classDef.goldUnlockCost)) {
+      return false;
+    }
+    state.account.unlockedClassIds.push(classId);
+    events.push({
+      type: 'CLASS_UNLOCKED',
+      characterId: character.id,
+      classId,
+      viaGold: true,
+      goldSpent: classDef.goldUnlockCost,
+    });
+    return true;
+  }
+
+  return false;
 }
 
 export function selectSubclassOnDraft(params: {

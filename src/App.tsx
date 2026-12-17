@@ -174,6 +174,7 @@ const SIDEBAR_OVERFLOW_ROUTES: {
   labelKey: string;
   icon: typeof ScrollText;
 }[] = [
+  { id: 'endgame', labelKey: 'ui.nav.endgame', icon: Sparkles },
   { id: 'quests', labelKey: 'ui.nav.quests', icon: ScrollText },
   { id: 'lore', labelKey: 'ui.nav.lore', icon: BookOpen },
   { id: 'map', labelKey: 'ui.nav.map', icon: Compass },
@@ -255,6 +256,23 @@ export default function App() {
     showOverflowModal ||
     showOnboardingModal ||
     saveState.activeDialogue !== null;
+
+  // Sync local device calendar + Aurelian seasonal world events once on launch
+  useEffect(() => {
+    const now = new Date();
+    const res = dispatchIntent(
+      saveStateRef.current,
+      {
+        type: 'SYNC_CALENDAR_EVENTS',
+        deviceMonth: now.getMonth() + 1,
+        deviceDay: now.getDate(),
+      },
+      contentRegistry
+    );
+    if (res.state !== saveStateRef.current) {
+      setSaveState(res.state);
+    }
+  }, []);
 
   // Apply M11 theme + full Accessibility Suite attributes/classes to <html>
   useEffect(() => {
@@ -795,6 +813,19 @@ export default function App() {
                   {formatCompactNumber(totalGold)}g
                 </span>
               </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-[var(--text-secondary)]">
+                <span>Acc Lv {saveState.account.accountLevel}</span>
+                <span>· WT {saveState.account.activeWorldTier}</span>
+                {(saveState.account.currencies.resonance ?? 0) > 0 && (
+                  <span className="text-cyan-300">· {saveState.account.currencies.resonance} Res</span>
+                )}
+                {(saveState.account.currencies.relic_shards ?? 0) > 0 && (
+                  <span className="text-violet-300">· {saveState.account.currencies.relic_shards} Shards</span>
+                )}
+                {saveState.account.legacyPoints > 0 && (
+                  <span className="text-amber-300">· {saveState.account.legacyPoints} LP</span>
+                )}
+              </div>
               <div className="text-[11px] text-[var(--text-secondary)] truncate">
                 {activeChar.activeTask.kind === 'idle'
                   ? 'Idle — choose a skill or fight'
@@ -960,6 +991,31 @@ export default function App() {
 
           {/* Main Scrollable Viewport */}
           <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 pt-3 pb-28 lg:pb-10 space-y-4">
+            {/* Active Seasonal / Holiday World Event Banner */}
+            {(saveState.account.eventState?.activeEventIds?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => selectOverflowRoute('endgame')}
+                className="w-full text-left rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs hover:border-emerald-400 transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles className="h-4 w-4 text-emerald-300 shrink-0" />
+                  <span className="font-semibold text-emerald-200 truncate">
+                    Active Event:{' '}
+                    {(saveState.account.eventState?.activeEventIds ?? [])
+                      .map((id) => {
+                        const evt = contentRegistry.worldEvents.get(id);
+                        return evt ? contentRegistry.strings.t(evt.nameKey) : id;
+                      })
+                      .join(' · ')}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-num text-emerald-300 shrink-0">
+                  View Events
+                </span>
+              </button>
+            )}
+
             {/* Compact Objective Strip */}
             {trackedQuest.quest && (
               <button
@@ -1152,6 +1208,7 @@ export default function App() {
         <CharacterCreationModal
           isOpen={needsFirstRunModal || showCreateModal}
           mode={needsFirstRunModal ? 'first_run' : 'create'}
+          unlockedClassIds={saveState.account.unlockedClassIds}
           onClose={needsFirstRunModal ? undefined : () => setShowCreateModal(false)}
           sendIntent={sendIntent}
         />

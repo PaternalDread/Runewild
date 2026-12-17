@@ -297,6 +297,10 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
   const skillMap = indexById(skillsList);
   const actionMap = indexById(actionsList);
   const masteryMap = indexById(masteriesList);
+  const masteryByActionMap = new Map<string, MasteryDef>();
+  for (const m of masteriesList) {
+    masteryByActionMap.set(m.actionId, m);
+  }
   const milestoneMap = indexById(milestonesList);
   const passiveMap = indexById(passivesList);
   const itemTierMap = indexById(itemTiersList);
@@ -322,45 +326,83 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
   const loreMap = indexById(loreList);
   const worldEventMap = indexById(worldEventsList);
 
+  const groupBy = <T>(
+    list: readonly T[],
+    keyFn: (item: T) => string | undefined
+  ): ReadonlyMap<string, readonly T[]> => {
+    const tmp = new Map<string, T[]>();
+    for (const item of list) {
+      const k = keyFn(item);
+      if (!k) continue;
+      let bucket = tmp.get(k);
+      if (!bucket) {
+        bucket = [];
+        tmp.set(k, bucket);
+      }
+      bucket.push(item);
+    }
+    const frozen = new Map<string, readonly T[]>();
+    for (const [k, v] of tmp) {
+      frozen.set(k, Object.freeze(v));
+    }
+    return frozen;
+  };
+
+  const EMPTY_ARRAY: readonly never[] = Object.freeze([]);
+  const skillsByCategoryMap = groupBy(skillsList, (s) => s.category);
+  const actionsBySkillMap = groupBy(actionsList, (a) => a.skillId);
+  const milestonesBySkillMap = groupBy(milestonesList, (m) => m.skillId);
+  const passivesBySkillMap = groupBy(passivesList, (p) => p.skillId);
+  const materialsByLadderMap = groupBy(materialsList, (m) => m.ladder);
+  const itemsByMaterialMap = groupBy(itemsList, (i) => i.materialId);
+  const itemsByKindMap = groupBy(itemsList, (i) => i.kind);
+  const toolsByTypeMap = groupBy(toolsList, (t) => t.toolType);
+  const shopsByRegionMap = groupBy(shopsList, (s) => s.regionId);
+  const recipesBySkillMap = groupBy(recipesList, (r) => r.skillId);
+  const recipesByStationMap = groupBy(recipesList, (r) => r.stationReq?.stationId);
+  const recipesForItemMap = (() => {
+    const tmp = new Map<string, RecipeDef[]>();
+    for (const r of recipesList) {
+      for (const o of r.outputs) {
+        let bucket = tmp.get(o.itemId);
+        if (!bucket) {
+          bucket = [];
+          tmp.set(o.itemId, bucket);
+        }
+        if (!bucket.includes(r)) bucket.push(r);
+      }
+    }
+    const frozen = new Map<string, readonly RecipeDef[]>();
+    for (const [k, v] of tmp) frozen.set(k, Object.freeze(v));
+    return frozen;
+  })();
+
   const registry: ContentRegistry = {
     resolveId,
     skills: {
       all: () => skillsList,
       get: (id) => skillMap.get(resolveId(id)),
-      byCategory: (category) =>
-        deepFreeze(skillsList.filter((s) => s.category === category)),
+      byCategory: (category) => skillsByCategoryMap.get(category) ?? EMPTY_ARRAY,
     },
     actions: {
       all: () => actionsList,
       get: (id) => actionMap.get(resolveId(id)),
-      bySkill: (skillId) => {
-        const resolved = resolveId(skillId);
-        return deepFreeze(actionsList.filter((a) => a.skillId === resolved));
-      },
+      bySkill: (skillId) => actionsBySkillMap.get(resolveId(skillId)) ?? EMPTY_ARRAY,
     },
     masteries: {
       all: () => masteriesList,
       get: (id) => masteryMap.get(resolveId(id)),
-      byAction: (actionId) => {
-        const resolved = resolveId(actionId);
-        return masteriesList.find((m) => m.actionId === resolved);
-      },
+      byAction: (actionId) => masteryByActionMap.get(resolveId(actionId)),
     },
     milestones: {
       all: () => milestonesList,
       get: (id) => milestoneMap.get(resolveId(id)),
-      bySkill: (skillId) => {
-        const resolved = resolveId(skillId);
-        return deepFreeze(milestonesList.filter((m) => m.skillId === resolved));
-      },
+      bySkill: (skillId) => milestonesBySkillMap.get(resolveId(skillId)) ?? EMPTY_ARRAY,
     },
     passives: {
       all: () => passivesList,
       get: (id) => passiveMap.get(resolveId(id)),
-      bySkill: (skillId) => {
-        const resolved = resolveId(skillId);
-        return deepFreeze(passivesList.filter((p) => p.skillId === resolved));
-      },
+      bySkill: (skillId) => passivesBySkillMap.get(resolveId(skillId)) ?? EMPTY_ARRAY,
     },
     itemTiers: {
       all: () => itemTiersList,
@@ -369,31 +411,24 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
     materials: {
       all: () => materialsList,
       get: (id) => materialMap.get(resolveId(id)),
-      byLadder: (ladder) =>
-        deepFreeze(materialsList.filter((m) => m.ladder === ladder)),
+      byLadder: (ladder) => materialsByLadderMap.get(ladder) ?? EMPTY_ARRAY,
     },
     items: {
       all: () => itemsList,
       get: (id) => itemMap.get(resolveId(id)),
-      byMaterial: (materialId) => {
-        const resolved = resolveId(materialId);
-        return deepFreeze(itemsList.filter((i) => i.materialId === resolved));
-      },
-      byKind: (kind) => deepFreeze(itemsList.filter((i) => i.kind === kind)),
+      byMaterial: (materialId) =>
+        itemsByMaterialMap.get(resolveId(materialId)) ?? EMPTY_ARRAY,
+      byKind: (kind) => itemsByKindMap.get(kind) ?? EMPTY_ARRAY,
     },
     tools: {
       all: () => toolsList,
       get: (id) => toolMap.get(resolveId(id)),
-      byType: (toolType) =>
-        deepFreeze(toolsList.filter((t) => t.toolType === toolType)),
+      byType: (toolType) => toolsByTypeMap.get(toolType) ?? EMPTY_ARRAY,
     },
     shops: {
       all: () => shopsList,
       get: (id) => shopMap.get(resolveId(id)),
-      byRegion: (regionId) => {
-        const resolved = resolveId(regionId);
-        return deepFreeze(shopsList.filter((s) => s.regionId === resolved));
-      },
+      byRegion: (regionId) => shopsByRegionMap.get(resolveId(regionId)) ?? EMPTY_ARRAY,
     },
     stations: {
       all: () => stationsList,
@@ -402,22 +437,10 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
     recipes: {
       all: () => recipesList,
       get: (id) => recipeMap.get(resolveId(id)),
-      bySkill: (skillId) => {
-        const resolved = resolveId(skillId);
-        return deepFreeze(recipesList.filter((r) => r.skillId === resolved));
-      },
-      byStation: (stationId) => {
-        const resolved = resolveId(stationId);
-        return deepFreeze(
-          recipesList.filter((r) => r.stationReq?.stationId === resolved)
-        );
-      },
-      forItem: (itemId) => {
-        const resolved = resolveId(itemId);
-        return deepFreeze(
-          recipesList.filter((r) => r.outputs.some((o) => o.itemId === resolved))
-        );
-      },
+      bySkill: (skillId) => recipesBySkillMap.get(resolveId(skillId)) ?? EMPTY_ARRAY,
+      byStation: (stationId) =>
+        recipesByStationMap.get(resolveId(stationId)) ?? EMPTY_ARRAY,
+      forItem: (itemId) => recipesForItemMap.get(resolveId(itemId)) ?? EMPTY_ARRAY,
     },
     races: {
       all: () => racesList,

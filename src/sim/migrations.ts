@@ -5,7 +5,8 @@ import {
   addItemToContainerWithCap,
   compactStacksInPlace,
 } from './inventoryRules';
-import { syncEarnedPassiveUnlocksInPlace } from './passives';
+import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
+import { STARTER_CLASS_IDS } from './raceClass';
 import {
   CURRENT_CONTENT_VERSION,
   CURRENT_SCHEMA_VERSION,
@@ -92,12 +93,34 @@ export function migrateV1ToV2(
     ...(clone.account ?? {}),
     hasCompletedFirstRunCreation:
       clone.account?.hasCompletedFirstRunCreation ?? true,
-    unlockedClassIds: clone.account?.unlockedClassIds?.length
-      ? clone.account.unlockedClassIds
-      : ['warrior', 'mage'],
+    unlockedClassIds: Array.from(
+      new Set([...(clone.account?.unlockedClassIds ?? []), ...STARTER_CLASS_IDS])
+    ),
     workshopStations: clone.account?.workshopStations ?? {},
     discoveredLoreIds: clone.account?.discoveredLoreIds ?? [],
     masteryTracks: clone.account?.masteryTracks ?? {},
+    legacyUpgrades: clone.account?.legacyUpgrades ?? {},
+    currencies: {
+      gold: clone.account?.currencies?.gold ?? 0,
+      resonance: clone.account?.currencies?.resonance ?? 0,
+      relic_shards: clone.account?.currencies?.relic_shards ?? 0,
+    },
+    activeWorldTier: Math.max(1, clone.account?.activeWorldTier ?? 1),
+    highestWorldTierUnlocked: Math.max(
+      1,
+      clone.account?.highestWorldTierUnlocked ?? 1,
+      clone.account?.activeWorldTier ?? 1
+    ),
+    deepestInfiniteDungeonFloor: Math.max(0, clone.account?.deepestInfiniteDungeonFloor ?? 0),
+    eventState: {
+      activeEventIds: Array.isArray(clone.account?.eventState?.activeEventIds)
+        ? clone.account.eventState.activeEventIds
+        : [],
+      lastSyncedInWorldDay: clone.account?.eventState?.lastSyncedInWorldDay ?? 1,
+      lastDeviceMonth: clone.account?.eventState?.lastDeviceMonth,
+      lastDeviceDay: clone.account?.eventState?.lastDeviceDay,
+    },
+    lastDuelResult: clone.account?.lastDuelResult ?? null,
     nextCombatLogSeq: clone.account?.nextCombatLogSeq ?? 0,
   };
 
@@ -173,6 +196,7 @@ export function migrateV1ToV2(
       }
     }
     // Auto-grant earned passive slots and activities from existing total skill levels, class levels, and completed quests
+    syncLegacyPassiveSlotsInPlace(ch, clone.account);
     syncEarnedPassiveUnlocksInPlace(ch, clone.world, registry);
 
     // Auto-compact legacy unstacked inventory bloat (e.g. 3,209+ identical gear stacks)

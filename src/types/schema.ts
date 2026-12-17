@@ -163,6 +163,20 @@ export interface SkillMechanicParams {
   discoverableRecipeIds?: ContentId[];
   backlashChance?: number;
   backlashDamageRatio?: number;
+  backlashFlavor?:
+    | 'hp_burn'
+    | 'ward_shock'
+    | 'soul_chill'
+    | 'mana_overload'
+    | 'temporal_lag'
+    | 'explosive_mishap';
+  manaBurnRatio?: number;
+  attentionRiskChance?: number;
+  attentionBonusYield?: number;
+  attentionBonusXpMult?: number;
+  researchNodeIds?: ContentId[];
+  researchChance?: number;
+  sustainHealRatio?: number;
   workshopEfficiencyPct?: number;
   toolTierWearReductionPerTier?: number;
 }
@@ -394,6 +408,7 @@ export interface RecipeDef {
   masteryXp: number;
   masteryId?: ContentId;
   failureChance: number;
+  currencyCosts?: Partial<Record<CurrencyId, number>>;
   failureRule?: {
     consumeInputs: boolean;
     partialXpRatio: number;
@@ -528,6 +543,8 @@ export interface ClassDef {
   xpCurve: XpCurveDef;
   isStarter: boolean;
   unlockConditions: UnlockCondition[];
+  goldUnlockCost?: number;
+  disallowMetalArmor?: boolean;
   coreAbilityIds: ContentId[];
   subclasses: [SubclassDef, SubclassDef];
   skillBonuses: {
@@ -896,6 +913,55 @@ export interface DungeonRunState {
   completed: boolean;
 }
 
+export interface InfiniteDungeonRunState {
+  floor: number;
+  killsOnFloor: number;
+  killsRequired: number;
+  isBossFloor: boolean;
+  enemyHpMult: number;
+  enemyDmgMult: number;
+  rewardMult: number;
+  totalFloorsCleared: number;
+}
+
+export interface PartyMemberCombatState {
+  characterId: string;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  attackProgressTicks: TickCount;
+  abilityCooldowns: Record<ContentId, TickCount>;
+  statuses: ActiveStatusEffect[];
+  alive: boolean;
+}
+
+export interface DuelRuleSet {
+  allowGear: boolean;
+  allowAbilities: boolean;
+  allowConsumables: boolean;
+  maxTicks: number;
+}
+
+export interface DuelResult {
+  challengerId: string;
+  opponentId: string;
+  winnerId: string | null;
+  ticksElapsed: number;
+  challengerRemainingHp: number;
+  challengerMaxHp: number;
+  opponentRemainingHp: number;
+  opponentMaxHp: number;
+  rules: DuelRuleSet;
+  summaryLog: string[];
+}
+
+export interface ActiveEventState {
+  activeEventIds: ContentId[];
+  lastSyncedInWorldDay: number;
+  lastDeviceMonth?: number;
+  lastDeviceDay?: number;
+}
+
 export interface CombatRuntimeState {
   regionId: ContentId;
   enemyId: ContentId;
@@ -916,15 +982,25 @@ export interface CombatRuntimeState {
   kills: number;
   deaths: number;
   dungeonRun?: DungeonRunState;
+  infiniteDungeonRun?: InfiniteDungeonRunState;
+  partyMembers?: PartyMemberCombatState[];
   usedOncePerCombatAbilityIds?: ContentId[];
   nextLogSeq?: number;
   summaryLog: CombatLogEntry[];
+}
+
+export interface RacialChoiceState {
+  drakoniElement?: 'fire' | 'ice' | 'lightning';
+  vaelbornResist?: 'fire' | 'shadow';
+  ironboundCore?: 'plating' | 'servo' | 'arcane_core';
 }
 
 export interface CharacterState {
   id: string;
   name: string;
   raceId: ContentId;
+  racialChoice?: RacialChoiceState;
+  pactUsedDay?: number;
   classId: ContentId;
   subclassId?: ContentId;
   classLevels: Record<ContentId, { level: number; xp: number }>;
@@ -972,11 +1048,14 @@ export interface AccountState {
   unlockedAchievementIds: ContentId[];
   discoveredLoreIds: ContentId[];
   discoveredRecipeIds: ContentId[];
+  unlockedResearchIds?: ContentId[];
   collectionProgress: Record<string, ContentId[]>;
   activeWorldTier: number;
   highestWorldTierUnlocked: number;
   deepestInfiniteDungeonFloor: number;
   workshopStations: Record<ContentId, number>;
+  eventState?: ActiveEventState;
+  lastDuelResult?: DuelResult | null;
   nextInstanceSeq?: number;
   nextCombatLogSeq?: number;
   needsOverflowResolutionModal?: boolean;
@@ -1107,6 +1186,19 @@ export type SimEvent =
       type: 'RECIPE_DISCOVERED';
       recipeId: ContentId;
       skillId: ContentId;
+    }
+  | {
+      type: 'RESEARCH_UNLOCKED';
+      researchId: ContentId;
+      skillId: ContentId;
+    }
+  | {
+      type: 'BACKLASH_TRIGGERED';
+      characterId: string;
+      skillId: ContentId;
+      flavor: string;
+      hpLoss: number;
+      manaLoss: number;
     }
   | {
       type: 'QUEUE_ADVANCED';
@@ -1320,6 +1412,13 @@ export type SimEvent =
       unequippedSlots: string[];
     }
   | {
+      type: 'CLASS_UNLOCKED';
+      characterId: string;
+      classId: ContentId;
+      viaGold: boolean;
+      goldSpent: number;
+    }
+  | {
       type: 'SUBCLASS_SELECTED';
       characterId: string;
       classId: ContentId;
@@ -1397,6 +1496,64 @@ export type SimEvent =
       passiveId: ContentId;
       viaGold: boolean;
       goldSpent: number;
+    }
+  | {
+      type: 'PRESTIGE_COMPLETED';
+      characterId: string;
+      prestigeCount: number;
+      legacyPointsEarned: number;
+      totalLegacyPoints: number;
+    }
+  | {
+      type: 'LEGACY_UPGRADE_PURCHASED';
+      upgradeId: ContentId;
+      newRank: number;
+      cost: number;
+    }
+  | {
+      type: 'ACCOUNT_LEVELED_UP';
+      newLevel: number;
+    }
+  | {
+      type: 'WORLD_TIER_CHANGED';
+      worldTier: number;
+    }
+  | {
+      type: 'INFINITE_FLOOR_CLEARED';
+      characterId: string;
+      floorCleared: number;
+      deepestFloor: number;
+      resonanceEarned: number;
+      relicShardsEarned: number;
+    }
+  | {
+      type: 'PARTY_COMBAT_STARTED';
+      leaderId: string;
+      memberIds: string[];
+      infiniteMode: boolean;
+    }
+  | {
+      type: 'PARTY_COMBAT_ENDED';
+      leaderId: string;
+      memberIds: string[];
+      reason: 'fled' | 'wiped' | 'cleared';
+    }
+  | {
+      type: 'DUEL_COMPLETED';
+      challengerId: string;
+      opponentId: string;
+      winnerId: string | null;
+      ticksElapsed: number;
+    }
+  | {
+      type: 'WORLD_EVENTS_SYNCED';
+      activeEventIds: ContentId[];
+    }
+  | {
+      type: 'ENDGAME_VENDOR_PURCHASED';
+      offerId: ContentId;
+      currencyId: CurrencyId;
+      cost: number;
     }
   | {
       type: 'INTENT_APPLIED';
@@ -1550,6 +1707,7 @@ export type GameIntent =
       name: string;
       raceId: ContentId;
       classId: ContentId;
+      racialChoice?: RacialChoiceState;
     }
   | {
       type: 'CREATE_CHARACTER';
@@ -1557,6 +1715,7 @@ export type GameIntent =
       raceId: ContentId;
       classId: ContentId;
       grantStarterKit?: boolean;
+      racialChoice?: RacialChoiceState;
     }
   | {
       type: 'SWITCH_CHARACTER';
@@ -1623,6 +1782,11 @@ export type GameIntent =
       classId: ContentId;
     }
   | {
+      type: 'UNLOCK_CLASS';
+      classId: ContentId;
+      useGold?: boolean;
+    }
+  | {
       type: 'SELECT_SUBCLASS';
       subclassId: ContentId;
     }
@@ -1672,4 +1836,43 @@ export type GameIntent =
   | {
       type: 'UPDATE_SETTINGS';
       patch: Partial<SettingsState>;
+    }
+  | {
+      type: 'PERFORM_PRESTIGE';
+      characterId?: string;
+    }
+  | {
+      type: 'BUY_LEGACY_UPGRADE';
+      upgradeId: ContentId;
+    }
+  | {
+      type: 'SET_WORLD_TIER';
+      worldTier: number;
+    }
+  | {
+      type: 'START_INFINITE_DUNGEON';
+      startFloor?: number;
+      partyMemberIds?: string[];
+    }
+  | {
+      type: 'START_PARTY_COMBAT';
+      enemyId?: ContentId;
+      regionId?: ContentId;
+      memberIds: string[];
+      infiniteStartFloor?: number;
+    }
+  | {
+      type: 'RUN_CHARACTER_DUEL';
+      challengerId: string;
+      opponentId: string;
+      rules?: Partial<DuelRuleSet>;
+    }
+  | {
+      type: 'SYNC_CALENDAR_EVENTS';
+      deviceMonth?: number;
+      deviceDay?: number;
+    }
+  | {
+      type: 'BUY_ENDGAME_VENDOR_ITEM';
+      offerId: ContentId;
     };

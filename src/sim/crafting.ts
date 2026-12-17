@@ -36,6 +36,7 @@ import {
   hasInventoryInputs,
 } from './skills';
 import { applyXpGainInPlace, getEffectiveMasteryLevel } from './xp';
+import { hasRecipeCurrencyCosts } from './endgame';
 
 export {
   computeQualityScore,
@@ -59,6 +60,7 @@ export interface RecipeBlockingStatus {
   requiredToolTier?: number;
   currentToolTier: number;
   missingInputs: boolean;
+  missingCurrency?: boolean;
   inventoryFull: boolean;
   blockingReason?: string;
 }
@@ -106,15 +108,24 @@ export function getRecipeBlockingStatus(
     registry
   );
 
+  const missingCurrency = !hasRecipeCurrencyCosts(recipe, account);
+
   let blockingReason: string | undefined;
   if (missingLevel) blockingReason = `Requires ${recipe.skillId} Lv ${recipe.levelReq}`;
   else if (missingStation) blockingReason = `Requires station tier ${recipe.stationReq?.minTier}`;
   else if (missingTool) blockingReason = `Requires T${recipe.toolReq?.minTier} ${recipe.toolReq?.toolType}`;
   else if (missingInputs) blockingReason = 'Missing required materials';
+  else if (missingCurrency) blockingReason = 'Insufficient Resonance or Relic Shards';
   else if (inventoryFull) blockingReason = `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`;
 
   return {
-    canCraft: !missingLevel && !missingStation && !missingTool && !missingInputs && !inventoryFull,
+    canCraft:
+      !missingLevel &&
+      !missingStation &&
+      !missingTool &&
+      !missingInputs &&
+      !missingCurrency &&
+      !inventoryFull,
     missingLevel,
     requiredLevel: recipe.levelReq,
     missingStation,
@@ -126,6 +137,7 @@ export function getRecipeBlockingStatus(
     requiredToolTier: recipe.toolReq?.minTier,
     currentToolTier,
     missingInputs,
+    missingCurrency,
     inventoryFull,
     blockingReason,
   };

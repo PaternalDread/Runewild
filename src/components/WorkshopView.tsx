@@ -122,8 +122,8 @@ export function WorkshopView({
         <div>
           <h2 className="font-display text-lg font-bold">Workshop</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            {allStations.length} global stations, {craftingSkills.length} artisan professions, T1–T6
-            crafting chains, tool upkeep, and dependency graph
+            {allStations.length} global stations, {craftingSkills.length} artisan professions,
+            T1–T12 crafting chains, tool upkeep, and dependency graph
           </p>
         </div>
         <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
@@ -390,6 +390,7 @@ export function WorkshopView({
                             QS {qsPreview.toFixed(2)}
                             {matDef ? ` · Cap ${matDef.maxItemTierCeiling}` : ''}
                             {` · M${effMastery}`}
+                            {rec.allowsHighTierCraft ? ' · Artifact/Transcendent' : ''}
                           </div>
                         </div>
                       </div>

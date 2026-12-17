@@ -11,6 +11,7 @@ import {
   Skull,
   Sparkles,
   Swords,
+  Users,
   Utensils,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
@@ -53,6 +54,23 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
   );
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
+  const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
+
+  const otherAvailableChars = useMemo(
+    () =>
+      Object.values(saveState.characters).filter(
+        (c) => c.id !== activeChar.id && !c.partyPaused
+      ),
+    [saveState.characters, activeChar.id]
+  );
+
+  const togglePartyMember = (id: string) => {
+    setSelectedPartyIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 2) return prev;
+      return [...prev, id];
+    });
+  };
 
   const selectedRegion =
     contentRegistry.regions.get(selectedRegionId) ?? allRegions[0];
@@ -103,9 +121,18 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
     );
   }, [currentDungeon, cs?.dungeonRun]);
 
+  const isIronbound = activeChar.raceId === 'ironbound';
   const firstFood = activeChar.inventory.find((inst) => {
     const def = contentRegistry.items.get(inst.itemId);
-    return def?.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
+    if (!def) return false;
+    if (isIronbound) {
+      const mat = def.materialId ? contentRegistry.materials.get(def.materialId) : undefined;
+      return (
+        (mat?.ladder === 'metal' || mat?.ladder === 'stone') &&
+        (def.kind === 'refined' || def.kind === 'raw')
+      );
+    }
+    return def.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
   });
   const firstFoodDef = firstFood ? contentRegistry.items.get(firstFood.itemId) : undefined;
 
@@ -207,17 +234,23 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="text-[11px] uppercase tracking-wider text-[var(--accent-gold)] font-semibold">
-                {cs.dungeonRun
-                  ? `${contentRegistry.strings.t(currentDungeon?.nameKey ?? cs.dungeonRun.dungeonId)} · ${
-                      currentDungeonRoom
-                        ? contentRegistry.strings.t(currentDungeonRoom.nameKey)
-                        : cs.dungeonRun.currentRoomId
+                {cs.infiniteDungeonRun
+                  ? `Infinite Dungeon Floor ${cs.infiniteDungeonRun.floor}${
+                      cs.infiniteDungeonRun.isBossFloor ? ' (BOSS)' : ''
+                    } · Progress ${cs.infiniteDungeonRun.killsOnFloor}/${cs.infiniteDungeonRun.killsRequired} · WT ${
+                      saveState.account.activeWorldTier
                     }`
-                  : `Hunting in ${
-                      contentRegistry.strings.t(
-                        contentRegistry.regions.get(cs.regionId)?.nameKey ?? cs.regionId
-                      )
-                    }`}
+                  : cs.dungeonRun
+                    ? `${contentRegistry.strings.t(currentDungeon?.nameKey ?? cs.dungeonRun.dungeonId)} · ${
+                        currentDungeonRoom
+                          ? contentRegistry.strings.t(currentDungeonRoom.nameKey)
+                          : cs.dungeonRun.currentRoomId
+                      }`
+                    : `Hunting in ${
+                        contentRegistry.strings.t(
+                          contentRegistry.regions.get(cs.regionId)?.nameKey ?? cs.regionId
+                        )
+                      } · WT ${saveState.account.activeWorldTier}`}
               </span>
               <h3 className="font-display text-lg font-bold">
                 Battle vs {contentRegistry.strings.t(currentEnemy.nameKey)}
@@ -255,7 +288,7 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                   className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 hover:border-[var(--accent-gold)]"
                 >
                   <Utensils className="h-3.5 w-3.5 text-emerald-400" />
-                  Eat ({firstFood.quantity}×)
+                  {isIronbound ? 'Repair' : 'Eat'} ({firstFood.quantity}×)
                   {(activeChar.foodCooldownTicks ?? 0) > 0
                     ? ` ${(activeChar.foodCooldownTicks! / 10).toFixed(1)}s`
                     : ''}
@@ -509,6 +542,38 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
             </div>
           </div>
 
+          {/* Active Party Members Readout */}
+          {cs.partyMembers && cs.partyMembers.length > 0 && (
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)] flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5" />
+                Active Party ({cs.partyMembers.length + 1} Heroes · Recruits Active Tasks Paused, Passives Running)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {cs.partyMembers.map((pm) => {
+                  const mChar = saveState.characters[pm.characterId];
+                  const hpPct = Math.max(0, Math.min(100, Math.round((pm.hp / Math.max(1, pm.maxHp)) * 100)));
+                  return (
+                    <div
+                      key={pm.characterId}
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold truncate">{mChar?.name ?? pm.characterId}</span>
+                        <span className={`font-mono-num text-[11px] ${pm.alive ? 'text-emerald-300' : 'text-red-400'}`}>
+                          {pm.alive ? `${pm.hp}/${pm.maxHp} HP` : 'Downed'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                        <div className="h-full bg-emerald-400" style={{ width: `${hpPct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 4-Slot Ability Bar + Loadout Customizer */}
           <div className="space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
@@ -527,13 +592,20 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                   : false;
                 const oncePerCombatUsed =
                   !!ab &&
-                  ab.id === 'ab_valeri_adapt' &&
+                  (ab.id === 'ab_valeri_adapt' ||
+                    ab.id === 'ab_lumen_lucky_dodge' ||
+                    ab.id === 'ab_drakoni_breath_weapon') &&
                   (cs.usedOncePerCombatAbilityIds ?? []).includes(ab.id);
+                const oncePerDayUsed =
+                  !!ab &&
+                  ab.id === 'ab_vaelborn_pact' &&
+                  activeChar.pactUsedDay === saveState.world.inWorldDay;
                 const canTrigger =
                   !!ab &&
                   cdTicks <= 0 &&
                   hasResources &&
                   !oncePerCombatUsed &&
+                  !oncePerDayUsed &&
                   !cs.dungeonRun?.awaitingBranchChoice;
 
                 return (
@@ -584,13 +656,15 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                         >
                           {oncePerCombatUsed
                             ? 'Used (1/Combat)'
-                            : cdTicks > 0
-                              ? `CD ${(cdTicks / 10).toFixed(1)}s`
-                              : ab.resourceCost.length > 0
-                                ? `Cast (${ab.resourceCost
-                                    .map((c) => `${c.amount} ${c.resourceId}`)
-                                    .join(', ')})`
-                                : 'Cast (Free)'}
+                            : oncePerDayUsed
+                              ? 'Used (1/Day)'
+                              : cdTicks > 0
+                                ? `CD ${(cdTicks / 10).toFixed(1)}s`
+                                : ab.resourceCost.length > 0
+                                  ? `Cast (${ab.resourceCost
+                                      .map((c) => `${c.amount} ${c.resourceId}`)
+                                      .join(', ')})`
+                                  : 'Cast (Free)'}
                         </button>
                       </>
                     ) : (
@@ -672,6 +746,41 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                 </span>
               </div>
 
+              {/* Party Recruitment Strip (up to 2 other saved characters on account) */}
+              {otherAvailableChars.length > 0 && (
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
+                      Party Recruitment ({selectedPartyIds.length}/2 Selected)
+                    </span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Recruited characters pause active tasks while passives continue running.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {otherAvailableChars.map((ch) => {
+                      const picked = selectedPartyIds.includes(ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => togglePartyMember(ch.id)}
+                          className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold ${
+                            picked
+                              ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {picked ? '✓ ' : '+ '}
+                          {ch.name} ({ch.classId})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Enemies Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {selectedRegion.enemyIds.map((enemyId) => {
@@ -728,16 +837,25 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                       <button
                         type="button"
                         onClick={() =>
-                          sendIntent({
-                            type: 'START_COMBAT',
-                            regionId: selectedRegion.id,
-                            enemyId: enemy.id,
-                          })
+                          selectedPartyIds.length > 0
+                            ? sendIntent({
+                                type: 'START_PARTY_COMBAT',
+                                memberIds: selectedPartyIds,
+                                regionId: selectedRegion.id,
+                                enemyId: enemy.id,
+                              })
+                            : sendIntent({
+                                type: 'START_COMBAT',
+                                regionId: selectedRegion.id,
+                                enemyId: enemy.id,
+                              })
                         }
                         className="w-full min-h-[44px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5"
                       >
                         <Swords className="h-4 w-4" />
-                        Engage
+                        {selectedPartyIds.length > 0
+                          ? `Engage with Party (${selectedPartyIds.length + 1})`
+                          : 'Engage'}
                       </button>
                     </div>
                   );
@@ -785,6 +903,36 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                   </div>
                 </div>
               )}
+              {/* Infinite Dungeon Endless Mode Quick-Launcher */}
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Endless Challenge Mode
+                </div>
+                <div className="rounded-xl border border-violet-500/35 bg-violet-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-display text-sm font-bold flex items-center gap-1.5">
+                      <Flame className="h-4 w-4 text-violet-400" />
+                      Infinite Dungeon (Personal Best: Floor {saveState.account.deepestInfiniteDungeonFloor ?? 0})
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Infinitely scaling floors, bosses every 5 floors, Resonance &amp; Relic Shards, Perilous death rules.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendIntent({
+                        type: 'START_INFINITE_DUNGEON',
+                        startFloor: Math.max(1, (saveState.account.deepestInfiniteDungeonFloor ?? 0) + 1),
+                        partyMemberIds: selectedPartyIds.length > 0 ? selectedPartyIds : undefined,
+                      })
+                    }
+                    className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+                  >
+                    Enter Floor {(saveState.account.deepestInfiniteDungeonFloor ?? 0) + 1}
+                  </button>
+                </div>
+              </div>
             </>
           )}
         </section>

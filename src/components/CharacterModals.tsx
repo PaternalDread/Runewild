@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Lock,
   Shield,
   Sparkles,
   Swords,
@@ -11,49 +12,116 @@ import {
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
 import { contentRegistry } from '../registry/contentRegistry';
-import { getStarterKitForClass } from '../sim/raceClass';
-import type { CharacterState, ContentId, GameIntent } from '../types/schema';
+import {
+  STARTER_CLASS_IDS,
+  formatClassUnlockRequirement,
+  getRaceClassSynergy,
+  getStarterKitForClass,
+} from '../sim/raceClass';
+import type {
+  CharacterState,
+  ClassDef,
+  ContentId,
+  GameIntent,
+  RaceDef,
+  RacialChoiceState,
+} from '../types/schema';
 
 interface CharacterCreationModalProps {
   isOpen: boolean;
   mode: 'first_run' | 'create';
+  unlockedClassIds?: ContentId[];
   onClose?: () => void;
   sendIntent: (intent: GameIntent) => void;
+}
+
+const CLASS_CATEGORY_FILTERS: Array<{ id: 'all' | ClassDef['category']; label: string }> = [
+  { id: 'all', label: 'All (20)' },
+  { id: 'melee', label: 'Melee' },
+  { id: 'ranged', label: 'Ranged' },
+  { id: 'magic', label: 'Magic' },
+  { id: 'support', label: 'Support' },
+];
+
+function summarizeRaceCard(race: RaceDef): string {
+  const attrs = Object.entries(race.attributeMods)
+    .filter(([, v]) => v !== 0)
+    .slice(0, 3)
+    .map(([k, v]) => `${v > 0 ? '+' : ''}${v} ${k.slice(0, 3).toUpperCase()}`);
+  const firstBonus = race.skillBonuses[0];
+  if (firstBonus) {
+    const label = firstBonus.skillId === '*' ? 'All XP' : `${firstBonus.skillId} XP`;
+    attrs.push(`+${firstBonus.xpPct}% ${label}`);
+  }
+  return attrs.join(' · ');
 }
 
 export function CharacterCreationModal({
   isOpen,
   mode,
+  unlockedClassIds,
   onClose,
   sendIntent,
 }: CharacterCreationModalProps) {
   const races = contentRegistry.races.all();
   const classes = contentRegistry.classes.all();
+  const unlockedSet = new Set<ContentId>(unlockedClassIds ?? STARTER_CLASS_IDS);
 
   const [name, setName] = useState(mode === 'first_run' ? 'Aelindor' : '');
   const [selectedRaceId, setSelectedRaceId] = useState<ContentId>(races[0]?.id ?? 'valeri');
   const [selectedClassId, setSelectedClassId] = useState<ContentId>(classes[0]?.id ?? 'warrior');
+  const [classCategory, setClassCategory] = useState<'all' | ClassDef['category']>('all');
+  const [racialChoice, setRacialChoice] = useState<RacialChoiceState>({
+    drakoniElement: 'fire',
+    vaelbornResist: 'fire',
+    ironboundCore: 'plating',
+  });
 
   if (!isOpen) return null;
 
   const selectedRace = races.find((r) => r.id === selectedRaceId) ?? races[0];
   const selectedClass = classes.find((c) => c.id === selectedClassId) ?? classes[0];
+  const visibleClasses =
+    classCategory === 'all'
+      ? classes
+      : classes.filter((c) => c.category === classCategory);
   const starterKit = getStarterKitForClass(selectedClassId);
   const sigAbility = selectedRace
     ? contentRegistry.abilities.get(selectedRace.signatureAbilityId)
     : undefined;
+  const activeSynergy =
+    selectedRace && selectedClass
+      ? getRaceClassSynergy(selectedRace.id, selectedClass.id)
+      : undefined;
+  const isSelectedClassUnlocked = selectedClass ? unlockedSet.has(selectedClass.id) : false;
 
   const trimmedName = name.trim();
-  const canConfirm = trimmedName.length > 0 && !!selectedRace && !!selectedClass;
+  const canConfirm =
+    trimmedName.length > 0 && !!selectedRace && !!selectedClass && isSelectedClassUnlocked;
+
+  const buildChoicePayload = (): RacialChoiceState | undefined => {
+    if (selectedRace?.id === 'drakoni') {
+      return { drakoniElement: racialChoice.drakoniElement ?? 'fire' };
+    }
+    if (selectedRace?.id === 'vaelborn') {
+      return { vaelbornResist: racialChoice.vaelbornResist ?? 'fire' };
+    }
+    if (selectedRace?.id === 'ironbound') {
+      return { ironboundCore: racialChoice.ironboundCore ?? 'plating' };
+    }
+    return undefined;
+  };
 
   const handleConfirm = () => {
     if (!canConfirm) return;
+    const choicePayload = buildChoicePayload();
     if (mode === 'first_run') {
       sendIntent({
         type: 'COMPLETE_FIRST_RUN_CREATION',
         name: trimmedName,
         raceId: selectedRace.id,
         classId: selectedClass.id,
+        racialChoice: choicePayload,
       });
     } else {
       sendIntent({
@@ -62,6 +130,7 @@ export function CharacterCreationModal({
         raceId: selectedRace.id,
         classId: selectedClass.id,
         grantStarterKit: true,
+        racialChoice: choicePayload,
       });
       setName('');
       onClose?.();
@@ -75,7 +144,7 @@ export function CharacterCreationModal({
       aria-modal="true"
       aria-labelledby="char-creation-title"
     >
-      <div className="w-full max-w-4xl rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overflow-hidden my-auto">
+      <div className="w-full max-w-5xl rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl overflow-hidden my-auto">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -90,8 +159,8 @@ export function CharacterCreationModal({
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
                 {mode === 'first_run'
-                  ? 'Choose your lineage, calling, and name before entering Oakhaven Reach.'
-                  : 'New characters begin at Level 1 in Oakhaven Reach with access to your Shared Account Bank.'}
+                  ? 'Choose from 10 lineages and 6 starter callings (14 more unlock via progression or gold).'
+                  : 'Any race can pair with any unlocked class. Every pairing grants a unique Race×Class Synergy.'}
               </p>
             </div>
           </div>
@@ -131,12 +200,12 @@ export function CharacterCreationModal({
               />
             </div>
 
-            {/* Race Selector */}
+            {/* Race Selector (10 Races) */}
             <div className="space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Lineage (Race)
+                Lineage (10 Races)
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[220px] overflow-y-auto pr-1">
                 {races.map((race) => {
                   const selected = race.id === selectedRaceId;
                   return (
@@ -144,7 +213,7 @@ export function CharacterCreationModal({
                       key={race.id}
                       type="button"
                       onClick={() => setSelectedRaceId(race.id)}
-                      className={`text-left rounded-xl border p-3 transition-colors space-y-2 ${
+                      className={`text-left rounded-xl border p-2.5 transition-colors ${
                         selected
                           ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/12'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/50'
@@ -154,19 +223,17 @@ export function CharacterCreationModal({
                         <AssetCrest
                           imageKey={race.imageKey}
                           alt={contentRegistry.strings.t(race.nameKey)}
-                          sizeClass="w-10 h-10"
+                          sizeClass="w-9 h-9"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="font-display text-sm font-bold">
+                            <span className="font-display text-sm font-bold truncate">
                               {contentRegistry.strings.t(race.nameKey)}
                             </span>
                             {selected && <Check className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />}
                           </div>
                           <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                            {race.id === 'valeri'
-                              ? '+5% All XP · +0.05 QS · +2% Crit'
-                              : '+15 HP · +10% Mining/Smithing'}
+                            {summarizeRaceCard(race)}
                           </div>
                         </div>
                       </div>
@@ -174,41 +241,150 @@ export function CharacterCreationModal({
                   );
                 })}
               </div>
+
+              {/* Lineage-specific choice for Drakoni, Vaelborn, Ironbound */}
+              {selectedRace?.id === 'drakoni' && (
+                <div className="rounded-xl border border-[var(--accent-gold)]/35 bg-[var(--bg-elevated)] p-3 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)]">
+                    Drakoni Elemental Bloodline (+25% Resist &amp; Breath Element)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(['fire', 'ice', 'lightning'] as const).map((el) => (
+                      <button
+                        key={el}
+                        type="button"
+                        onClick={() =>
+                          setRacialChoice((prev) => ({ ...prev, drakoniElement: el }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold capitalize ${
+                          (racialChoice.drakoniElement ?? 'fire') === el
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {el}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedRace?.id === 'vaelborn' && (
+                <div className="rounded-xl border border-[var(--accent-gold)]/35 bg-[var(--bg-elevated)] p-3 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)]">
+                    Vaelborn Planar Ward (+20% Resistance)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(['fire', 'shadow'] as const).map((el) => (
+                      <button
+                        key={el}
+                        type="button"
+                        onClick={() =>
+                          setRacialChoice((prev) => ({ ...prev, vaelbornResist: el }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold capitalize ${
+                          (racialChoice.vaelbornResist ?? 'fire') === el
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {el}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedRace?.id === 'ironbound' && (
+                <div className="rounded-xl border border-[var(--accent-gold)]/35 bg-[var(--bg-elevated)] p-3 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)]">
+                    Ironbound Modular Frame Attunement
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { id: 'plating', label: 'Heavy Plating (+10 Armor, +20 HP)' },
+                        { id: 'servo', label: 'Servo Joint (+8% Evasion, +6% Crit)' },
+                        { id: 'arcane_core', label: 'Arcane Core (+10 Magic, +8% CDR)' },
+                      ] as const
+                    ).map((core) => (
+                      <button
+                        key={core.id}
+                        type="button"
+                        onClick={() =>
+                          setRacialChoice((prev) => ({ ...prev, ironboundCore: core.id }))
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+                          (racialChoice.ironboundCore ?? 'plating') === core.id
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {core.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Class Selector */}
+            {/* Class Selector (20 Classes with Category Filter) */}
             <div className="space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Calling (Class)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Calling (Class)
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {CLASS_CATEGORY_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setClassCategory(f.id)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                        classCategory === f.id
+                          ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {classes.map((cls) => {
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[240px] overflow-y-auto pr-1">
+                {visibleClasses.map((cls) => {
                   const selected = cls.id === selectedClassId;
+                  const unlocked = unlockedSet.has(cls.id);
                   return (
                     <button
                       key={cls.id}
                       type="button"
                       onClick={() => setSelectedClassId(cls.id)}
-                      className={`text-left rounded-xl border p-3 transition-colors space-y-2 ${
+                      className={`text-left rounded-xl border p-2.5 transition-colors ${
                         selected
                           ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/12'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/50'
-                      }`}
+                      } ${!unlocked ? 'opacity-75' : ''}`}
                     >
                       <div className="flex items-center gap-2.5">
                         <AssetCrest
                           imageKey={cls.imageKey}
                           alt={contentRegistry.strings.t(cls.nameKey)}
-                          sizeClass="w-10 h-10"
+                          sizeClass="w-9 h-9"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
-                            <span className="font-display text-sm font-bold">
+                            <span className="font-display text-sm font-bold truncate">
                               {contentRegistry.strings.t(cls.nameKey)}
                             </span>
-                            {selected && <Check className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />}
+                            {unlocked ? (
+                              selected && <Check className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                            )}
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] capitalize">
+                          <div className="text-[11px] text-[var(--text-secondary)] capitalize truncate">
                             {cls.category} · {cls.resources.join(' + ')}
                           </div>
                         </div>
@@ -238,6 +414,30 @@ export function CharacterCreationModal({
               <Swords className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
             </div>
 
+            {activeSynergy && (
+              <div className="rounded-lg border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 p-2.5 text-xs space-y-1">
+                <div className="font-bold text-[var(--accent-gold)]">
+                  Synergy: {activeSynergy.title}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {activeSynergy.summary}
+                </div>
+              </div>
+            )}
+
+            {selectedClass && !isSelectedClassUnlocked && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  Advanced Class Locked
+                </div>
+                <div className="text-[11px]">
+                  Unlock in-game via {formatClassUnlockRequirement(selectedClass)}, then create a
+                  new hero or respec into it. Select one of your unlocked classes to begin now.
+                </div>
+              </div>
+            )}
+
             {selectedRace && (
               <div className="space-y-1.5 text-xs">
                 <p className="text-[var(--text-secondary)] leading-relaxed">
@@ -252,20 +452,24 @@ export function CharacterCreationModal({
                       key={stat}
                       className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
                     >
-                      +{val} {stat}
+                      {val > 0 ? `+${val}` : val} {stat}
                     </span>
                   ))}
-                  {selectedRace.skillBonuses.map((sb, i) => (
+                  {selectedRace.skillBonuses.slice(0, 4).map((sb, i) => (
                     <span
                       key={i}
                       className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
                     >
                       +{sb.xpPct}% {sb.skillId === '*' ? 'All Skills' : sb.skillId} XP
-                      {sb.yieldPct ? ` · +${sb.yieldPct}% yield` : ''}
                       {sb.qsBonus ? ` · +${sb.qsBonus.toFixed(2)} QS` : ''}
                     </span>
                   ))}
                 </div>
+                <ul className="space-y-0.5 text-[11px] text-[var(--text-secondary)] pt-1">
+                  {selectedRace.passives.map((p) => (
+                    <li key={p.id}>• {contentRegistry.strings.t(p.nameKey)}</li>
+                  ))}
+                </ul>
                 {sigAbility && (
                   <div className="text-[11px] text-[var(--text-secondary)]">
                     Signature Ability:{' '}
@@ -295,6 +499,7 @@ export function CharacterCreationModal({
                     <span className="text-[var(--text-primary)] capitalize">
                       {selectedClass.allowedArmorWeights.join(', ')}
                     </span>
+                    {selectedClass.disallowMetalArmor ? ' (No Metal Armor)' : ''}
                   </div>
                   <div>
                     Subclasses (Lv 20):{' '}

@@ -68,11 +68,18 @@ export function SkillsView({
   const [queueStopValue, setQueueStopValue] = useState<number>(10);
 
   const categoryCounts = useMemo(() => {
-    const counts = { all: allSkills.length, gathering: 0, processing: 0, combat: 0 };
+    const counts: Record<'all' | SkillCategory, number> = {
+      all: allSkills.length,
+      gathering: 0,
+      processing: 0,
+      magic: 0,
+      combat: 0,
+      rogue: 0,
+      social: 0,
+      support: 0,
+    };
     for (const s of allSkills) {
-      if (s.category === 'gathering') counts.gathering++;
-      else if (s.category === 'processing') counts.processing++;
-      else if (s.category === 'combat') counts.combat++;
+      counts[s.category] = (counts[s.category] ?? 0) + 1;
     }
     return counts;
   }, [allSkills]);
@@ -218,7 +225,11 @@ export function SkillsView({
                   { id: 'all', label: `All (${categoryCounts.all})` },
                   { id: 'gathering', label: `Gathering (${categoryCounts.gathering})` },
                   { id: 'processing', label: `Processing (${categoryCounts.processing})` },
+                  { id: 'magic', label: `Magic (${categoryCounts.magic})` },
                   { id: 'combat', label: `Combat (${categoryCounts.combat})` },
+                  { id: 'rogue', label: `Rogue (${categoryCounts.rogue})` },
+                  { id: 'social', label: `Social (${categoryCounts.social})` },
+                  { id: 'support', label: `Support (${categoryCounts.support})` },
                 ] as const
               ).map((cat) => (
                 <button
@@ -326,13 +337,25 @@ export function SkillsView({
               />
             </div>
 
-            {/* Phase 0 Skill Mechanic & Synergy Details */}
+            {/* Phase 0 / Batch 2 Skill Mechanic & Synergy Details */}
             {(selectedSkillDef.mechanicType || (selectedSkillDef.synergyEdges?.length ?? 0) > 0) && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                 {selectedSkillDef.mechanicType && (
                   <span>
                     <strong className="text-[var(--accent-gold)]">Mechanic:</strong>{' '}
-                    {formatMechanicLabel(selectedSkillDef.mechanicType)}
+                    {formatMechanicLabel(
+                      selectedSkillDef.mechanicType,
+                      selectedSkillDef.mechanicParams
+                    )}
+                    {selectedSkillDef.mechanicParams?.backlashChance
+                      ? ` (${Math.round(selectedSkillDef.mechanicParams.backlashChance * 100)}% backlash risk)`
+                      : selectedSkillDef.mechanicParams?.attentionRiskChance
+                        ? ` (${Math.round(selectedSkillDef.mechanicParams.attentionRiskChance * 100)}% slip risk)`
+                        : selectedSkillDef.mechanicParams?.researchNodeIds?.length
+                          ? ` (${(saveState.account.unlockedResearchIds ?? []).filter((id) => selectedSkillDef.mechanicParams?.researchNodeIds?.includes(id)).length}/${selectedSkillDef.mechanicParams.researchNodeIds.length} research)`
+                          : selectedSkillDef.mechanicParams?.sustainHealRatio
+                            ? ` (+${Math.round(selectedSkillDef.mechanicParams.sustainHealRatio * 100)}% HP mend)`
+                            : ''}
                   </span>
                 )}
                 {(selectedSkillDef.synergyEdges?.length ?? 0) > 0 && (

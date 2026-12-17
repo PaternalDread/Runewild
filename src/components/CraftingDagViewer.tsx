@@ -37,7 +37,7 @@ interface CraftingDagViewerProps {
 
 type DagViewMode = 'graph' | 'list';
 type DagSkillFilter = 'all' | ContentId;
-type DagTierFilter = 'all' | '1' | '2' | '3' | '4' | '5' | '6';
+type DagTierFilter = 'all' | '1' | '2' | '3' | '4' | '5' | '6' | 'high';
 
 interface DagNodeData {
   itemId: ContentId;
@@ -273,7 +273,12 @@ export function CraftingDagViewer({
       const primary = r.outputs[0];
       const def = primary ? contentRegistry.items.get(primary.itemId) : undefined;
       if (tierFilter !== 'all' && def) {
-        if (String(getItemTierIndex(def)) !== tierFilter) return false;
+        const ti = getItemTierIndex(def);
+        if (tierFilter === 'high') {
+          if (ti < 7) return false;
+        } else if (String(ti) !== tierFilter) {
+          return false;
+        }
       }
       if (unlockedOnly) {
         const st = getRecipeBlockingStatus(r, activeChar, saveState.account, contentRegistry);
@@ -582,7 +587,7 @@ export function CraftingDagViewer({
           <div>
             <h2 className="font-display text-base font-bold">Crafting Dependency Tree</h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Trace raw materials across all {craftingSkills.length} artisan professions and T1–T6
+              Trace raw materials across all {craftingSkills.length} artisan professions and T1–T12
               crafting chains
             </p>
           </div>
@@ -638,13 +643,14 @@ export function CraftingDagViewer({
           onChange={(e) => setTierFilter(e.target.value as DagTierFilter)}
           className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
         >
-          <option value="all">All Tiers (T1–T6)</option>
+          <option value="all">All Tiers (T1–T12)</option>
           <option value="1">Tier 1 · Copper, Birch &amp; Basics</option>
           <option value="2">Tier 2 · Bronze, Oak &amp; Linen</option>
           <option value="3">Tier 3 · Iron, Ash &amp; Wool</option>
           <option value="4">Tier 4 · Steel, Maple &amp; Feasts</option>
           <option value="5">Tier 5 · Silver, Yew &amp; Drake</option>
           <option value="6">Tier 6 · Gold, Ironwood &amp; Wyvern</option>
+          <option value="high">Tiers 7–12 · Artifact &amp; Transcendent</option>
         </select>
 
         <label className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] inline-flex items-center gap-2 text-xs cursor-pointer">

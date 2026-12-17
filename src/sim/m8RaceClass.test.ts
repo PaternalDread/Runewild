@@ -47,8 +47,8 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     expect(getDweorgMasterSmithUpgradeChance(vChar, contentRegistry)).toBe(0);
   });
 
-  it('wires all 4 MVP Race x Class Synergy Matrix entries cleanly', () => {
-    expect(Object.keys(RACE_CLASS_SYNERGIES)).toHaveLength(4);
+  it('wires all 4 MVP Race x Class Synergy Matrix entries cleanly within the 200-pairing matrix', () => {
+    expect(Object.keys(RACE_CLASS_SYNERGIES)).toHaveLength(200);
     expect(getRaceClassSynergy('valeri', 'warrior')?.title).toBe('Crown Vanguard');
     expect(getRaceClassSynergy('valeri', 'mage')?.title).toBe('Academy Arcanist');
     expect(getRaceClassSynergy('dweorg', 'warrior')?.title).toBe('Ironcrag Bastion');

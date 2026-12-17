@@ -35,6 +35,7 @@ import {
 import { ASSET_MANIFEST } from '../assets/manifest';
 import { isHapticsSupported, soundEngine, triggerHaptic } from '../audio/soundEngine';
 import { AssetCrest } from './AssetCrest';
+import { EndgameView } from './EndgameView';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { SaveMetaIndex } from '../persistence/atomicSave';
@@ -51,6 +52,7 @@ import type {
 } from '../types/schema';
 
 export type OverflowRoute =
+  | 'endgame'
   | 'quests'
   | 'lore'
   | 'map'
@@ -71,6 +73,7 @@ const OVERFLOW_ITEMS: {
   subtitle: string;
   icon: typeof ScrollText;
 }[] = [
+  { id: 'endgame', label: 'Endgame & Meta', subtitle: 'Prestige, WT, Infinite & Duels', icon: Sparkles },
   { id: 'quests', label: 'Quests', subtitle: 'Journal & Anchor NPCs', icon: ScrollText },
   { id: 'lore', label: 'Lore Codex', subtitle: 'Kaeldrin & The Runewild', icon: BookOpen },
   { id: 'map', label: 'Map', subtitle: 'Regions & safety profiles', icon: MapIcon },
@@ -1362,6 +1365,16 @@ export function OverflowScreenRenderer({
   onJumpToOutfitter: () => void;
   onJumpToCombat: () => void;
 }) {
+  if (route === 'endgame') {
+    return (
+      <EndgameView
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+        onJumpToCombat={onJumpToCombat}
+      />
+    );
+  }
   if (route === 'quests') {
     return (
       <QuestsAndNpcView

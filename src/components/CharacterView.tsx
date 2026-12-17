@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Unlock,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -20,9 +21,13 @@ import {
   computeCharacterDerivedStats,
 } from '../sim/inventory';
 import { getTrackedQuestSummary } from '../sim/quests';
-import { getRaceClassSynergy } from '../sim/raceClass';
+import {
+  formatClassUnlockRequirement,
+  getRaceClassSynergy,
+  isClassEarnedByProgression,
+} from '../sim/raceClass';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
-import type { CharacterState, GameIntent, SaveState } from '../types/schema';
+import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
 interface CharacterViewProps {
   saveState: SaveState;
@@ -59,13 +64,37 @@ export function CharacterView({
   );
 
   const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-  const otherClassId = activeChar.classId === 'warrior' ? 'mage' : 'warrior';
-  const otherClassDef = contentRegistry.classes.get(otherClassId);
+  const unlockedOtherClasses = useMemo(
+    () =>
+      saveState.account.unlockedClassIds.filter((cId) => cId !== activeChar.classId),
+    [saveState.account.unlockedClassIds, activeChar.classId]
+  );
+  const [selectedRespecClassId, setSelectedRespecClassId] = useState<ContentId>(
+    unlockedOtherClasses[0] ?? 'mage'
+  );
+  const effectiveRespecTargetId = unlockedOtherClasses.includes(selectedRespecClassId)
+    ? selectedRespecClassId
+    : (unlockedOtherClasses[0] ?? activeChar.classId);
+  const targetClassDef = contentRegistry.classes.get(effectiveRespecTargetId);
+  const targetSynergy = useMemo(
+    () => getRaceClassSynergy(activeChar.raceId, effectiveRespecTargetId),
+    [activeChar.raceId, effectiveRespecTargetId]
+  );
+
+  const lockedClasses = useMemo(
+    () =>
+      contentRegistry.classes
+        .all()
+        .filter((c) => !saveState.account.unlockedClassIds.includes(c.id)),
+    [saveState.account.unlockedClassIds]
+  );
+
   const inActiveCombat =
     activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon';
 
   const illegalSlotsAfterRespec = useMemo(() => {
-    const previewChar: CharacterState = { ...activeChar, classId: otherClassId };
+    if (effectiveRespecTargetId === activeChar.classId) return [];
+    const previewChar: CharacterState = { ...activeChar, classId: effectiveRespecTargetId };
     return EQUIP_SLOTS.filter((slot) => {
       const inst = activeChar.equipment[slot];
       if (!inst) return false;
@@ -73,7 +102,7 @@ export function CharacterView({
       if (!itemDef) return false;
       return !checkEquipEligibility(itemDef, inst, previewChar, contentRegistry).canEquip;
     });
-  }, [activeChar, otherClassId]);
+  }, [activeChar, effectiveRespecTargetId]);
 
   const rosterList = useMemo(
     () => Object.values(saveState.characters),
@@ -83,6 +112,8 @@ export function CharacterView({
   const totalSkillLevel = Object.values(activeChar.skills).reduce((s, p) => s + p.level, 0);
   const crownRep = activeChar.factionReputation.valerian_crown ?? 0;
   const crownTokens = activeChar.factionTokens.valerian_crown ?? 0;
+  const availableGold =
+    activeChar.carriedGold + (saveState.account.currencies.gold ?? 0);
 
   return (
     <div className="space-y-5">
@@ -102,7 +133,9 @@ export function CharacterView({
                 {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} Lv{' '}
                 {currentClassLv}
                 {activeChar.subclassId
-                  ? ` · ${activeChar.subclassId.replace('subclass_', '')}`
+                  ? ` · ${contentRegistry.strings.t(
+                      `subclass.${activeChar.subclassId.replace(/^subclass_/, '')}.name`
+                    )}`
                   : ''}
               </div>
               {synergy && (
@@ -118,7 +151,9 @@ export function CharacterView({
               <span className="text-[var(--text-secondary)]">Total Skill Lv </span>
               <strong className="text-[var(--text-primary)]">{totalSkillLevel}</strong>
             </div>
-            <div title={`Carried: ${formatExactNumber(activeChar.carriedGold)}g · Bank: ${formatExactNumber(saveState.account.currencies.gold ?? 0)}g`}>
+            <div
+              title={`Carried: ${formatExactNumber(activeChar.carriedGold)}g · Bank: ${formatExactNumber(saveState.account.currencies.gold ?? 0)}g`}
+            >
               <span className="text-[var(--text-secondary)]">Gold </span>
               <strong className="text-[var(--accent-gold)]">
                 {formatCompactNumber(activeChar.carriedGold)}g
@@ -126,6 +161,35 @@ export function CharacterView({
             </div>
           </div>
         </div>
+
+        {/* Racial Passives Strip */}
+        {raceDef && raceDef.passives.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {raceDef.passives.map((p) => (
+              <span
+                key={p.id}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+              >
+                {contentRegistry.strings.t(p.nameKey)}
+              </span>
+            ))}
+            {activeChar.racialChoice?.drakoniElement && (
+              <span className="px-2.5 py-1 rounded-lg border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] capitalize font-semibold">
+                Bloodline: {activeChar.racialChoice.drakoniElement}
+              </span>
+            )}
+            {activeChar.racialChoice?.vaelbornResist && (
+              <span className="px-2.5 py-1 rounded-lg border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] capitalize font-semibold">
+                Planar Ward: {activeChar.racialChoice.vaelbornResist}
+              </span>
+            )}
+            {activeChar.racialChoice?.ironboundCore && (
+              <span className="px-2.5 py-1 rounded-lg border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] capitalize font-semibold">
+                Core: {activeChar.racialChoice.ironboundCore.replace('_', ' ')}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* 8 Derived Stats */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
@@ -152,12 +216,15 @@ export function CharacterView({
         </div>
       </section>
 
-      {/* Class Progression, Subclasses & Respec */}
+      {/* Class Progression, Subclasses & Dynamic Respec */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Sparkles className="h-5 w-5 text-[var(--accent-gold)]" />
           <div>
-            <h3 className="font-display text-base font-bold">Class Mastery &amp; Subclasses</h3>
+            <h3 className="font-display text-base font-bold">
+              Class Mastery, Subclasses &amp; Unlocks ({saveState.account.unlockedClassIds.length}/
+              {contentRegistry.classes.all().length})
+            </h3>
             <p className="text-xs text-[var(--text-secondary)]">
               Respec keeps all class levels intact and safely unequips incompatible gear
             </p>
@@ -222,26 +289,40 @@ export function CharacterView({
             </div>
           </div>
 
-          {/* Class Respec */}
+          {/* Dynamic Class Respec across all unlocked classes */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Class Respec
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Class Respec
+                </span>
+                <select
+                  aria-label="Target class for respec"
+                  value={effectiveRespecTargetId}
+                  onChange={(e) => setSelectedRespecClassId(e.target.value)}
+                  className="min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold"
+                >
+                  {unlockedOtherClasses.map((cId) => {
+                    const def = contentRegistry.classes.get(cId);
+                    return (
+                      <option key={cId} value={cId}>
+                        {def ? contentRegistry.strings.t(def.nameKey) : cId} (Lv{' '}
+                        {activeChar.classLevels[cId]?.level ?? 1})
+                      </option>
+                    );
+                  })}
+                </select>
               </div>
-              <div className="flex flex-wrap gap-2 text-xs font-mono-num">
-                {saveState.account.unlockedClassIds.map((cId) => (
-                  <span
-                    key={cId}
-                    className={
-                      cId === activeChar.classId
-                        ? 'text-[var(--accent-gold)] font-bold capitalize'
-                        : 'text-[var(--text-secondary)] capitalize'
-                    }
-                  >
-                    {cId} Lv {activeChar.classLevels[cId]?.level ?? 1}
-                  </span>
-                ))}
-              </div>
+
+              {targetSynergy && (
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-[11px] space-y-0.5">
+                  <div className="font-bold text-[var(--accent-gold)]">
+                    Target Synergy: {targetSynergy.title}
+                  </div>
+                  <div className="text-[var(--text-secondary)]">{targetSynergy.summary}</div>
+                </div>
+              )}
+
               <p className="text-xs text-[var(--text-secondary)]">
                 {inActiveCombat
                   ? 'Exit combat or dungeon before switching class.'
@@ -252,16 +333,85 @@ export function CharacterView({
             </div>
             <button
               type="button"
-              disabled={inActiveCombat || activeChar.carriedGold < RESPEC_CLASS_GOLD_COST}
-              onClick={() => sendIntent({ type: 'RESPEC_CLASS', classId: otherClassId })}
+              disabled={
+                inActiveCombat ||
+                effectiveRespecTargetId === activeChar.classId ||
+                activeChar.carriedGold < RESPEC_CLASS_GOLD_COST
+              }
+              onClick={() =>
+                sendIntent({ type: 'RESPEC_CLASS', classId: effectiveRespecTargetId })
+              }
               className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
             >
               Respec to{' '}
-              {otherClassDef ? contentRegistry.strings.t(otherClassDef.nameKey) : otherClassId} (
-              {RESPEC_CLASS_GOLD_COST}g)
+              {targetClassDef
+                ? contentRegistry.strings.t(targetClassDef.nameKey)
+                : effectiveRespecTargetId}{' '}
+              ({RESPEC_CLASS_GOLD_COST}g)
             </button>
           </div>
         </div>
+
+        {/* Advanced Class Unlocks (Progression OR Gold) */}
+        {lockedClasses.length > 0 && (
+          <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Advanced Classes ({lockedClasses.length} Locked — Earn Free via Skills/Quests OR
+                Unlock with Gold)
+              </h4>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {lockedClasses.map((cls) => {
+                const earnedFree = isClassEarnedByProgression(cls, activeChar, saveState.world);
+                const goldCost = cls.goldUnlockCost ?? 500;
+                const canAfford = earnedFree || availableGold >= goldCost;
+                const pairSyn = getRaceClassSynergy(activeChar.raceId, cls.id);
+                return (
+                  <div
+                    key={cls.id}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-col justify-between gap-2"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <AssetCrest
+                          imageKey={cls.imageKey}
+                          alt={contentRegistry.strings.t(cls.nameKey)}
+                          sizeClass="w-8 h-8"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-display text-xs font-bold truncate">
+                            {contentRegistry.strings.t(cls.nameKey)}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)] capitalize">
+                            {cls.category} · {cls.resources.join(' + ')}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {formatClassUnlockRequirement(cls)}
+                      </div>
+                      {pairSyn && (
+                        <div className="text-[10px] text-[var(--accent-gold)] truncate">
+                          Synergy: {pairSyn.title}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => sendIntent({ type: 'UNLOCK_CLASS', classId: cls.id })}
+                      className="w-full min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <Unlock className="h-3.5 w-3.5" />
+                      {earnedFree ? 'Claim Free (Earned!)' : `Unlock (${formatCompactNumber(goldCost)}g)`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Tracked Quest & Faction Summary Row */}
