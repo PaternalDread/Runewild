@@ -1,3 +1,5 @@
+# Publishes Windows NSIS Auto-Update Installer, Portable .exe, .zip, latest.yml & .blockmap
+# to https://github.com/paternaldread/runewild/releases on v* tags.
 name: Build Runewild Desktop (Windows NSIS Auto-Update + Portable)
 
 on:

@@ -14,7 +14,7 @@ import {
 import type { SettingsState } from '../types/schema';
 
 const FALLBACK_APP_VERSION = '0.7.0';
-const GITHUB_RELEASES_FALLBACK_URL = 'https://github.com/runewild/runewild/releases';
+const GITHUB_RELEASES_FALLBACK_URL = 'https://github.com/paternaldread/runewild/releases';
 
 export interface UpdatesPanelProps {
   settings: SettingsState;

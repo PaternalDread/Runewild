@@ -3,6 +3,14 @@
   "private": true,
   "version": "0.7.0",
   "type": "module",
+  "homepage": "https://github.com/paternaldread/runewild",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/paternaldread/runewild.git"
+  },
+  "bugs": {
+    "url": "https://github.com/paternaldread/runewild/issues"
+  },
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",

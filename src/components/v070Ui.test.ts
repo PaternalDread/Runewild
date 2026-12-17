@@ -199,6 +199,8 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
       )
     ).toBe(true);
     expect(electronBuilderConfig.publish?.[0]?.provider).toBe('github');
+    expect(electronBuilderConfig.publish?.[0]?.owner).toBe('paternaldread');
+    expect(electronBuilderConfig.publish?.[0]?.repo).toBe('runewild');
 
     const state = createInitialSaveState({ seed: 8004, skipFirstRunModal: true });
     const activeChar = state.characters[state.activeCharacterId];
@@ -212,6 +214,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
     );
     expect(updatesHtml).toContain('v0.7.0');
     expect(updatesHtml).toContain('Web / PWA');
+    expect(updatesHtml).toContain('https://github.com/paternaldread/runewild/releases');
     expect(updatesHtml).toContain('Check for Updates');
     expect(updatesHtml).toContain('Auto-check on Startup');
     expect(updatesHtml).toContain('%APPDATA%');

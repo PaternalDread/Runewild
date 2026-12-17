@@ -75,6 +75,144 @@ function registerSaveIpc() {
   });
 }
 
+const GITHUB_OWNER = 'paternaldread';
+const GITHUB_REPO = 'runewild';
+const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
+
+let updateStatus = {
+  state: 'idle',
+  currentVersion: app.getVersion ? app.getVersion() : '0.7.0',
+  message: 'Ready to check GitHub Releases for desktop updates.',
+};
+
+function broadcastUpdateStatus(next) {
+  updateStatus = { ...updateStatus, ...next };
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send('runewild:update-status', updateStatus);
+    }
+  }
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) {
+    return;
+  }
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    if (typeof autoUpdater.setFeedURL === 'function') {
+      autoUpdater.setFeedURL({
+        provider: 'github',
+        owner: GITHUB_OWNER,
+        repo: GITHUB_REPO,
+      });
+    }
+
+    autoUpdater.on('checking-for-update', () => {
+      broadcastUpdateStatus({
+        state: 'checking',
+        message: 'Checking GitHub Releases for a newer version...',
+      });
+    });
+
+    autoUpdater.on('update-available', (info) => {
+      broadcastUpdateStatus({
+        state: 'available',
+        availableVersion: info?.version,
+        releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : undefined,
+        message: `Update v${info?.version ?? 'latest'} found — downloading in background...`,
+      });
+    });
+
+    autoUpdater.on('update-not-available', () => {
+      broadcastUpdateStatus({
+        state: 'up_to_date',
+        progressPct: undefined,
+        message: `Runewild v${updateStatus.currentVersion} is up to date.`,
+      });
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+      const pct = Math.max(0, Math.min(100, Math.round(progress?.percent ?? 0)));
+      broadcastUpdateStatus({
+        state: 'downloading',
+        progressPct: pct,
+        message: `Downloading update (${pct}%)...`,
+      });
+    });
+
+    autoUpdater.on('update-downloaded', (info) => {
+      broadcastUpdateStatus({
+        state: 'downloaded',
+        availableVersion: info?.version ?? updateStatus.availableVersion,
+        progressPct: 100,
+        message: `Update v${info?.version ?? updateStatus.availableVersion ?? 'latest'} ready — click Restart & Install.`,
+      });
+    });
+
+    autoUpdater.on('error', () => {
+      // Fail silently offline; saves remain untouched in %APPDATA%/Runewild/saves
+      broadcastUpdateStatus({
+        state: 'offline_or_error',
+        progressPct: undefined,
+        message: 'Unable to reach GitHub Releases (offline). Local saves remain safe.',
+      });
+    });
+
+    setInterval(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, UPDATE_CHECK_INTERVAL_MS);
+  } catch {
+    // Ignore updater initialization errors in unpackaged/offline environments
+  }
+}
+
+function registerUpdateIpc() {
+  ipcMain.handle('runewild:get-app-version', () => app.getVersion());
+  ipcMain.handle('runewild:get-update-status', () => updateStatus);
+
+  ipcMain.handle('runewild:check-for-updates', async () => {
+    if (!autoUpdater || !app.isPackaged) {
+      broadcastUpdateStatus({
+        state: 'up_to_date',
+        message: `Runewild v${app.getVersion()} (local dev/portable). Check ${GITHUB_RELEASES_URL} for releases.`,
+      });
+      return updateStatus;
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch {
+      broadcastUpdateStatus({
+        state: 'offline_or_error',
+        message: 'Unable to reach GitHub Releases (offline). Local saves remain safe.',
+      });
+    }
+    return updateStatus;
+  });
+
+  ipcMain.handle('runewild:install-update', () => {
+    if (autoUpdater && updateStatus.state === 'downloaded') {
+      autoUpdater.quitAndInstall(false, true);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('runewild:open-releases-page', async () => {
+    await shell.openExternal(GITHUB_RELEASES_URL);
+    return true;
+  });
+}
+
 function createMainWindow() {
   const win = new BrowserWindow({
     width: 1280,
@@ -107,7 +245,10 @@ function createMainWindow() {
 }
 
 app.whenReady().then(() => {
+  updateStatus.currentVersion = app.getVersion();
   registerSaveIpc();
+  registerUpdateIpc();
+  setupAutoUpdater();
   createMainWindow();
 
   app.on('activate', () => {

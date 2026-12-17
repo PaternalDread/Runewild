@@ -82,9 +82,9 @@ npx electron-builder --win nsis portable zip --config electron-builder.json
 ```
 
 ### Free Automated Windows Release via GitHub Actions
-1. Push this repository to GitHub.
-2. Push a version tag like `v0.7.0` (or trigger **Build Runewild Desktop (Windows Installer & Portable)** manually in the **Actions** tab).
-3. GitHub Actions builds and publishes the NSIS installer, `latest.yml`, `.blockmap`, portable `.exe`, and `.zip` directly to GitHub Releases so installed desktop clients receive seamless auto-updates.
+1. Push this repository to GitHub (`https://github.com/paternaldread/runewild`).
+2. Push a version tag like `v0.7.0` (or trigger **Build Runewild Desktop (Windows NSIS Auto-Update + Portable)** manually in the **Actions** tab).
+3. GitHub Actions builds and publishes the NSIS installer, `latest.yml`, `.blockmap`, portable `.exe`, and `.zip` directly to [GitHub Releases](https://github.com/paternaldread/runewild/releases) so installed desktop clients receive seamless auto-updates.
 
 ---
 
