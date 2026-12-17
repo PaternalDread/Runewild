@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import {
-  Backpack,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Hammer,
   Info,
+  Layers,
   ScrollText,
+  Shield,
   Sparkles,
   Swords,
+  Wrench,
   X,
 } from 'lucide-react';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -19,38 +22,63 @@ export interface OnboardingTourModalProps {
   onTryStepAction?: (stepIndex: number) => void;
 }
 
-const STEPS = [
+interface TourStep {
+  icon: typeof Sparkles;
+  title: string;
+  body: string;
+  ctaLabel: string;
+}
+
+const STEPS: readonly TourStep[] = [
   {
     icon: Sparkles,
-    titleKey: 'onboarding.step1.title',
-    bodyKey: 'onboarding.step1.body',
-    ctaKey: 'onboarding.step1.cta',
+    title: 'Gathering, Skills & Mastery',
+    body: 'Choose from 150 distinct skills across Gathering, Processing, Combat, Magic, Rogue, Social, and Science. Every action builds both Skill XP and per-action Mastery for speed, yield, and rare-drop bonuses.',
+    ctaLabel: 'Start Gathering in Skills',
+  },
+  {
+    icon: Layers,
+    title: 'Direct Passive Toggles & Action Queue',
+    body: 'Toggle eligible skill actions directly into a Passive Slot from the action card, and queue follow-up tasks by Completions, Target Skill Level, Harvest Item Quantity, or Until Empty.',
+    ctaLabel: 'Open Skills & Queue',
   },
   {
     icon: Hammer,
-    titleKey: 'onboarding.step2.title',
-    bodyKey: 'onboarding.step2.body',
-    ctaKey: 'onboarding.step2.cta',
+    title: 'Station-First Workshop, Bank-Pull & DAG',
+    body: 'Pick a Workshop Station to filter its recipes, and inspect any target item inside the Select-First Crafting Dependency Tree. Crafting automatically pulls materials from your Carried Bag first and then your Shared Account Bank.',
+    ctaLabel: 'Explore the Workshop',
+  },
+  {
+    icon: Wrench,
+    title: 'Equipment, Durability & Repair',
+    body: 'Gear and tools never vanish when they hit 0 durability—instead they become Broken (-99% stats/bonuses) until repaired in Inventory or the Workshop. Store valuables safely in your Shared Account Bank with exact Gold and Item quantities.',
+    ctaLabel: 'Open Inventory & Bank',
+  },
+  {
+    icon: Shield,
+    title: 'Classes, Subclasses & The Class Master',
+    body: 'Every Race × Class pairing grants a unique synergy. Reach Class Lv 20 to pick a Subclass, and visit Vaelor, Arbiter of Paths (Class Master) with a Class Change Rune whenever you want to switch Class or Subclass without losing past levels.',
+    ctaLabel: 'Visit Class Master',
   },
   {
     icon: Swords,
-    titleKey: 'onboarding.step3.title',
-    bodyKey: 'onboarding.step3.body',
-    ctaKey: 'onboarding.step3.cta',
-  },
-  {
-    icon: Backpack,
-    titleKey: 'onboarding.step4.title',
-    bodyKey: 'onboarding.step4.body',
-    ctaKey: 'onboarding.step4.cta',
+    title: 'Combat, Auto-Cast & Expanded Abilities',
+    body: 'Each of the 20 classes features 6 core abilities plus 2 subclass abilities. Slot up to 4 active abilities in Combat—Auto-Cast is ON by default so your skills fire deterministically while you fight or idle.',
+    ctaLabel: 'Enter Combat',
   },
   {
     icon: ScrollText,
-    titleKey: 'onboarding.step5.title',
-    bodyKey: 'onboarding.step5.body',
-    ctaKey: 'onboarding.step5.cta',
+    title: 'Quests, Go-To Navigation & 10 Factions',
+    body: 'Use the Go To button on active quest objectives to jump straight to the required skill, station, region, or NPC. Earn Reputation and Tokens across all 10 Factions to unlock regional Faction Vendors.',
+    ctaLabel: 'Open Quests & NPCs',
   },
-] as const;
+  {
+    icon: BookOpen,
+    title: 'Anchor Regions, Lore Codex & Achievements',
+    body: 'Travel across the 10 Anchor Regions of Kaeldrin to uncover chronicles in the Lore Codex, track categorized Achievements, and progress up to 48 hours offline with zero item loss.',
+    ctaLabel: 'View World Regions',
+  },
+];
 
 export function OnboardingTourModal({
   isOpen,
@@ -84,7 +112,7 @@ export function OnboardingTourModal({
                 {contentRegistry.strings.t('onboarding.badge')} · Step {stepIdx + 1} of {STEPS.length}
               </div>
               <h2 id="onboarding-tour-title" className="font-display text-base font-bold">
-                {contentRegistry.strings.t(step.titleKey)}
+                {step.title}
               </h2>
             </div>
           </div>
@@ -115,7 +143,7 @@ export function OnboardingTourModal({
           </div>
 
           <p className="text-sm leading-relaxed text-[var(--text-primary)]">
-            {contentRegistry.strings.t(step.bodyKey)}
+            {step.body}
           </p>
 
           {onTryStepAction && (
@@ -124,7 +152,7 @@ export function OnboardingTourModal({
               onClick={() => onTryStepAction(stepIdx)}
               className="w-full min-h-[44px] px-4 rounded-xl border border-[var(--accent-gold)]/55 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-xs font-bold hover:bg-[var(--accent-gold)]/20"
             >
-              {contentRegistry.strings.t(step.ctaKey)}
+              {step.ctaLabel}
             </button>
           )}
         </div>

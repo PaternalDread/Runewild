@@ -10,6 +10,7 @@ import { MEGA_BATCH_2_AMC_STRINGS } from '../skills/megaBatch2ArtisanMagicCombat
 import { MEGA_BATCH_2_RSS_STRINGS } from '../skills/megaBatch2RogueSocialSupport';
 import { PART3A_STRINGS } from './part3aStrings';
 import { PART3B_STRINGS } from './part3bStrings';
+import { PART4A_STRINGS } from './part4aStrings';
 
 export const STRINGS_EN: StringTable = {
   // 7 Item Tiers
@@ -484,5 +485,13 @@ export const STRINGS_EN: StringTable = {
 
   // Part 3B Endgame Strings (3 Endgame Items, 3 Endgame Recipes, 6 World Events)
   ...PART3B_STRINGS,
+
+  // Part 4A World, Factions, Lore, Quests, NPCs, Class Master & Expanded Abilities
+  ...PART4A_STRINGS,
+
+  // Part 4B Infinite Frontier Chapter 3 Handoff
+  'quest.beyond_the_pale.name': 'Beyond the Pale (Chapter 3)',
+  'quest.beyond_the_pale.desc':
+    'Chart the Runewild Threshold and Umbra Reach to stabilize the outer ley-beacons and open the Procedural Infinite Frontier.',
 };
 

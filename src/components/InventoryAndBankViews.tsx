@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  BookOpen,
   Coins,
   Heart,
   Inbox,
@@ -25,19 +26,22 @@ import {
   X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { computeRepairCost, computeSalvageOutputs } from '../sim/crafting';
 import {
   EQUIP_SLOTS,
-  RESPEC_CLASS_GOLD_COST,
   TOOL_BELT_SLOTS,
   checkEquipEligibility,
   computeCharacterDerivedStats,
   computeItemUnitValue,
   computeShopBuyPrice,
   computeShopSellPrice,
+  countClassChangeRunes,
   getBankExpandCost,
 } from '../sim/inventory';
+import { isItemBroken } from '../sim/itemTiers';
+import { countCombinedItemQty } from '../sim/skills';
 import {
   ALL_ITEM_TIERS,
   AUTO_EQUIP_AUTOMATION_ID,
@@ -57,6 +61,7 @@ import type {
   BulkActionFilter,
   BulkItemCategory,
   CharacterState,
+  ContentId,
   EquipSlotId,
   GameIntent,
   ItemDef,
@@ -138,9 +143,15 @@ interface SharedProps {
   saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
-export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedProps) {
+export function InventoryGearView({
+  saveState,
+  activeChar,
+  sendIntent,
+  onOpenInCodex,
+}: SharedProps) {
   const [search, setSearch] = useState('');
   const [filterKind, setFilterKind] = useState<InvFilterKind>('all');
   const [sortMode, setSortMode] = useState<ItemSortMode>('newest');
@@ -154,10 +165,8 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
     [activeChar]
   );
 
-  const getInvCount = (itemId: string) =>
-    activeChar.inventory
-      .filter((inst) => inst.itemId === itemId)
-      .reduce((sum, inst) => sum + inst.quantity, 0);
+  const getCombinedCount = (itemId: string) =>
+    countCombinedItemQty(activeChar.inventory, saveState.sharedBank.items, itemId);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -186,30 +195,10 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
   );
   const currentClassDef = contentRegistry.classes.get(activeChar.classId);
   const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-  const unlockedOtherClasses = useMemo(
-    () => saveState.account.unlockedClassIds.filter((cId) => cId !== activeChar.classId),
-    [saveState.account.unlockedClassIds, activeChar.classId]
+  const classChangeRunes = useMemo(
+    () => countClassChangeRunes(activeChar, saveState),
+    [activeChar, saveState]
   );
-  const [selectedRespecClassId, setSelectedRespecClassId] = useState(
-    unlockedOtherClasses[0] ?? 'mage'
-  );
-  const otherClassId = unlockedOtherClasses.includes(selectedRespecClassId)
-    ? selectedRespecClassId
-    : (unlockedOtherClasses[0] ?? activeChar.classId);
-  const otherClassDef = contentRegistry.classes.get(otherClassId);
-  const inActiveCombat =
-    activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon';
-  const illegalSlotsAfterRespec = useMemo(() => {
-    if (otherClassId === activeChar.classId) return [];
-    const previewChar: CharacterState = { ...activeChar, classId: otherClassId };
-    return EQUIP_SLOTS.filter((slot) => {
-      const inst = activeChar.equipment[slot];
-      if (!inst) return false;
-      const itemDef = contentRegistry.items.get(inst.itemId);
-      if (!itemDef) return false;
-      return !checkEquipEligibility(itemDef, inst, previewChar, contentRegistry).canEquip;
-    });
-  }, [activeChar, otherClassId]);
 
   return (
     <div className="space-y-6">
@@ -332,26 +321,35 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
               repairCost.needed > 0 &&
               activeChar.carriedGold >= repairCost.goldCost &&
               (!repairCost.materialItemId ||
-                getInvCount(repairCost.materialItemId) >= repairCost.materialQty);
+                getCombinedCount(repairCost.materialItemId) >= repairCost.materialQty);
+            const broken = inst ? isItemBroken(inst) : false;
 
             return (
               <div
                 key={slot}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 space-y-2 flex flex-col justify-between"
-                style={{ borderColor: tierDef ? `${tierDef.colorHex}55` : undefined }}
+                className={`rounded-xl border bg-[var(--bg-elevated)] p-2.5 space-y-2 flex flex-col justify-between ${
+                  broken ? 'border-red-500/70' : 'border-[var(--border-hairline)]'
+                }`}
+                style={{ borderColor: broken ? undefined : tierDef ? `${tierDef.colorHex}55` : undefined }}
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
                       {SLOT_LABELS[slot]}
                     </span>
-                    {tierDef && (
-                      <span
-                        className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border"
-                        style={{ color: tierDef.colorHex, borderColor: `${tierDef.colorHex}55` }}
-                      >
-                        {contentRegistry.strings.t(tierDef.nameKey)}
+                    {broken ? (
+                      <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-red-500/60 bg-red-500/15 text-red-300 font-bold">
+                        Broken (-99%)
                       </span>
+                    ) : (
+                      tierDef && (
+                        <span
+                          className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border"
+                          style={{ color: tierDef.colorHex, borderColor: `${tierDef.colorHex}55` }}
+                        >
+                          {contentRegistry.strings.t(tierDef.nameKey)}
+                        </span>
+                      )
                     )}
                   </div>
 
@@ -368,15 +366,17 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                             {contentRegistry.strings.t(itemDef.nameKey)}
                           </div>
                           <div className="text-[10px] font-mono-num text-[var(--accent-gold)] truncate">
-                            {formatItemStatsSummary(itemDef, tierDef?.statMult ?? 1)}
+                            {broken
+                              ? 'Broken (-99% — Repair)'
+                              : formatItemStatsSummary(itemDef, tierDef?.statMult ?? 1)}
                           </div>
                         </div>
                       </div>
                       {maxDur > 0 && (
                         <div className="space-y-0.5">
                           <div className="flex justify-between text-[10px] font-mono-num text-[var(--text-secondary)]">
-                            <span>Dur</span>
-                            <span>
+                            <span>{broken ? 'Broken — Repair' : 'Dur'}</span>
+                            <span className={broken ? 'text-red-300 font-bold' : ''}>
                               {curDur}/{maxDur}
                             </span>
                           </div>
@@ -472,21 +472,30 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                 !!cost &&
                 cost.needed > 0 &&
                 activeChar.carriedGold >= cost.goldCost &&
-                (!cost.materialItemId || getInvCount(cost.materialItemId) >= cost.materialQty);
+                (!cost.materialItemId || getCombinedCount(cost.materialItemId) >= cost.materialQty);
+              const toolBroken = inst ? isItemBroken(inst) : false;
 
               return (
                 <div
                   key={toolType}
-                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5"
+                  className={`rounded-xl border bg-[var(--bg-elevated)] p-2.5 space-y-1.5 ${
+                    toolBroken ? 'border-red-500/70' : 'border-[var(--border-hairline)]'
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
                       {toolType}
                     </span>
-                    {tierDef && (
-                      <span className="text-[10px] font-mono-num" style={{ color: tierDef.colorHex }}>
-                        {contentRegistry.strings.t(tierDef.nameKey)}
+                    {toolBroken ? (
+                      <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-red-500/60 bg-red-500/15 text-red-300 font-bold">
+                        Broken (-99%)
                       </span>
+                    ) : (
+                      tierDef && (
+                        <span className="text-[10px] font-mono-num" style={{ color: tierDef.colorHex }}>
+                          {contentRegistry.strings.t(tierDef.nameKey)}
+                        </span>
+                      )
                     )}
                   </div>
                   {inst && itemDef && toolDef ? (
@@ -495,8 +504,9 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                         {contentRegistry.strings.t(itemDef.nameKey)}
                       </div>
                       <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
-                        T{toolDef.tier} · +{toolDef.speedBonusPct}% spd · {inst.durability ?? 0}/
-                        {inst.maxDurability ?? toolDef.maxDurability} dur
+                        {toolBroken
+                          ? 'Broken (-99% — Repair to restore full bonuses)'
+                          : `T${toolDef.tier} · +${toolDef.speedBonusPct}% spd · ${inst.durability ?? 0}/${inst.maxDurability ?? toolDef.maxDurability} dur`}
                       </div>
                       <div className="flex gap-1.5 pt-1">
                         <button
@@ -569,18 +579,26 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
           )}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-          {/* Synergy & Class Respec */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Active Pairing &amp; Class Respec
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
+          {/* Synergy & Class Master Link (strict overflow containment — Req #12 & Req #6) */}
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 min-w-0 max-w-full overflow-hidden">
+            <div className="space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Active Pairing &amp; Class Mastery
+                </div>
+                <span className="text-[11px] font-mono-num px-2 py-0.5 rounded border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold">
+                  Runes: {classChangeRunes}
+                </span>
               </div>
-              <div className="flex items-center gap-2 text-[11px] font-mono-num">
+              <div
+                data-testid="active-pairing-class-list"
+                className="flex items-center gap-1.5 text-[11px] font-mono-num max-w-full overflow-x-auto pb-1"
+              >
                 {saveState.account.unlockedClassIds.map((cId) => (
                   <span
                     key={cId}
-                    className={`px-2 py-0.5 rounded border capitalize ${
+                    className={`px-2 py-0.5 rounded border capitalize whitespace-nowrap shrink-0 ${
                       cId === activeChar.classId
                         ? 'border-[var(--accent-gold)] text-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
                         : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
@@ -603,49 +621,20 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="text-[11px] text-[var(--text-secondary)]">
-                {inActiveCombat
-                  ? 'Exit combat/dungeon before respeccing.'
-                  : illegalSlotsAfterRespec.length > 0
-                    ? `Will safely unequip: ${illegalSlotsAfterRespec.join(', ')}`
-                    : 'All equipped gear remains compatible.'}
+                Visit Vaelor, Arbiter of Paths with a Class Change Rune to switch Class or Subclass.
               </div>
-              <div className="flex items-center gap-2">
-                <select
-                  aria-label="Choose class to respec into"
-                  value={otherClassId}
-                  onChange={(e) => setSelectedRespecClassId(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-semibold"
-                >
-                  {unlockedOtherClasses.map((cId) => {
-                    const def = contentRegistry.classes.get(cId);
-                    return (
-                      <option key={cId} value={cId}>
-                        {def ? contentRegistry.strings.t(def.nameKey) : cId} (Lv{' '}
-                        {activeChar.classLevels[cId]?.level ?? 1})
-                      </option>
-                    );
-                  })}
-                </select>
-                <button
-                  type="button"
-                  disabled={
-                    inActiveCombat ||
-                    otherClassId === activeChar.classId ||
-                    activeChar.carriedGold < RESPEC_CLASS_GOLD_COST
-                  }
-                  onClick={() =>
-                    sendIntent({ type: 'RESPEC_CLASS', classId: otherClassId })
-                  }
-                  className="min-h-[38px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-                >
-                  Respec to {otherClassDef ? contentRegistry.strings.t(otherClassDef.nameKey) : otherClassId} ({RESPEC_CLASS_GOLD_COST}g)
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })}
+                className="min-h-[38px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold whitespace-nowrap"
+              >
+                Visit Class Master
+              </button>
             </div>
           </div>
 
           {/* Lv 20 Subclasses */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 {currentClassDef ? contentRegistry.strings.t(currentClassDef.nameKey) : activeChar.classId} Subclasses
@@ -659,6 +648,8 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
               {(currentClassDef?.subclasses ?? []).map((sub) => {
                 const unlocked = currentClassLv >= sub.unlockClassLevel;
                 const selected = activeChar.subclassId === sub.id;
+                const hasOtherSubclass =
+                  Boolean(activeChar.subclassId) && activeChar.subclassId !== sub.id;
                 return (
                   <div
                     key={sub.id}
@@ -677,26 +668,38 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       {contentRegistry.strings.t(sub.descriptionKey)}
                     </p>
-                    <button
-                      type="button"
-                      disabled={!unlocked || selected}
-                      onClick={() =>
-                        sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
-                      }
-                      className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold ${
-                        selected
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    {hasOtherSubclass ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })
+                        }
+                        className="w-full min-h-[32px] rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-bold"
+                      >
+                        Switch at Class Master
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!unlocked || selected}
+                        onClick={() =>
+                          sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
+                        }
+                        className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold ${
+                          selected
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : !unlocked
+                              ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
+                              : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        }`}
+                      >
+                        {selected
+                          ? 'Active Subclass'
                           : !unlocked
-                            ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
-                            : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                      }`}
-                    >
-                      {selected
-                        ? 'Active Subclass'
-                        : !unlocked
-                          ? `Unlocks Lv ${sub.unlockClassLevel}`
-                          : 'Select Subclass'}
-                    </button>
+                            ? `Unlocks Lv ${sub.unlockClassLevel}`
+                            : 'Select Subclass'}
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1023,6 +1026,17 @@ export function InventoryGearView({ saveState, activeChar, sendIntent }: SharedP
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {onOpenInCodex && (
+                        <button
+                          type="button"
+                          aria-label="Open item in Codex"
+                          title="Open in Codex"
+                          onClick={() => onOpenInCodex(inst.itemId, 'materials')}
+                          className="p-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--accent-gold)] hover:border-[var(--accent-gold)]"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={inst.locked ? 'Unlock item' : 'Lock item'}
@@ -1255,6 +1269,8 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
   }));
   const [sendProceedsToBank, setSendProceedsToBank] = useState(false);
   const [bulkConfirmMode, setBulkConfirmMode] = useState<'sell' | 'salvage' | null>(null);
+  const [customGoldInput, setCustomGoldInput] = useState<string>('100');
+  const [customItemQtys, setCustomItemQtys] = useState<Record<string, string>>({});
 
   const bankGold = saveState.account.currencies.gold ?? 0;
   const expandCost = getBankExpandCost(saveState.sharedBank.maxSlots, 10);
@@ -1262,6 +1278,13 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
   const shop = contentRegistry.shops.get('shop_oakhaven_outfitter') ?? contentRegistry.shops.all()[0];
   const carriedCount = activeChar.inventory.length;
   const isBagFull = carriedCount >= BASE_INVENTORY_SLOTS;
+  const parsedCustomGold = Math.max(0, Math.floor(Number(customGoldInput) || 0));
+
+  const getCustomQtyFor = (instanceId: string, maxQty: number): number => {
+    const raw = customItemQtys[instanceId];
+    if (raw === undefined || raw === '') return Math.min(maxQty, 10);
+    return Math.max(1, Math.min(maxQty, Math.floor(Number(raw) || 1)));
+  };
 
   const filteredBankItems = useMemo(() => {
     const q = bankSearch.trim().toLowerCase();
@@ -1354,51 +1377,88 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
           </button>
         </div>
 
-        {/* Gold Vault Bar */}
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-4 text-xs font-mono-num">
-            <span className="flex items-center gap-1.5">
-              <Coins className="h-4 w-4 text-amber-300" />
-              Carried (At-Risk): <strong>{activeChar.carriedGold}g</strong>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Landmark className="h-4 w-4 text-emerald-400" />
-              Bank Vault (Safe): <strong>{bankGold}g</strong>
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={activeChar.carriedGold <= 0}
-              onClick={() => sendIntent({ type: 'DEPOSIT_GOLD', amount: Math.min(50, activeChar.carriedGold) })}
-              className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
-            >
-              Deposit 50g
-            </button>
-            <button
-              type="button"
-              disabled={activeChar.carriedGold <= 0}
-              onClick={() => sendIntent({ type: 'DEPOSIT_GOLD', amount: activeChar.carriedGold })}
-              className="min-h-[32px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45"
-            >
-              Deposit All
-            </button>
-            <button
-              type="button"
-              disabled={bankGold <= 0}
-              onClick={() => sendIntent({ type: 'WITHDRAW_GOLD', amount: Math.min(50, bankGold) })}
-              className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
-            >
-              Withdraw 50g
-            </button>
-            <button
-              type="button"
-              disabled={bankGold <= 0}
-              onClick={() => sendIntent({ type: 'WITHDRAW_GOLD', amount: bankGold })}
-              className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
-            >
-              Withdraw All
-            </button>
+        {/* Gold Vault Bar (Custom Amount + Quick Presets — Req #19) */}
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono-num">
+              <span className="flex items-center gap-1.5">
+                <Coins className="h-4 w-4 text-amber-300" />
+                Carried (At-Risk): <strong>{activeChar.carriedGold}g</strong>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Landmark className="h-4 w-4 text-emerald-400" />
+                Bank Vault (Safe): <strong>{bankGold}g</strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                aria-label="Custom gold amount"
+                value={customGoldInput}
+                onChange={(e) => setCustomGoldInput(e.target.value)}
+                placeholder="Amount"
+                className="w-24 min-h-[32px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-mono-num"
+              />
+              <button
+                type="button"
+                disabled={activeChar.carriedGold <= 0 || parsedCustomGold <= 0}
+                onClick={() =>
+                  sendIntent({
+                    type: 'DEPOSIT_GOLD',
+                    amount: Math.min(parsedCustomGold, activeChar.carriedGold),
+                  })
+                }
+                className="min-h-[32px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45"
+              >
+                Deposit Amt
+              </button>
+              <button
+                type="button"
+                disabled={bankGold <= 0 || parsedCustomGold <= 0}
+                onClick={() =>
+                  sendIntent({
+                    type: 'WITHDRAW_GOLD',
+                    amount: Math.min(parsedCustomGold, bankGold),
+                  })
+                }
+                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-semibold disabled:opacity-45"
+              >
+                Withdraw Amt
+              </button>
+              <button
+                type="button"
+                disabled={activeChar.carriedGold <= 0}
+                onClick={() => sendIntent({ type: 'DEPOSIT_GOLD', amount: Math.min(50, activeChar.carriedGold) })}
+                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
+              >
+                +50g
+              </button>
+              <button
+                type="button"
+                disabled={activeChar.carriedGold <= 0}
+                onClick={() => sendIntent({ type: 'DEPOSIT_GOLD', amount: activeChar.carriedGold })}
+                className="min-h-[32px] px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold disabled:opacity-45"
+              >
+                Deposit All
+              </button>
+              <button
+                type="button"
+                disabled={bankGold <= 0}
+                onClick={() => sendIntent({ type: 'WITHDRAW_GOLD', amount: Math.min(50, bankGold) })}
+                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
+              >
+                -50g
+              </button>
+              <button
+                type="button"
+                disabled={bankGold <= 0}
+                onClick={() => sendIntent({ type: 'WITHDRAW_GOLD', amount: bankGold })}
+                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 hover:border-[var(--accent-gold)]"
+              >
+                Withdraw All
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1530,44 +1590,93 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                           {inst.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                         </button>
                         {inst.quantity > 1 && (
-                          <button
-                            type="button"
-                            disabled={
-                              isBagFull &&
-                              !canFitItemsInContainer(
-                                activeChar.inventory,
-                                [
-                                  {
-                                    itemId: inst.itemId,
-                                    tier: inst.tier,
-                                    quantity: 1,
-                                    durability: inst.durability,
-                                    maxDurability: inst.maxDurability,
-                                    enchantmentIds: inst.enchantmentIds,
-                                    uniqueEffectId: inst.uniqueEffectId,
-                                    upgradeLevel: inst.upgradeLevel,
-                                  },
-                                ],
-                                BASE_INVENTORY_SLOTS,
-                                contentRegistry
-                              )
-                            }
-                            title={
-                              isBagFull
-                                ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
-                                : 'Withdraw 1'
-                            }
-                            onClick={() =>
-                              sendIntent({
-                                type: 'WITHDRAW_FROM_BANK',
-                                instanceId: inst.instanceId,
-                                quantity: 1,
-                              })
-                            }
-                            className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px] disabled:opacity-45"
-                          >
-                            -1
-                          </button>
+                          <>
+                            <input
+                              type="number"
+                              min={1}
+                              max={inst.quantity}
+                              aria-label={`Withdraw quantity for ${def ? contentRegistry.strings.t(def.nameKey) : inst.itemId}`}
+                              value={customItemQtys[inst.instanceId] ?? String(Math.min(inst.quantity, 10))}
+                              onChange={(e) =>
+                                setCustomItemQtys((prev) => ({
+                                  ...prev,
+                                  [inst.instanceId]: e.target.value,
+                                }))
+                              }
+                              className="w-14 min-h-[28px] px-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-mono-num"
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                isBagFull &&
+                                !canFitItemsInContainer(
+                                  activeChar.inventory,
+                                  [
+                                    {
+                                      itemId: inst.itemId,
+                                      tier: inst.tier,
+                                      quantity: getCustomQtyFor(inst.instanceId, inst.quantity),
+                                      durability: inst.durability,
+                                      maxDurability: inst.maxDurability,
+                                      enchantmentIds: inst.enchantmentIds,
+                                      uniqueEffectId: inst.uniqueEffectId,
+                                      upgradeLevel: inst.upgradeLevel,
+                                    },
+                                  ],
+                                  BASE_INVENTORY_SLOTS,
+                                  contentRegistry
+                                )
+                              }
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'WITHDRAW_FROM_BANK',
+                                  instanceId: inst.instanceId,
+                                  quantity: getCustomQtyFor(inst.instanceId, inst.quantity),
+                                })
+                              }
+                              className="min-h-[28px] px-2 rounded-md border border-[var(--accent-gold)]/45 text-[var(--accent-gold)] text-[11px] font-semibold disabled:opacity-45"
+                            >
+                              Take
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                isBagFull &&
+                                !canFitItemsInContainer(
+                                  activeChar.inventory,
+                                  [
+                                    {
+                                      itemId: inst.itemId,
+                                      tier: inst.tier,
+                                      quantity: 1,
+                                      durability: inst.durability,
+                                      maxDurability: inst.maxDurability,
+                                      enchantmentIds: inst.enchantmentIds,
+                                      uniqueEffectId: inst.uniqueEffectId,
+                                      upgradeLevel: inst.upgradeLevel,
+                                    },
+                                  ],
+                                  BASE_INVENTORY_SLOTS,
+                                  contentRegistry
+                                )
+                              }
+                              title={
+                                isBagFull
+                                  ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                                  : 'Withdraw 1'
+                              }
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'WITHDRAW_FROM_BANK',
+                                  instanceId: inst.instanceId,
+                                  quantity: 1,
+                                })
+                              }
+                              className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px] disabled:opacity-45"
+                            >
+                              -1
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -1593,7 +1702,7 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                           title={
                             isBagFull
                               ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
-                              : 'Withdraw stack'
+                              : 'Withdraw all'
                           }
                           onClick={() =>
                             sendIntent({
@@ -1603,7 +1712,7 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                           }
                           className="min-h-[28px] px-2.5 rounded-md bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          Withdraw
+                          All
                         </button>
                       </div>
                     </div>
@@ -1672,19 +1781,48 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {inst.quantity > 1 && (def?.stackable ?? true) && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              sendIntent({
-                                type: 'DEPOSIT_TO_BANK',
-                                instanceId: inst.instanceId,
-                                quantity: 1,
-                              })
-                            }
-                            className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px]"
-                          >
-                            +1
-                          </button>
+                          <>
+                            <input
+                              type="number"
+                              min={1}
+                              max={inst.quantity}
+                              aria-label={`Deposit quantity for ${def ? contentRegistry.strings.t(def.nameKey) : inst.itemId}`}
+                              value={customItemQtys[inst.instanceId] ?? String(Math.min(inst.quantity, 10))}
+                              onChange={(e) =>
+                                setCustomItemQtys((prev) => ({
+                                  ...prev,
+                                  [inst.instanceId]: e.target.value,
+                                }))
+                              }
+                              className="w-14 min-h-[28px] px-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-mono-num"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'DEPOSIT_TO_BANK',
+                                  instanceId: inst.instanceId,
+                                  quantity: getCustomQtyFor(inst.instanceId, inst.quantity),
+                                })
+                              }
+                              className="min-h-[28px] px-2 rounded-md border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold"
+                            >
+                              Put
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'DEPOSIT_TO_BANK',
+                                  instanceId: inst.instanceId,
+                                  quantity: 1,
+                                })
+                              }
+                              className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px]"
+                            >
+                              +1
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -1696,7 +1834,7 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                           }
                           className="min-h-[28px] px-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold"
                         >
-                          Deposit
+                          All
                         </button>
                       </div>
                     </div>
@@ -2273,6 +2411,7 @@ export function InventoryBankHubView({
   sendIntent,
   subTab,
   onSubTabChange,
+  onOpenInCodex,
 }: SharedProps & {
   subTab: 'bag' | 'bank';
   onSubTabChange: (next: 'bag' | 'bank') => void;
@@ -2324,12 +2463,14 @@ export function InventoryBankHubView({
           saveState={saveState}
           activeChar={activeChar}
           sendIntent={sendIntent}
+          onOpenInCodex={onOpenInCodex}
         />
       ) : (
         <BankAndShopView
           saveState={saveState}
           activeChar={activeChar}
           sendIntent={sendIntent}
+          onOpenInCodex={onOpenInCodex}
         />
       )}
     </div>

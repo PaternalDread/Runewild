@@ -86,10 +86,10 @@ describe('Post-MVP Mega-Batch 2 — Dynamic Portrait UI for 150 Skills & All 7 C
     expect(workshopHtml).toContain('Alchemical Alembic &amp; Still');
     expect(workshopHtml).toContain('Arcane Enchanting Altar');
     expect(workshopHtml).toContain('Scriptorium &amp; Printing Press');
-    expect(workshopHtml).toContain('Artifact/Transcendent');
-    expect(workshopHtml).toContain(`0/${TOOL_BELT_SLOTS.length} Equipped`);
+    expect(workshopHtml).toContain('Show All Recipes');
+    expect(workshopHtml).not.toContain(`0/${TOOL_BELT_SLOTS.length} Equipped`);
 
-    // 3. CraftingDagViewer supports T1-T12 chains & high-tier filter
+    // 3. CraftingDagViewer uses Select-First dependency chain inspector
     const dagHtml = renderToString(
       React.createElement(CraftingDagViewer, {
         saveState: state,
@@ -98,8 +98,9 @@ describe('Post-MVP Mega-Batch 2 — Dynamic Portrait UI for 150 Skills & All 7 C
       })
     ).replace(/<!-- -->/g, '');
 
-    expect(dagHtml).toContain('All Tiers (T1–T12)');
-    expect(dagHtml).toContain('Tiers 7–12 · Artifact &amp; Transcendent');
+    expect(dagHtml).toContain('Crafting Dependency Tree');
+    expect(dagHtml).toContain('Select a target item first');
+    expect(dagHtml).toContain('dependent skills');
 
     // 4. InventoryBankHubView, BankAndShopView, CharacterView & App render cleanly with 150 skills
     const invHtml = renderToString(

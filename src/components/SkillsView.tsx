@@ -1,15 +1,22 @@
 import { useMemo, useState } from 'react';
 import {
   Award,
+  BookOpen,
+  CheckSquare,
   ListOrdered,
   Lock,
+  Minus,
   Play,
+  Plus,
   Search,
   Sparkles,
+  Square,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatTicksDuration } from '../sim/clock';
 import { formatMechanicLabel } from '../sim/mechanics';
@@ -31,7 +38,7 @@ import {
   canStartAction,
   computeEffectiveDurationTicks,
   computeSkillBonuses,
-  hasInventoryInputs,
+  hasCombinedInputs,
 } from '../sim/skills';
 import { getEffectiveMasteryLevel, xpForLevel } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
@@ -49,6 +56,7 @@ interface SkillsViewProps {
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   initialSkillId?: ContentId;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
 export function SkillsView({
@@ -56,6 +64,7 @@ export function SkillsView({
   activeChar,
   sendIntent,
   initialSkillId,
+  onOpenInCodex,
 }: SkillsViewProps) {
   const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const [selectedCategory, setSelectedCategory] = useState<'all' | SkillCategory>('all');
@@ -121,8 +130,19 @@ export function SkillsView({
     for (const inst of activeChar.inventory) {
       map.set(inst.itemId, (map.get(inst.itemId) ?? 0) + inst.quantity);
     }
+    for (const inst of saveState.sharedBank.items) {
+      map.set(inst.itemId, (map.get(inst.itemId) ?? 0) + inst.quantity);
+    }
     return map;
-  }, [activeChar.inventory]);
+  }, [activeChar.inventory, saveState.sharedBank.items]);
+
+  const passiveByActionId = useMemo(() => {
+    const map = new Map<ContentId, (typeof selectedSkillPassives)[number]>();
+    for (const p of contentRegistry.passives.all()) {
+      map.set(p.actionId, p);
+    }
+    return map;
+  }, []);
 
   const activeTask = activeChar.activeTask;
   const activeTaskAction =
@@ -321,12 +341,24 @@ export function SkillsView({
                   </p>
                 </div>
               </div>
-              <div
-                title={`Total XP: ${formatExactNumber(selectedSkillProg.xp)}`}
-                className="text-xs font-mono-num text-[var(--text-secondary)]"
-              >
-                {formatCompactNumber(xpIntoLevel)} / {formatCompactNumber(xpNeededForLevel)} XP (
-                {xpPct}%)
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  title={`Total XP: ${formatExactNumber(selectedSkillProg.xp)}`}
+                  className="text-xs font-mono-num text-[var(--text-secondary)]"
+                >
+                  {formatCompactNumber(xpIntoLevel)} / {formatCompactNumber(xpNeededForLevel)} XP (
+                  {xpPct}%)
+                </div>
+                {onOpenInCodex && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInCodex(selectedSkillDef.id, 'skills')}
+                    className="min-h-[30px] px-2.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <BookOpen className="h-3 w-3" />
+                    Codex
+                  </button>
+                )}
               </div>
             </div>
 
@@ -433,7 +465,11 @@ export function SkillsView({
                   bonuses.speedPct
                 );
                 const isRunning = activeTask.kind === 'skill' && activeTask.targetId === act.id;
-                const hasInputs = hasInventoryInputs(activeChar.inventory, act.inputs);
+                const hasInputs = hasCombinedInputs(
+                  activeChar.inventory,
+                  saveState.sharedBank.items,
+                  act.inputs
+                );
                 const disabledReason =
                   selectedSkillProg.level < act.levelReq
                     ? `Requires Lv ${act.levelReq}`
@@ -442,6 +478,16 @@ export function SkillsView({
                       : !startOk
                         ? 'Locked'
                         : undefined;
+                const linkedPassive = passiveByActionId.get(act.id);
+                const activePassiveSlotIdx = linkedPassive
+                  ? activeChar.passiveSlots.findIndex((s) => s.passiveId === linkedPassive.id)
+                  : -1;
+                const passiveUnlockedForAct = linkedPassive
+                  ? isPassiveActivityUnlocked(linkedPassive, activeChar, saveState.world)
+                  : false;
+                const firstEmptyUnlockedSlotIdx = activeChar.passiveSlots.findIndex(
+                  (s, sIdx) => isPassiveSlotUnlocked(sIdx, activeChar) && !s.passiveId
+                );
 
                 return (
                   <div
@@ -509,7 +555,7 @@ export function SkillsView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
                         disabled={!startOk}
@@ -532,6 +578,61 @@ export function SkillsView({
                               ? 'Need Inputs'
                               : 'Train'}
                       </button>
+
+                      {linkedPassive && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={activePassiveSlotIdx >= 0}
+                          aria-label={`Toggle passive for ${contentRegistry.strings.t(act.nameKey)}`}
+                          disabled={
+                            activePassiveSlotIdx < 0 &&
+                            (!passiveUnlockedForAct || firstEmptyUnlockedSlotIdx < 0)
+                          }
+                          title={
+                            activePassiveSlotIdx >= 0
+                              ? `Running in Passive Slot ${activePassiveSlotIdx + 1} — click to stop`
+                              : !passiveUnlockedForAct
+                                ? `Passive locked (${formatPassiveActivityRequirement(linkedPassive, contentRegistry)})`
+                                : firstEmptyUnlockedSlotIdx < 0
+                                  ? 'No free unlocked passive slot available'
+                                  : `Assign to Passive Slot ${firstEmptyUnlockedSlotIdx + 1}`
+                          }
+                          onClick={() => {
+                            if (activePassiveSlotIdx >= 0) {
+                              sendIntent({
+                                type: 'ASSIGN_PASSIVE_SLOT',
+                                slotIndex: activePassiveSlotIdx,
+                                passiveId: null,
+                              });
+                            } else if (firstEmptyUnlockedSlotIdx >= 0) {
+                              sendIntent({
+                                type: 'ASSIGN_PASSIVE_SLOT',
+                                slotIndex: firstEmptyUnlockedSlotIdx,
+                                passiveId: linkedPassive.id,
+                              });
+                            }
+                          }}
+                          className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed ${
+                            activePassiveSlotIdx >= 0
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-gold)]'
+                          }`}
+                        >
+                          {activePassiveSlotIdx >= 0 ? (
+                            <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          )}
+                          {activePassiveSlotIdx >= 0
+                            ? `Passive #${activePassiveSlotIdx + 1}`
+                            : !passiveUnlockedForAct
+                              ? 'Passive Locked'
+                              : firstEmptyUnlockedSlotIdx < 0
+                                ? 'Slots Full'
+                                : 'Passive'}
+                        </button>
+                      )}
 
                       {queueUnlocked && (
                         <button
@@ -556,7 +657,13 @@ export function SkillsView({
                                         skillId: act.skillId,
                                         targetLevel: Math.max(2, queueStopValue),
                                       }
-                                    : { type: 'resource_exhausted' },
+                                    : queueStopType === 'target_item_qty' && act.outputs[0]
+                                      ? {
+                                          type: 'target_item_qty',
+                                          itemId: act.outputs[0].itemId,
+                                          targetQty: Math.max(1, queueStopValue),
+                                        }
+                                      : { type: 'resource_exhausted' },
                             })
                           }
                           className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
@@ -709,35 +816,31 @@ export function SkillsView({
                         className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold">Slot {idx + 1}</span>
-                          <select
-                            aria-label={`Assign passive slot ${idx + 1}`}
-                            value={slot.passiveId ?? ''}
-                            onChange={(e) =>
-                              sendIntent({
-                                type: 'ASSIGN_PASSIVE_SLOT',
-                                slotIndex: idx,
-                                passiveId: e.target.value || null,
-                              })
-                            }
-                            className="min-h-[40px] max-w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs"
-                          >
-                            <option value="">Empty Slot</option>
-                            {allPassives.map((p) => {
-                              const pUnlocked = isPassiveActivityUnlocked(
-                                p,
-                                activeChar,
-                                saveState.world
-                              );
-                              const reqLabel = formatPassiveActivityRequirement(p, contentRegistry);
-                              return (
-                                <option key={p.id} value={p.id} disabled={!pUnlocked}>
-                                  {contentRegistry.strings.t(p.nameKey)}
-                                  {pUnlocked ? '' : ` [Locked: ${reqLabel}]`}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          <div className="min-w-0">
+                            <span className="text-xs font-semibold">Slot {idx + 1}</span>
+                            <span className="text-xs text-[var(--text-secondary)] ml-2">
+                              {pDef
+                                ? contentRegistry.strings.t(pDef.nameKey)
+                                : 'Empty — toggle Passive on any unlocked skill card'}
+                            </span>
+                          </div>
+                          {pDef && (
+                            <button
+                              type="button"
+                              aria-label={`Clear passive slot ${idx + 1}`}
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'ASSIGN_PASSIVE_SLOT',
+                                  slotIndex: idx,
+                                  passiveId: null,
+                                })
+                              }
+                              className="min-h-[34px] px-2.5 rounded-lg border border-red-500/35 text-red-300 text-[11px] font-semibold flex items-center gap-1"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Clear
+                            </button>
+                          )}
                         </div>
                         {pDef && (
                           <div className="space-y-1">
@@ -934,38 +1037,90 @@ export function SkillsView({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <select
-                  aria-label="Queue stop condition"
-                  value={queueStopType}
-                  onChange={(e) => setQueueStopType(e.target.value as QueueStopCondition['type'])}
-                  className="min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
-                >
-                  <option value="count">Stop after N completions</option>
-                  <option value="target_level">Stop at Skill Level</option>
-                  <option value="resource_exhausted">Stop when inputs empty</option>
-                </select>
-                {queueStopType !== 'resource_exhausted' && (
-                  <input
-                    type="number"
-                    min={1}
-                    max={999}
-                    aria-label="Queue stop target value"
-                    value={queueStopValue}
-                    onChange={(e) => setQueueStopValue(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-20 min-h-[40px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs font-mono-num"
-                  />
-                )}
-                {activeChar.actionQueue.length > 0 && (
+              {/* Segmented Queue Stop Mode Pills */}
+              <div className="flex flex-wrap gap-1 p-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+                {(
+                  [
+                    { id: 'count', label: 'Completions' },
+                    { id: 'target_level', label: 'Target Level' },
+                    { id: 'target_item_qty', label: 'Harvest Qty' },
+                    { id: 'resource_exhausted', label: 'Until Empty' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setQueueStopType(mode.id)}
+                    className={`flex-1 min-w-[90px] min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                      queueStopType === mode.id
+                        ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              {queueStopType !== 'resource_exhausted' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Decrease queue target"
+                      onClick={() => setQueueStopValue((v) => Math.max(1, v - 1))}
+                      className="min-h-[36px] min-w-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-center"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={999}
+                      aria-label="Queue stop target value"
+                      value={queueStopValue}
+                      onChange={(e) => setQueueStopValue(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-16 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-center text-xs font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Increase queue target"
+                      onClick={() => setQueueStopValue((v) => Math.min(999, v + 1))}
+                      className="min-h-[36px] min-w-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-center"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[1, 5, 10, 25].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setQueueStopValue(preset)}
+                        className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-mono-num font-semibold ${
+                          queueStopValue === preset
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeChar.actionQueue.length > 0 && (
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => sendIntent({ type: 'CLEAR_ACTION_QUEUE' })}
-                    className="min-h-[40px] px-3 rounded-lg border border-red-500/35 text-red-300 text-xs font-semibold ml-auto"
+                    className="min-h-[36px] px-3 rounded-lg border border-red-500/35 text-red-300 text-xs font-semibold"
                   >
                     Clear All
                   </button>
-                )}
-              </div>
+                </div>
+              )}
 
               {activeChar.actionQueue.length === 0 ? (
                 <p className="text-xs text-[var(--text-secondary)]">
@@ -990,7 +1145,11 @@ export function SkillsView({
                         ? `${entry.completedCount}/${sc.targetCount}`
                         : sc.type === 'target_level'
                           ? `Target Lv ${sc.targetLevel}`
-                          : 'Until mats empty';
+                          : sc.type === 'target_item_qty'
+                            ? `Harvest ${sc.targetQty}× ${contentRegistry.strings.t(
+                                contentRegistry.items.get(sc.itemId)?.nameKey ?? sc.itemId
+                              )}`
+                            : 'Until mats empty';
 
                     return (
                       <div

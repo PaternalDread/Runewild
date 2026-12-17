@@ -2,6 +2,7 @@ import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { ContentBundle } from '../content/bundle';
 import type {
   AbilityDef,
+  AccountState,
   ActionDef,
   CharacterState,
   ClassDef,
@@ -66,7 +67,8 @@ function indexById<T extends { id: string }>(items: readonly T[]): ReadonlyMap<s
 export function checkUnlockCondition(
   cond: UnlockCondition,
   char: CharacterState,
-  world: WorldState
+  world: WorldState,
+  account?: AccountState
 ): boolean {
   switch (cond.type) {
     case 'skill_level': {
@@ -100,6 +102,14 @@ export function checkUnlockCondition(
       return !!cond.targetId && char.raceId === cond.targetId;
     case 'class':
       return !!cond.targetId && char.classId === cond.targetId;
+    case 'lore_discovered':
+      return (
+        !!cond.targetId &&
+        Boolean(
+          account?.discoveredLoreIds.includes(cond.targetId) ||
+            account?.codex?.discoveredIds.includes(cond.targetId)
+        )
+      );
     case 'world_flag': {
       if (!cond.targetId) return false;
       const val = world.storyFlags[cond.targetId];
@@ -225,7 +235,11 @@ export interface ContentRegistry {
   readonly quests: {
     all: () => readonly QuestDef[];
     get: (id: ContentId) => QuestDef | undefined;
-    availableFor: (charState: CharacterState, worldState: WorldState) => readonly QuestDef[];
+    availableFor: (
+      charState: CharacterState,
+      worldState: WorldState,
+      accountState?: AccountState
+    ) => readonly QuestDef[];
   };
   readonly npcs: {
     all: () => readonly NPCDef[];
@@ -499,7 +513,7 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
     quests: {
       all: () => questsList,
       get: (id) => questMap.get(resolveId(id)),
-      availableFor: (charState, worldState) =>
+      availableFor: (charState, worldState, accountState) =>
         deepFreeze(
           questsList.filter(
             (q) =>
@@ -507,7 +521,7 @@ export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
               !charState.failedQuestIds.includes(q.id) &&
               !charState.activeQuests[q.id] &&
               q.prerequisites.every((cond) =>
-                checkUnlockCondition(cond, charState, worldState)
+                checkUnlockCondition(cond, charState, worldState, accountState)
               )
           )
         ),

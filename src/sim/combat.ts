@@ -11,6 +11,7 @@ import {
   getRacialRuleValue,
 } from './raceClass';
 import { recordQuestProgressOnDraft } from './quests';
+import { getRegionById } from './frontier';
 import {
   computeCombatSpecializationBonuses,
   computeDeathMitigationFactor,
@@ -231,10 +232,11 @@ export function computeCombatDerivedStats(
     if (!inst) continue;
     const itemDef = registry.items.get(inst.itemId);
     if (!itemDef) continue;
-    if (inst.maxDurability && inst.maxDurability > 0 && (inst.durability ?? 0) <= 0) {
-      continue;
-    }
-    const statMult = registry.itemTiers.get(inst.tier)?.statMult ?? 1;
+    const isBroken = Boolean(
+      inst.maxDurability && inst.maxDurability > 0 && (inst.durability ?? 0) <= 0
+    );
+    const durMult = isBroken ? 0.01 : 1;
+    const statMult = (registry.itemTiers.get(inst.tier)?.statMult ?? 1) * durMult;
     const bs = itemDef.baseStats;
     bonusAttack += Math.round((bs.attack ?? 0) * statMult);
     bonusStrength += Math.round((bs.strength ?? 0) * statMult);
@@ -280,7 +282,7 @@ export function computeCombatDerivedStats(
 
   let combatStyle: CombatStyle =
     classDef?.category === 'magic' ? 'magic' : classDef?.category === 'ranged' ? 'ranged' : 'melee';
-  if (weaponDef?.combatStyle && !weaponBroken) {
+  if (weaponDef?.combatStyle) {
     combatStyle = weaponDef.combatStyle;
   }
 
@@ -291,7 +293,7 @@ export function computeCombatDerivedStats(
   let blockPct = rcBonus.blockPct;
   const cooldownReductionPct = rcBonus.cooldownReductionPct + cdrBonus;
   const lifestealPct = rcBonus.lifestealPct + lifestealBonus;
-  let damageMultPct = 0;
+  let damageMultPct = weaponBroken ? -99 : 0;
   let attackIntervalTicks = weaponDef?.combatStyle === 'magic' || classDef?.category === 'magic' ? 12 : 18;
   let stunned = false;
   let stunImmune = false;
@@ -303,8 +305,8 @@ export function computeCombatDerivedStats(
     !!offhandInst.maxDurability &&
     offhandInst.maxDurability > 0 &&
     (offhandInst.durability ?? 0) <= 0;
-  if (offhandDef?.weaponClass === 'shield' && !offhandBroken) {
-    blockPct += 10;
+  if (offhandDef?.weaponClass === 'shield') {
+    blockPct += offhandBroken ? 0.1 : 10;
   }
 
   // Sylvani Night Vision (+12%) & Vaelborn Darkvision (+10%) in dark/underground/perilous regions or dungeons
@@ -911,7 +913,7 @@ export function applyCombatDeathPenalty(params: {
   const effectiveDurabilityLossPct = cfg.durabilityLossPct * (1 - deathMitigation);
   const effectiveGoldLossPct = cfg.goldLossPct * (1 - deathMitigation);
 
-  // 1. Gear durability damage + destruction at 0 durability
+  // 1. Gear durability damage (0-durability stays equipped at -99% penalty until repaired; never destroyed)
   const brokenSlots: string[] = [];
   for (const slot of EQUIP_SLOTS) {
     const inst = character.equipment[slot];
@@ -920,7 +922,6 @@ export function applyCombatDeathPenalty(params: {
     const nextDur = Math.max(0, (inst.durability ?? inst.maxDurability) - dmg);
     inst.durability = nextDur;
     if (nextDur <= 0) {
-      character.equipment[slot] = null;
       brokenSlots.push(slot);
     }
   }
@@ -1154,7 +1155,7 @@ export function startCombatOnDraft(params: {
   events: SimEvent[];
 }): boolean {
   const { state, character, regionId, enemyId, registry, events } = params;
-  const region = registry.regions.get(regionId);
+  const region = getRegionById(regionId, state.world, registry);
   const enemy = registry.enemies.get(enemyId);
   if (!region || !enemy) return false;
   if (!region.enemyIds.includes(enemyId)) return false;
@@ -1520,8 +1521,8 @@ function executePlayerAbilityInCombat(params: {
       enemy.id.includes('aquatic') ||
       enemy.id.includes('reef') ||
       enemy.id.includes('sea') ||
-      registry.regions.get(cs.regionId)?.tags?.includes('aquatic') ||
-      registry.regions.get(cs.regionId)?.biome?.includes('water');
+      getRegionById(cs.regionId, state?.world, registry)?.tags?.includes('aquatic') ||
+      getRegionById(cs.regionId, state?.world, registry)?.biome?.includes('water');
     const depthHunterMult =
       stats.combatStyle === 'ranged' && isAquaticTarget
         ? 1 + getRacialRuleValue(character, 'depth_hunter', 'rangedAquaticDmgPct', registry) / 100
@@ -1692,7 +1693,7 @@ function handleEnemyDefeatedInCombat(params: {
   emitDetailed: boolean;
 }): void {
   const { state, character, cs, enemy, rng, registry, events, currentTick, emitDetailed } = params;
-  const region = registry.regions.get(cs.regionId);
+  const region = getRegionById(cs.regionId, state.world, registry);
   const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
   const accBonus = getAccountLevelBonuses(state.account.accountLevel ?? 1);
   const legBonus = getLegacyUpgradeBonuses(state.account);
@@ -1787,6 +1788,16 @@ function handleEnemyDefeatedInCombat(params: {
       }
     }
   }
+
+  const codex =
+    state.account.codex ??
+    (state.account.codex = {
+      discoveredIds: [...state.account.discoveredLoreIds],
+      unreadIds: [],
+      killCounts: {},
+      pinnedIds: [],
+    });
+  codex.killCounts[enemy.id] = (codex.killCounts[enemy.id] ?? 0) + 1;
 
   recordQuestProgressOnDraft({
     character,
@@ -2063,7 +2074,9 @@ function handleEnemyDefeatedInCombat(params: {
 
 export function getNextCombatEventDelta(
   character: CharacterState,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  autoCastEnabled = true,
+  inWorldDay = 1
 ): number {
   const cs = character.combatState;
   if (!cs) return Infinity;
@@ -2094,6 +2107,53 @@ export function getNextCombatEventDelta(
   if (!eProfile.stunned) {
     const enemyDelta = Math.max(1, eProfile.attackIntervalTicks - cs.enemyAttackProgressTicks);
     if (enemyDelta < minDelta) minDelta = enemyDelta;
+  }
+
+  // Player Auto-Cast ability readiness & cooldown expiry (ensures exact 1-tick vs batched parity)
+  if (autoCastEnabled && character.hp > 0 && !stats.stunned && cs.enemyHp > 0) {
+    const hpRatio = character.hp / Math.max(1, stats.maxHp);
+    for (let i = 0; i < character.slottedAbilityIds.length; i++) {
+      const abId = character.slottedAbilityIds[i];
+      if (!abId) continue;
+      if (
+        ONCE_PER_COMBAT_ABILITIES.has(abId) &&
+        cs.usedOncePerCombatAbilityIds?.includes(abId)
+      ) {
+        continue;
+      }
+      if (abId === 'ab_vaelborn_pact' && character.pactUsedDay === inWorldDay) {
+        continue;
+      }
+      const cd = cs.abilityCooldowns[abId] ?? 0;
+      if (cd > 0) {
+        if (cd < minDelta) minDelta = cd;
+        continue;
+      }
+      const abDef = registry.abilities.get(abId);
+      if (!abDef) continue;
+      const canAfford = abDef.resourceCost.every(
+        (c) => (character.resources[c.resourceId] ?? 0) >= c.amount
+      );
+      if (!canAfford) continue;
+
+      const hasHeal = (abDef.healCoeff ?? 0) > 0;
+      const selfStatus = abDef.appliesStatus?.find((s) => s.target === 'self');
+      const selfStatusDef = selfStatus
+        ? registry.statusEffects.get(selfStatus.statusId)
+        : undefined;
+      const isShield = selfStatusDef?.kind === 'shield';
+      const selfBuffMissing =
+        selfStatus !== undefined &&
+        !cs.playerStatuses.some((ps) => ps.statusId === selfStatus.statusId);
+
+      const willCast =
+        ((hasHeal || isShield) && hpRatio < 0.55) ||
+        (selfBuffMissing && abDef.targeting === 'self' && !hasHeal) ||
+        (abDef.damageCoeff > 0 && abDef.targeting !== 'self');
+      if (willCast) {
+        return 1;
+      }
+    }
   }
 
   for (let i = 0; i < cs.playerStatuses.length; i++) {
@@ -2220,7 +2280,7 @@ export function advanceCombatInPlace(params: {
   if (!cs || cs.dungeonRun?.awaitingBranchChoice) return;
 
   const enemy = registry.enemies.get(cs.enemyId);
-  const region = registry.regions.get(cs.regionId);
+  const region = getRegionById(cs.regionId, state.world, registry);
   if (!enemy || !region) {
     character.activeTask = {
       kind: 'idle',
@@ -2299,6 +2359,13 @@ export function advanceCombatInPlace(params: {
   }
 
   if (cs.enemyHp <= 0) {
+    if (character.hp > 0 && cs.autoAttackEnabled && step > 1) {
+      const preStats = computeCombatDerivedStats(character, registry);
+      if (!preStats.stunned) {
+        cs.playerAttackProgressTicks += step - 1;
+        character.activeTask.progressTicks = cs.playerAttackProgressTicks;
+      }
+    }
     handleEnemyDefeatedInCombat({
       state,
       character,
@@ -2378,6 +2445,101 @@ export function advanceCombatInPlace(params: {
       // Ironbound Overclock triggers a cooling debuff once the speed surge ends
       if (expiredId === 'st_overclock') {
         applyStatusEffectInPlace(cs.playerStatuses, 'st_overclock_cooling', 'player', registry);
+      }
+    }
+  }
+
+  // 3.5 Deterministic Combat Auto-Cast (when enabled in settings)
+  if (
+    state.settings.autoCastEnabled !== false &&
+    character.hp > 0 &&
+    !stats.stunned &&
+    cs.enemyHp > 0
+  ) {
+    const hpRatio = character.hp / Math.max(1, stats.maxHp);
+    let chosenAbility: AbilityDef | undefined;
+    let bestPriority = -1;
+    let bestScore = -1;
+
+    for (let i = 0; i < character.slottedAbilityIds.length; i++) {
+      const abId = character.slottedAbilityIds[i];
+      if (!abId) continue;
+      if ((cs.abilityCooldowns[abId] ?? 0) > 0) continue;
+      if (
+        ONCE_PER_COMBAT_ABILITIES.has(abId) &&
+        cs.usedOncePerCombatAbilityIds?.includes(abId)
+      ) {
+        continue;
+      }
+      if (abId === 'ab_vaelborn_pact' && character.pactUsedDay === state.world.inWorldDay) {
+        continue;
+      }
+      const abDef = registry.abilities.get(abId);
+      if (!abDef) continue;
+      const canAfford = abDef.resourceCost.every(
+        (c) => (character.resources[c.resourceId] ?? 0) >= c.amount
+      );
+      if (!canAfford) continue;
+
+      const hasHeal = (abDef.healCoeff ?? 0) > 0;
+      const selfStatus = abDef.appliesStatus?.find((s) => s.target === 'self');
+      const selfStatusDef = selfStatus ? registry.statusEffects.get(selfStatus.statusId) : undefined;
+      const isShield = selfStatusDef?.kind === 'shield';
+      const selfBuffMissing =
+        selfStatus !== undefined &&
+        !cs.playerStatuses.some((ps) => ps.statusId === selfStatus.statusId);
+
+      let priority = -1;
+      let score = 0;
+      if ((hasHeal || isShield) && hpRatio < 0.55) {
+        priority = 3;
+        score = (abDef.healCoeff ?? 0) * 100 + (isShield ? 30 : 0);
+      } else if (selfBuffMissing && abDef.targeting === 'self' && !hasHeal) {
+        priority = 2;
+        score = 10 + (abDef.damageCoeff ?? 0);
+      } else if (abDef.damageCoeff > 0 && abDef.targeting !== 'self') {
+        priority = 1;
+        score = abDef.damageCoeff;
+      }
+
+      if (priority > bestPriority || (priority === bestPriority && score > bestScore)) {
+        bestPriority = priority;
+        bestScore = score;
+        chosenAbility = abDef;
+      }
+    }
+
+    if (chosenAbility) {
+      const castOk = executePlayerAbilityInCombat({
+        state,
+        ability: chosenAbility,
+        character,
+        account: state.account,
+        cs,
+        enemy,
+        rng,
+        registry,
+        events,
+        currentTick,
+        emitDetailed,
+      });
+      if (castOk && cs.enemyHp <= 0) {
+        if (character.hp > 0 && !stats.stunned && cs.autoAttackEnabled && step > 1) {
+          cs.playerAttackProgressTicks += step - 1;
+          character.activeTask.progressTicks = cs.playerAttackProgressTicks;
+        }
+        handleEnemyDefeatedInCombat({
+          state,
+          character,
+          cs,
+          enemy,
+          rng,
+          registry,
+          events,
+          currentTick,
+          emitDetailed,
+        });
+        return;
       }
     }
   }
@@ -2911,7 +3073,7 @@ export function applyBatchedOfflineCombatEpochs(params: {
   if (!cs || cs.dungeonRun || killsInEpoch <= 0 || extraEpochs <= 0) return;
 
   const enemy = registry.enemies.get(cs.enemyId);
-  const region = registry.regions.get(cs.regionId);
+  const region = getRegionById(cs.regionId, state.world, registry);
   if (!enemy || !region) return;
 
   const scaledKills = killsInEpoch * extraEpochs;
@@ -3057,6 +3219,16 @@ export function applyBatchedOfflineCombatEpochs(params: {
       }
     }
   }
+
+  const codex =
+    state.account.codex ??
+    (state.account.codex = {
+      discoveredIds: [...state.account.discoveredLoreIds],
+      unreadIds: [],
+      killCounts: {},
+      pinnedIds: [],
+    });
+  codex.killCounts[enemy.id] = (codex.killCounts[enemy.id] ?? 0) + scaledKills;
 
   appendCombatLog(
     cs,

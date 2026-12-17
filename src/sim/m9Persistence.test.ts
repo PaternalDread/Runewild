@@ -58,9 +58,12 @@ describe('M9: Atomic Dual-Slot Saves, Migrations, RW1 Export/Import & Offline Ca
       xp: 42,
     });
     expect(migrated.state?.characters.char_primary.skills.combat).toBeUndefined();
-    expect(migrated.state?.characters.char_primary.factionTokens).toEqual({
+    expect(migrated.state?.characters.char_primary.factionTokens).toMatchObject({
       valerian_crown: 0,
     });
+    expect(Object.keys(migrated.state?.characters.char_primary.factionTokens ?? {})).toHaveLength(
+      10
+    );
 
     const future = { ...v1Fixture, schemaVersion: 99 };
     const rejected = migrateSaveState(future, contentRegistry);

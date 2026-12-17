@@ -105,17 +105,21 @@ const SFX_RECIPES: Record<SfxKind, readonly SynthNote[]> = {
   ],
 };
 
-const AMBIENT_CHORDS: Record<AmbientContext, readonly number[]> = {
-  town: [146.83, 220.0, 293.66], // Warm D5 drone (Oakhaven hearth)
-  wilderness: [130.81, 196.0, 261.63], // Open C5 fifths
-  dungeon: [110.0, 155.56, 207.65], // Brooding A minor/tritone shadow
+const AMBIENT_SCALES: Record<AmbientContext, readonly number[]> = {
+  // Soft warm D major pentatonic chimes (Oakhaven hearth)
+  town: [293.66, 329.63, 369.99, 440.0, 493.88, 587.33],
+  // Open G major pentatonic breeze (Wilderness)
+  wilderness: [261.63, 293.66, 329.63, 392.0, 440.0, 523.25],
+  // Calm A minor pentatonic resonance (Dungeon — airy, never buzzy)
+  dungeon: [220.0, 261.63, 293.66, 329.63, 392.0, 440.0],
 };
 
 class RunewildSoundEngine {
   private ctx: AudioContext | null = null;
-  private ambientOscs: OscillatorNode[] = [];
+  private ambientTimer: ReturnType<typeof setInterval> | null = null;
   private ambientGain: GainNode | null = null;
   private currentContext: AmbientContext | null = null;
+  private ambientStep = 0;
   private lastPlayedAt: Partial<Record<SfxKind, number>> = {};
 
   private getAudioContext(): AudioContext | null {
@@ -184,6 +188,45 @@ class RunewildSoundEngine {
     }
   }
 
+  private playGentleAmbientNote(context: AmbientContext): void {
+    const ctx = this.ctx;
+    const masterGain = this.ambientGain;
+    if (!ctx || !masterGain || ctx.state !== 'running') return;
+
+    const scale = AMBIENT_SCALES[context];
+    // Deterministic musical pattern (gentle arpeggiated harp/chime)
+    const pattern = [0, 2, 4, 3, 5, 2, 1, 4];
+    const idx = pattern[this.ambientStep % pattern.length] % scale.length;
+    this.ambientStep = (this.ambientStep + 1) % pattern.length;
+    const freq = scale[idx];
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const noteGain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(900, now);
+
+      noteGain.gain.setValueAtTime(0.0001, now);
+      noteGain.gain.linearRampToValueAtTime(0.65, now + 0.14);
+      noteGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.3);
+
+      osc.connect(filter);
+      filter.connect(noteGain);
+      noteGain.connect(masterGain);
+
+      osc.start(now);
+      osc.stop(now + 2.4);
+    } catch {
+      // Ignore transient Web Audio scheduling errors
+    }
+  }
+
   public syncAmbient(
     context: AmbientContext,
     settings: Pick<SettingsState, 'audioEnabled' | 'masterVolume' | 'musicVolume'>,
@@ -191,7 +234,7 @@ class RunewildSoundEngine {
   ): void {
     const targetVol =
       settings.audioEnabled && !isPageHidden
-        ? Math.max(0, Math.min(0.12, settings.masterVolume * settings.musicVolume * 0.08))
+        ? Math.max(0, Math.min(0.045, settings.masterVolume * settings.musicVolume * 0.035))
         : 0;
 
     if (targetVol <= 0.001) {
@@ -202,7 +245,7 @@ class RunewildSoundEngine {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
-    if (this.currentContext === context && this.ambientGain) {
+    if (this.currentContext === context && this.ambientGain && this.ambientTimer) {
       try {
         this.ambientGain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.25);
       } catch {
@@ -215,46 +258,30 @@ class RunewildSoundEngine {
 
     try {
       const masterGain = ctx.createGain();
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = context === 'dungeon' ? 280 : 420;
-
-      masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      masterGain.gain.linearRampToValueAtTime(targetVol, ctx.currentTime + 0.8);
-
-      filter.connect(masterGain);
+      masterGain.gain.setValueAtTime(targetVol, ctx.currentTime);
       masterGain.connect(ctx.destination);
 
-      const freqs = AMBIENT_CHORDS[context];
-      const oscs: OscillatorNode[] = [];
-      for (let i = 0; i < freqs.length; i++) {
-        const osc = ctx.createOscillator();
-        osc.type = i === 0 ? 'sine' : 'triangle';
-        osc.frequency.setValueAtTime(freqs[i], ctx.currentTime);
-        osc.detune.setValueAtTime((i - 1) * 4, ctx.currentTime);
-        osc.connect(filter);
-        osc.start();
-        oscs.push(osc);
-      }
-
-      this.ambientOscs = oscs;
       this.ambientGain = masterGain;
       this.currentContext = context;
+      this.ambientStep = 0;
+
+      // Play soft initial chime and schedule gentle musical intervals (no harsh drone)
+      this.playGentleAmbientNote(context);
+      this.ambientTimer = setInterval(() => {
+        if (this.currentContext) {
+          this.playGentleAmbientNote(this.currentContext);
+        }
+      }, 2800);
     } catch {
       this.stopAmbient();
     }
   }
 
   public stopAmbient(): void {
-    for (const osc of this.ambientOscs) {
-      try {
-        osc.stop();
-        osc.disconnect();
-      } catch {
-        // Already stopped
-      }
+    if (this.ambientTimer !== null) {
+      clearInterval(this.ambientTimer);
+      this.ambientTimer = null;
     }
-    this.ambientOscs = [];
     if (this.ambientGain) {
       try {
         this.ambientGain.disconnect();

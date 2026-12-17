@@ -23,6 +23,19 @@ export const DEFAULT_RAW_GATHER_TIER_WEIGHTS: Record<ItemTierId, number> = {
 export interface EquippedToolInfo {
   instance: ItemInstance;
   toolDef: ToolDef;
+  isBroken: boolean;
+}
+
+export function isItemBroken(inst: ItemInstance | null | undefined): boolean {
+  if (!inst) return false;
+  if (inst.maxDurability !== undefined && inst.maxDurability > 0) {
+    return (inst.durability ?? 0) <= 0;
+  }
+  return inst.durability !== undefined && inst.durability <= 0;
+}
+
+export function getBrokenEffectivenessMult(inst: ItemInstance | null | undefined): number {
+  return isItemBroken(inst) ? 0.01 : 1;
 }
 
 const tierRankMapCache = new WeakMap<ContentRegistry, Record<string, number>>();
@@ -118,7 +131,7 @@ export function findEquippedToolDef(
   registry: ContentRegistry = contentRegistry
 ): ToolDef | undefined {
   const inst = character.toolBelt[toolType];
-  if (!inst || (inst.durability ?? 0) <= 0) {
+  if (!inst) {
     return undefined;
   }
   const toolDef = getToolByItemId(registry, inst.itemId);
@@ -131,12 +144,12 @@ export function findEquippedTool(
   registry: ContentRegistry = contentRegistry
 ): EquippedToolInfo | null {
   const inst = character.toolBelt[toolType];
-  if (!inst || (inst.durability ?? 0) <= 0) {
+  if (!inst) {
     return null;
   }
   const toolDef = getToolByItemId(registry, inst.itemId);
   if (toolDef && toolDef.toolType === toolType) {
-    return { instance: inst, toolDef };
+    return { instance: inst, toolDef, isBroken: (inst.durability ?? 0) <= 0 };
   }
   return null;
 }

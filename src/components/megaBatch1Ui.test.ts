@@ -60,8 +60,8 @@ describe('Post-MVP Mega-Batch 1 — Dynamic UI Rendering (34 Skills, 12 Stations
     ).replace(/<!-- -->/g, '');
 
     expect(workshopHtml).toContain('Workshop Stations (22)');
-    expect(workshopHtml).toContain('All Professions (');
-    expect(workshopHtml).toContain(`0/${TOOL_BELT_SLOTS.length} Equipped`);
+    expect(workshopHtml).toContain('Show All Recipes (');
+    expect(workshopHtml).not.toContain(`0/${TOOL_BELT_SLOTS.length} Equipped`);
     expect(workshopHtml).toContain('Carpenter Bench');
     expect(workshopHtml).toContain('Herbalist Cauldron');
     expect(workshopHtml).toContain('Artisan Loom');

@@ -20,7 +20,7 @@ describe('Part A — First-Run Creation, Delete Character & Real MVP Race/Class 
     });
 
     expect(res.state.account.hasCompletedFirstRunCreation).toBe(true);
-    expect(res.state.settings.onboardingCompleted).toBe(true);
+    expect(res.state.settings.onboardingCompleted).toBe(false);
     const active = res.state.characters[res.state.activeCharacterId];
     expect(active.name).toBe('Lyra');
     expect(active.raceId).toBe('valeri');

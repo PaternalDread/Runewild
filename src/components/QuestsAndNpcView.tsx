@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Award,
   BookOpen,
   CheckCircle2,
@@ -15,7 +16,9 @@ import {
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
 import { checkUnlockCondition, contentRegistry } from '../registry/contentRegistry';
+import { countClassChangeRunes } from '../sim/inventory';
 import { areQuestObjectivesComplete } from '../sim/quests';
+import { getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
   ContentId,
@@ -29,6 +32,7 @@ interface QuestsAndNpcViewProps {
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   onJumpToOutfitter?: () => void;
+  onGoToQuestTarget?: (questId: ContentId, objectiveId: ContentId) => void;
 }
 
 function formatConditionLabel(cond: UnlockCondition): string {
@@ -73,6 +77,14 @@ export function DialogueModal({
   const node = dialogueDef.nodes[activeDlg.nodeId] ?? dialogueDef.nodes.root;
   if (!node) return null;
 
+  const isClassMaster = activeDlg.npcId === 'npc_class_master';
+  const runesOwned = isClassMaster ? countClassChangeRunes(activeChar, saveState) : 0;
+  const inCombat =
+    activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon';
+  const allClasses = contentRegistry.classes.all();
+  const currentClassDef = contentRegistry.classes.get(activeChar.classId);
+  const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm p-4 flex items-center justify-center"
@@ -80,8 +92,12 @@ export function DialogueModal({
       aria-modal="true"
       aria-label="NPC Dialogue"
     >
-      <div className="w-full max-w-xl rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 bg-[var(--bg-elevated)]">
+      <div
+        className={`w-full ${
+          isClassMaster ? 'max-w-2xl' : 'max-w-xl'
+        } max-h-[88vh] flex flex-col rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] shadow-2xl overflow-hidden`}
+      >
+        <div className="p-4 sm:p-5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 bg-[var(--bg-elevated)] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <AssetCrest
               imageKey={npcDef?.imageKey ?? 'npc_fallback'}
@@ -107,16 +123,160 @@ export function DialogueModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto">
           <p className="text-sm leading-relaxed text-[var(--text-primary)]">
             {contentRegistry.strings.t(node.textKey)}
           </p>
+
+          {/* Interactive Class Master Respec Panel (Req #6) */}
+          {isClassMaster && (
+            <div
+              data-testid="class-master-service-panel"
+              className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-4 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-display text-sm font-bold text-[var(--accent-gold)]">
+                    Path Re-Attunement Service
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Consumes 1 Class Change Rune (Runecrafting Lv 25 · Faction Vendors Rank 2 · Anchor Bosses)
+                  </div>
+                </div>
+                <span className="text-xs font-mono-num px-2.5 py-1 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] font-bold">
+                  Runes Owned: {runesOwned}
+                </span>
+              </div>
+
+              {inCombat && (
+                <div className="text-xs text-amber-300 font-semibold">
+                  Leave active combat or dungeon before changing your Class or Subclass.
+                </div>
+              )}
+
+              {/* Subclass Switching for Current Class */}
+              {currentClassDef && currentClassDef.subclasses.length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    {contentRegistry.strings.t(currentClassDef.nameKey)} Subclasses (Class Lv{' '}
+                    {currentClassLv}/20)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {currentClassDef.subclasses.map((sub) => {
+                      const isCurrentSub = activeChar.subclassId === sub.id;
+                      const unlocked = currentClassLv >= sub.unlockClassLevel;
+                      const needsRune = Boolean(activeChar.subclassId) && !isCurrentSub;
+                      return (
+                        <div
+                          key={sub.id}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 flex flex-col justify-between gap-2"
+                        >
+                          <div>
+                            <div className="text-xs font-bold">
+                              {contentRegistry.strings.t(sub.nameKey)}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-secondary)]">
+                              {contentRegistry.strings.t(sub.descriptionKey)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={
+                              inCombat ||
+                              !unlocked ||
+                              isCurrentSub ||
+                              (needsRune && runesOwned < 1)
+                            }
+                            onClick={() =>
+                              sendIntent(
+                                needsRune
+                                  ? { type: 'CHANGE_SUBCLASS_WITH_RUNE', subclassId: sub.id }
+                                  : { type: 'SELECT_SUBCLASS', subclassId: sub.id }
+                              )
+                            }
+                            className="w-full min-h-[32px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            {isCurrentSub
+                              ? 'Active Subclass'
+                              : !unlocked
+                                ? `Requires Lv ${sub.unlockClassLevel}`
+                                : needsRune
+                                  ? 'Switch Subclass (1 Rune)'
+                                  : 'Select Subclass (Free)'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* All 20 Classes Grid */}
+              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Re-Attune Class ({saveState.account.unlockedClassIds.length}/{allClasses.length}{' '}
+                  Unlocked)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                  {allClasses.map((cls) => {
+                    const isCurrent = cls.id === activeChar.classId;
+                    const isUnlocked = saveState.account.unlockedClassIds.includes(cls.id);
+                    const lv = activeChar.classLevels[cls.id]?.level ?? 1;
+                    const syn = getRaceClassSynergy(activeChar.raceId, cls.id);
+                    return (
+                      <div
+                        key={cls.id}
+                        className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 ${
+                          isCurrent
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AssetCrest
+                            imageKey={cls.imageKey}
+                            alt={contentRegistry.strings.t(cls.nameKey)}
+                            sizeClass="w-8 h-8"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">
+                              {contentRegistry.strings.t(cls.nameKey)}{' '}
+                              <span className="font-mono-num text-[10px] text-[var(--text-secondary)]">
+                                Lv {lv}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                              {syn ? syn.title : cls.category}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={inCombat || isCurrent || !isUnlocked || runesOwned < 1}
+                          onClick={() =>
+                            sendIntent({ type: 'RESPEC_CLASS', classId: cls.id })
+                          }
+                          className="min-h-[30px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[10px] font-bold shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {isCurrent
+                            ? 'Current'
+                            : !isUnlocked
+                              ? 'Locked'
+                              : 'Change (1 Rune)'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             {node.choices.map((choice, idx) => {
               const gates = choice.gates ?? [];
               const unmet = gates.filter(
-                (g) => !checkUnlockCondition(g, activeChar, saveState.world)
+                (g) => !checkUnlockCondition(g, activeChar, saveState.world, saveState.account)
               );
               const unlocked = unmet.length === 0;
               const isOneTimeUsed = unmet.some(
@@ -169,12 +329,32 @@ export function QuestsAndNpcView({
   activeChar,
   sendIntent,
   onJumpToOutfitter,
+  onGoToQuestTarget,
 }: QuestsAndNpcViewProps) {
-  const allNpcs = useMemo(() => contentRegistry.npcs.all(), []);
+  const [npcRegionFilter, setNpcRegionFilter] = useState<'all' | 'local'>('all');
+  const allNpcs = useMemo(() => {
+    const list = [...contentRegistry.npcs.all()];
+    // Put Class Master first for easy access
+    list.sort((a, b) => {
+      if (a.id === 'npc_class_master') return -1;
+      if (b.id === 'npc_class_master') return 1;
+      return 0;
+    });
+    return list;
+  }, []);
+  const visibleNpcs = useMemo(
+    () =>
+      npcRegionFilter === 'local'
+        ? allNpcs.filter(
+            (n) => n.regionId === activeChar.currentRegionId || n.id === 'npc_class_master'
+          )
+        : allNpcs,
+    [allNpcs, npcRegionFilter, activeChar.currentRegionId]
+  );
   const allQuests = useMemo(() => contentRegistry.quests.all(), []);
   const availableQuests = useMemo(
-    () => contentRegistry.quests.availableFor(activeChar, saveState.world),
-    [activeChar, saveState.world]
+    () => contentRegistry.quests.availableFor(activeChar, saveState.world, saveState.account),
+    [activeChar, saveState.world, saveState.account]
   );
   const activeQuestEntries = useMemo(
     () => Object.entries(activeChar.activeQuests),
@@ -205,6 +385,13 @@ export function QuestsAndNpcView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono-num">
+            <button
+              type="button"
+              onClick={() => setNpcRegionFilter((f) => (f === 'all' ? 'local' : 'all'))}
+              className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-sans font-semibold hover:border-[var(--accent-gold)]"
+            >
+              {npcRegionFilter === 'all' ? `All NPCs (${allNpcs.length})` : 'Local + Class Master'}
+            </button>
             <span className="px-2.5 py-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
               Valerian Crown Rep: <strong className="text-[var(--accent-gold)]">{crownRep}</strong>
             </span>
@@ -214,18 +401,23 @@ export function QuestsAndNpcView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {allNpcs.map((npc) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {visibleNpcs.map((npc) => {
             const region = contentRegistry.regions.get(npc.regionId);
             const npcQuests = allQuests.filter((q) => q.giverNpcId === npc.id);
             const completedCount = npcQuests.filter((q) =>
               activeChar.completedQuestIds.includes(q.id)
             ).length;
+            const isClassMasterNpc = npc.id === 'npc_class_master';
 
             return (
               <div
                 key={npc.id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 flex flex-col justify-between"
+                className={`rounded-xl border p-4 space-y-3 flex flex-col justify-between ${
+                  isClassMasterNpc
+                    ? 'border-[var(--accent-gold)]/55 bg-[var(--accent-gold)]/8'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                }`}
               >
                 <div className="flex items-start gap-3">
                   <AssetCrest
@@ -384,16 +576,23 @@ export function QuestsAndNpcView({
                     </div>
                   </div>
 
-                  {/* Objective Progress Bars */}
+                  {/* Objective Progress Bars + Go To Navigation (Req #9) */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {quest.objectives.map((obj) => {
                       const cur = Math.min(obj.requiredCount, progress[obj.id] ?? 0);
                       const pct = Math.round((cur / Math.max(1, obj.requiredCount)) * 100);
+                      const done = cur >= obj.requiredCount;
                       const targetName = resolveObjectiveTargetName(obj.kind, obj.targetId);
+                      const isInteractiveObj =
+                        obj.kind === 'deliver' ||
+                        obj.kind === 'story' ||
+                        obj.kind === 'puzzle' ||
+                        obj.kind === 'choice' ||
+                        obj.kind === 'escort';
                       return (
                         <div
                           key={obj.id}
-                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 space-y-1"
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 space-y-2"
                         >
                           <div className="flex items-center justify-between text-[11px] gap-2">
                             <span className="truncate font-medium capitalize">
@@ -409,6 +608,35 @@ export function QuestsAndNpcView({
                               style={{ transform: `scaleX(${pct / 100})` }}
                             />
                           </div>
+                          {!done && (
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              {onGoToQuestTarget && (
+                                <button
+                                  type="button"
+                                  onClick={() => onGoToQuestTarget(quest.id, obj.id)}
+                                  className="min-h-[28px] px-2.5 rounded-md border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-semibold flex items-center gap-1 hover:bg-[var(--accent-gold)]/20"
+                                >
+                                  Go To
+                                  <ArrowRight className="h-3 w-3" />
+                                </button>
+                              )}
+                              {isInteractiveObj && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    sendIntent({
+                                      type: 'ADVANCE_QUEST_OBJECTIVE',
+                                      questId: quest.id,
+                                      objectiveId: obj.id,
+                                    })
+                                  }
+                                  className="min-h-[28px] px-2.5 rounded-md bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 text-[11px] font-semibold"
+                                >
+                                  {obj.kind === 'deliver' ? 'Deliver' : 'Advance'}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -573,11 +801,19 @@ function resolveObjectiveTargetName(kind: string, targetId: ContentId): string {
     );
   }
   if (kind === 'explore') {
-    return contentRegistry.strings.t(
-      contentRegistry.dungeons.get(targetId)?.nameKey ?? targetId
-    );
+    const d = contentRegistry.dungeons.get(targetId);
+    if (d) return contentRegistry.strings.t(d.nameKey);
+    const r = contentRegistry.regions.get(targetId);
+    if (r) return contentRegistry.strings.t(r.nameKey);
+    return contentRegistry.strings.t(targetId);
   }
-  return contentRegistry.strings.t(
-    contentRegistry.items.get(targetId)?.nameKey ?? targetId
-  );
+  if (kind === 'craft') {
+    const rec = contentRegistry.recipes.get(targetId);
+    if (rec) return contentRegistry.strings.t(rec.nameKey);
+  }
+  const item = contentRegistry.items.get(targetId);
+  if (item) return contentRegistry.strings.t(item.nameKey);
+  const npc = contentRegistry.npcs.get(targetId);
+  if (npc) return contentRegistry.strings.t(npc.nameKey);
+  return targetId.replace(/_/g, ' ');
 }

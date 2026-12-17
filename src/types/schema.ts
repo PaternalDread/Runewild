@@ -648,9 +648,42 @@ export interface RaidDef extends DungeonDef {
 // WORLD, FACTIONS, NPCS, QUESTS, DIALOGUE, LORE & EVENTS
 // ============================================================================
 
+export type RegionDynamicState =
+  | 'prosperous'
+  | 'contested'
+  | 'corrupted'
+  | 'blighted'
+  | 'awakened'
+  | 'reclaimed'
+  | 'blessed';
+
+export type FrontierSectorId = 'north' | 'east' | 'south' | 'west';
+
+export interface FrontierRegionMeta {
+  sector: FrontierSectorId;
+  sectorIndex: number;
+  ringDepth: number;
+  originAnchorId: ContentId;
+  parentRegionId: ContentId;
+  landmassName: string;
+  riverName?: string;
+  mountainRange?: string;
+  geographyFeatures: string[];
+  localLoreFragment: string;
+  seedHash: number;
+  worldTierMin: number;
+  generatedAtTick: number;
+}
+
 export interface RegionDef {
   id: ContentId;
   nameKey: string;
+  descriptionKey?: string;
+  cultureKey?: string;
+  capitalName?: string;
+  settlements?: string[];
+  landmarks?: string[];
+  resourceTierBand?: [number, number];
   layer: 'anchor' | 'frontier';
   biome: string;
   controllingFactionId: ContentId;
@@ -661,12 +694,17 @@ export interface RegionDef {
   resourceNodeIds: ContentId[];
   enemyIds: ContentId[];
   dungeonIds: ContentId[];
+  raidIds?: ContentId[];
   npcIds: ContentId[];
+  loreIds?: ContentId[];
   adjacentRegionIds: ContentId[];
+  defaultDynamicState?: RegionDynamicState;
+  mapCoord?: { x: number; y: number };
   tags?: string[];
   unlockConditions?: UnlockCondition[];
   biomeHazards?: string[];
   dominantLadders?: MaterialDef['ladder'][];
+  frontierMeta?: FrontierRegionMeta;
 }
 
 export interface FactionDef {
@@ -713,6 +751,9 @@ export interface DialogueChoice {
     completeQuestId?: ContentId;
     giveItemId?: ContentId;
     giveGold?: number;
+    discoverLoreId?: ContentId;
+    setRegionState?: { regionId: ContentId; state: RegionDynamicState };
+    progressQuestObj?: { questId: ContentId; objectiveId: string; amount?: number };
   };
 }
 
@@ -764,8 +805,11 @@ export interface QuestDef {
 export interface LoreEntryDef {
   id: ContentId;
   titleKey: string;
+  taglineKey?: string;
   category: 'cosmology' | 'history' | 'faction' | 'race' | 'artifact' | 'region';
   bodyKey: string;
+  authorNoteKey?: string;
+  relatedIds?: ContentId[];
   unlockConditions: UnlockCondition[];
 }
 
@@ -848,6 +892,7 @@ export interface ActiveTaskState {
 export type QueueStopCondition =
   | { type: 'count'; targetCount: number }
   | { type: 'target_level'; skillId: ContentId; targetLevel: number }
+  | { type: 'target_item_qty'; itemId: ContentId; targetQty: number }
   | { type: 'resource_exhausted' };
 
 export interface ActionQueueEntry {
@@ -1050,6 +1095,12 @@ export interface AccountState {
   discoveredRecipeIds: ContentId[];
   unlockedResearchIds?: ContentId[];
   collectionProgress: Record<string, ContentId[]>;
+  codex?: {
+    discoveredIds: ContentId[];
+    unreadIds: ContentId[];
+    killCounts: Record<ContentId, number>;
+    pinnedIds: ContentId[];
+  };
   activeWorldTier: number;
   highestWorldTierUnlocked: number;
   deepestInfiniteDungeonFloor: number;
@@ -1062,12 +1113,11 @@ export interface AccountState {
 }
 
 export interface WorldState {
-  anchorRegionStates: Record<
-    ContentId,
-    'prosperous' | 'contested' | 'corrupted' | 'reclaimed' | 'blessed'
-  >;
+  anchorRegionStates: Record<ContentId, RegionDynamicState>;
   frontierSeed: number;
   generatedFrontierRegions: Record<ContentId, RegionDef>;
+  frontierExpansionCount?: number;
+  frontierUnlocked?: boolean;
   storyFlags: Record<string, string | boolean | number>;
   inWorldDay: number;
   discoveredRegionIds?: ContentId[];
@@ -1093,6 +1143,8 @@ export interface SettingsState {
   autoDiscardCommonLoot?: boolean;
   autoSellJunkWhenFull?: boolean;
   autoEquipBestGearEnabled?: boolean;
+  autoCastEnabled?: boolean;
+  simSpeedMultiplier?: number;
   notifications: Record<string, boolean>;
   onboardingCompleted: boolean;
   dismissedTipIds?: string[];
@@ -1203,7 +1255,7 @@ export type SimEvent =
   | {
       type: 'QUEUE_ADVANCED';
       characterId: string;
-      reason: 'count' | 'target_level' | 'resource_exhausted' | 'started';
+      reason: 'count' | 'target_level' | 'target_item_qty' | 'resource_exhausted' | 'started';
       nextTargetId?: ContentId;
     }
   | {
@@ -1409,6 +1461,7 @@ export type SimEvent =
       fromClassId: ContentId;
       toClassId: ContentId;
       goldCost: number;
+      runeConsumed?: boolean;
       unequippedSlots: string[];
     }
   | {
@@ -1554,6 +1607,44 @@ export type SimEvent =
       offerId: ContentId;
       currencyId: CurrencyId;
       cost: number;
+    }
+  | {
+      type: 'FACTION_VENDOR_PURCHASED';
+      factionId: ContentId;
+      itemId: ContentId;
+      tokensSpent: number;
+    }
+  | {
+      type: 'REGION_TRAVELED';
+      characterId: string;
+      fromRegionId: ContentId;
+      toRegionId: ContentId;
+    }
+  | {
+      type: 'REGION_STATE_CHANGED';
+      regionId: ContentId;
+      state: RegionDynamicState;
+    }
+  | {
+      type: 'LORE_DISCOVERED';
+      loreId: ContentId;
+    }
+  | {
+      type: 'FRONTIER_REGION_GENERATED';
+      regionId: ContentId;
+      name: string;
+      originAnchorId: ContentId;
+      sector: FrontierSectorId;
+      ringDepth: number;
+    }
+  | {
+      type: 'FRONTIER_UNLOCKED';
+      reason: string;
+    }
+  | {
+      type: 'DEV_CHEAT_APPLIED';
+      action: string;
+      summary: string;
     }
   | {
       type: 'INTENT_APPLIED';
@@ -1780,6 +1871,11 @@ export type GameIntent =
   | {
       type: 'RESPEC_CLASS';
       classId: ContentId;
+      subclassId?: ContentId;
+    }
+  | {
+      type: 'CHANGE_SUBCLASS_WITH_RUNE';
+      subclassId: ContentId;
     }
   | {
       type: 'UNLOCK_CLASS';
@@ -1875,4 +1971,64 @@ export type GameIntent =
   | {
       type: 'BUY_ENDGAME_VENDOR_ITEM';
       offerId: ContentId;
+    }
+  | {
+      type: 'BUY_FACTION_VENDOR_ITEM';
+      factionId: ContentId;
+      itemId: ContentId;
+    }
+  | {
+      type: 'TRAVEL_TO_REGION';
+      regionId: ContentId;
+    }
+  | {
+      type: 'SET_REGION_STATE';
+      regionId: ContentId;
+      state: RegionDynamicState;
+    }
+  | {
+      type: 'DISCOVER_LORE';
+      loreId: ContentId;
+    }
+  | {
+      type: 'ADVANCE_QUEST_OBJECTIVE';
+      questId: ContentId;
+      objectiveId: string;
+      amount?: number;
+    }
+  | {
+      type: 'EXPAND_FRONTIER';
+      sector?: FrontierSectorId;
+      fromRegionId?: ContentId;
+    }
+  | {
+      type: 'CODEX_MARK_READ';
+      entryId: ContentId;
+    }
+  | {
+      type: 'CODEX_TOGGLE_PIN';
+      entryId: ContentId;
+    }
+  | {
+      type: 'CODEX_DISCOVER_ENTRY';
+      entryId: ContentId;
+    }
+  | {
+      type: 'DEV_SPAWN_ITEM';
+      itemId: ContentId;
+      quantity: number;
+      tier?: ItemTierId;
+    }
+  | {
+      type: 'DEV_SET_SKILL_LEVEL';
+      skillId: ContentId;
+      level: number;
+    }
+  | {
+      type: 'DEV_SET_ALL_SKILLS_LEVEL';
+      level: number;
+    }
+  | {
+      type: 'SET_SIM_SPEED';
+      multiplier: number;
     };

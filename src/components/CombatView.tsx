@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -15,6 +16,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import {
   MAX_COMBAT_LOG_ENTRIES,
@@ -22,6 +24,11 @@ import {
   dedupeAndCapCombatLog,
   getCombatTriangleModifiers,
 } from '../sim/combat';
+import {
+  getAllRegions,
+  getRegionById,
+  getRegionDisplayName,
+} from '../sim/frontier';
 import { getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
@@ -35,6 +42,8 @@ interface CombatViewProps {
   saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
+  initialRegionId?: ContentId;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
 type LogFilter = 'all' | 'hits' | 'abilities' | 'status' | 'outcomes';
@@ -47,11 +56,21 @@ function matchesLogFilter(kind: CombatLogKind, filter: LogFilter): boolean {
   return kind === 'kill' || kind === 'death' || kind === 'loot' || kind === 'dungeon' || kind === 'flee';
 }
 
-export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProps) {
-  const allRegions = useMemo(() => contentRegistry.regions.all(), []);
-  const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(
-    activeChar.currentRegionId || allRegions[0]?.id || 'oakhaven_reach'
+export function CombatView({
+  saveState,
+  activeChar,
+  sendIntent,
+  initialRegionId,
+  onOpenInCodex,
+}: CombatViewProps) {
+  const allRegions = useMemo(
+    () => getAllRegions(saveState.world, contentRegistry),
+    [saveState.world]
   );
+  const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(
+    initialRegionId || activeChar.currentRegionId || allRegions[0]?.id || 'oakhaven_reach'
+  );
+  const autoCastOn = saveState.settings.autoCastEnabled !== false;
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
   const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
@@ -73,7 +92,7 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
   };
 
   const selectedRegion =
-    contentRegistry.regions.get(selectedRegionId) ?? allRegions[0];
+    getRegionById(selectedRegionId, saveState.world, contentRegistry) ?? allRegions[0];
 
   const playerStats = useMemo(
     () => computeCombatDerivedStats(activeChar, contentRegistry),
@@ -165,7 +184,23 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
-            <span className="text-[var(--text-secondary)]">Auto-Eat:</span>
+            <button
+              type="button"
+              onClick={() =>
+                sendIntent({
+                  type: 'UPDATE_SETTINGS',
+                  patch: { autoCastEnabled: !autoCastOn },
+                })
+              }
+              className={`min-h-[36px] px-3 rounded-lg border font-semibold ${
+                autoCastOn
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+              }`}
+            >
+              Auto-Cast: {autoCastOn ? 'ON' : 'OFF'}
+            </button>
+            <span className="text-[var(--text-secondary)] ml-1">Auto-Eat:</span>
             {([25, 40, 55, 70] as const).map((pct) => (
               <button
                 key={pct}
@@ -226,6 +261,52 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
             );
           })}
         </div>
+
+        {/* Pre-combat 4-Slot Ability Loadout Customizer */}
+        {!inCombat && (
+          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+            <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
+                Ability Loadout (4 Active Slots · {availableAbilities.length} Unlocked in Pool)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {[0, 1, 2, 3].map((slotIdx) => {
+                const abId = activeChar.slottedAbilityIds[slotIdx] ?? null;
+                return (
+                  <label
+                    key={slotIdx}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-mono-num shrink-0">
+                      Slot {slotIdx + 1}
+                    </span>
+                    <select
+                      aria-label={`Select ability for slot ${slotIdx + 1}`}
+                      value={abId ?? ''}
+                      onChange={(e) =>
+                        sendIntent({
+                          type: 'SET_SLOTTED_ABILITY',
+                          slotIndex: slotIdx,
+                          abilityId: e.target.value || null,
+                        })
+                      }
+                      className="min-w-0 flex-1 text-[11px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-1"
+                    >
+                      <option value="">Empty</option>
+                      {availableAbilities.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {contentRegistry.strings.t(opt.nameKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Active Combat Arena OR Region/Dungeon Launcher */}
@@ -247,9 +328,10 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                           : cs.dungeonRun.currentRoomId
                       }`
                     : `Hunting in ${
-                        contentRegistry.strings.t(
-                          contentRegistry.regions.get(cs.regionId)?.nameKey ?? cs.regionId
-                        )
+                        (() => {
+                          const reg = getRegionById(cs.regionId, saveState.world, contentRegistry);
+                          return reg ? getRegionDisplayName(reg, contentRegistry) : cs.regionId;
+                        })()
                       } · WT ${saveState.account.activeWorldTier}`}
               </span>
               <h3 className="font-display text-lg font-bold">
@@ -488,12 +570,24 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                       Lv {currentEnemy.level} · {currentEnemy.combatStyle}
                     </span>
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] capitalize">
-                    {currentEnemy.tier}
-                    {cs.activeBossPhaseIndex >= 0
-                      ? ` · Phase ${cs.activeBossPhaseIndex + 2}`
-                      : ''}
-                    {` · Kills: ${cs.kills}`}
+                  <div className="text-[11px] text-[var(--text-secondary)] capitalize flex items-center justify-between gap-2">
+                    <span>
+                      {currentEnemy.tier}
+                      {cs.activeBossPhaseIndex >= 0
+                        ? ` · Phase ${cs.activeBossPhaseIndex + 2}`
+                        : ''}
+                      {` · Kills: ${cs.kills}`}
+                    </span>
+                    {onOpenInCodex && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInCodex(currentEnemy.id, 'bestiary')}
+                        className="text-[10px] font-semibold text-[var(--accent-gold)] hover:underline inline-flex items-center gap-1 normal-case"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        Bestiary
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -714,7 +808,8 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                     ) : (
                       <Flame className="h-3.5 w-3.5 text-amber-400" />
                     )}
-                    {contentRegistry.strings.t(reg.nameKey)}
+                    {getRegionDisplayName(reg, contentRegistry)}
+                    {reg.frontierMeta ? ' ★' : ''}
                   </button>
                 );
               })}
@@ -741,9 +836,21 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                       : 'Online allows Catastrophic · Offline caps at Critical'}
                   </span>
                 </div>
-                <span className="font-mono-num text-[var(--accent-gold)]">
-                  {selectedRegion.xpMult}x XP · {selectedRegion.lootMult}x Loot
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-num text-[var(--accent-gold)]">
+                    {selectedRegion.xpMult}x XP · {selectedRegion.lootMult}x Loot
+                  </span>
+                  {onOpenInCodex && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenInCodex(selectedRegion.id, 'regions_factions')}
+                      className="min-h-[26px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[10px] font-semibold inline-flex items-center gap-1"
+                    >
+                      <BookOpen className="h-3 w-3" />
+                      Codex
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Party Recruitment Strip (up to 2 other saved characters on account) */}
@@ -834,29 +941,42 @@ export function CombatView({ saveState, activeChar, sendIntent }: CombatViewProp
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          selectedPartyIds.length > 0
-                            ? sendIntent({
-                                type: 'START_PARTY_COMBAT',
-                                memberIds: selectedPartyIds,
-                                regionId: selectedRegion.id,
-                                enemyId: enemy.id,
-                              })
-                            : sendIntent({
-                                type: 'START_COMBAT',
-                                regionId: selectedRegion.id,
-                                enemyId: enemy.id,
-                              })
-                        }
-                        className="w-full min-h-[44px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5"
-                      >
-                        <Swords className="h-4 w-4" />
-                        {selectedPartyIds.length > 0
-                          ? `Engage with Party (${selectedPartyIds.length + 1})`
-                          : 'Engage'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedPartyIds.length > 0
+                              ? sendIntent({
+                                  type: 'START_PARTY_COMBAT',
+                                  memberIds: selectedPartyIds,
+                                  regionId: selectedRegion.id,
+                                  enemyId: enemy.id,
+                                })
+                              : sendIntent({
+                                  type: 'START_COMBAT',
+                                  regionId: selectedRegion.id,
+                                  enemyId: enemy.id,
+                                })
+                          }
+                          className="flex-1 min-h-[44px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <Swords className="h-4 w-4" />
+                          {selectedPartyIds.length > 0
+                            ? `Engage with Party (${selectedPartyIds.length + 1})`
+                            : 'Engage'}
+                        </button>
+                        {onOpenInCodex && (
+                          <button
+                            type="button"
+                            aria-label={`Open ${contentRegistry.strings.t(enemy.nameKey)} in Bestiary Codex`}
+                            title="Open in Bestiary Codex"
+                            onClick={() => onOpenInCodex(enemy.id, 'bestiary')}
+                            className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--accent-gold)] hover:border-[var(--accent-gold)] flex items-center justify-center"
+                          >
+                            <BookOpen className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

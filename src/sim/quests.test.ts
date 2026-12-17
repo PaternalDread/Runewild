@@ -47,7 +47,7 @@ describe('M7: Anchor NPCs, Branching Dialogue & 3 Playable Quests', () => {
     const ch = state.characters[state.activeCharacterId];
     expect(ch.carriedGold).toBe(goldBefore + 20);
     expect(ch.factionReputation.valerian_crown).toBe(28); // 25 * 1.1 = 27.5 -> 28
-    expect(ch.factionTokens.valerian_crown).toBe(2);
+    expect(ch.factionTokens.valerian_crown).toBe(5);
     expect(state.world.storyFlags.bren_valeri_seal_claimed).toBe(true);
     expect(state.activeDialogue?.nodeId).toBe('valeri_stipend');
 

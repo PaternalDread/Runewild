@@ -50,14 +50,14 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     expect(advanced).toHaveLength(14);
     expect(STARTER_CLASS_IDS).toHaveLength(6);
     for (const cls of classes) {
-      expect(cls.coreAbilityIds).toHaveLength(4);
+      expect(cls.coreAbilityIds).toHaveLength(6);
       expect(cls.subclasses).toHaveLength(2);
       for (const abId of cls.coreAbilityIds) {
         expect(contentRegistry.abilities.get(abId)).toBeDefined();
       }
       for (const sub of cls.subclasses) {
         expect(sub.unlockClassLevel).toBe(20);
-        expect(sub.abilityIds.length).toBeGreaterThanOrEqual(1);
+        expect(sub.abilityIds).toHaveLength(2);
         for (const abId of sub.abilityIds) {
           expect(contentRegistry.abilities.get(abId)).toBeDefined();
         }
@@ -272,10 +272,11 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     const ch = state.characters[state.activeCharacterId];
     ch.carriedGold = 5000;
 
-    // Equip iron cuirass (metal) and wooden buckler (shield) on Warrior
+    // Equip iron cuirass (metal) and wooden buckler (shield) on Warrior + supply 2 Class Change Runes
     ch.inventory.push(
       { instanceId: 'w_chest', itemId: 'item_iron_cuirass', tier: 'common', quantity: 1 },
-      { instanceId: 'w_shield', itemId: 'item_wooden_buckler', tier: 'common', quantity: 1 }
+      { instanceId: 'w_shield', itemId: 'item_wooden_buckler', tier: 'common', quantity: 1 },
+      { instanceId: 'w_runes', itemId: 'item_class_change_rune', tier: 'rare', quantity: 2 }
     );
     state = dispatchIntent(state, { type: 'EQUIP_ITEM', instanceId: 'w_chest' }, contentRegistry)
       .state;

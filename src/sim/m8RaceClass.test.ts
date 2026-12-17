@@ -303,7 +303,13 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     expect(state.characters[charId].equipment.weapon?.itemId).toBe('item_copper_blade');
     expect(state.characters[charId].equipment.offhand?.itemId).toBe('item_wooden_buckler');
 
-    // Respec Warrior -> Mage (50g)
+    // Respec Warrior -> Mage via Class Master Rune (0g gold fee)
+    addItemToInventory(
+      state.characters[charId].inventory,
+      'item_class_change_rune',
+      1,
+      contentRegistry
+    );
     const goldBefore = state.characters[charId].carriedGold;
     const respecRes = dispatchIntent(state, {
       type: 'RESPEC_CLASS',
@@ -312,7 +318,9 @@ describe('M8: Complete Valeri/Dweorg & Warrior/Mage Kits, Synergies, Subclasses 
     state = respecRes.state;
     const ch = state.characters[charId];
     expect(ch.classId).toBe('mage');
-    expect(ch.carriedGold).toBe(goldBefore - RESPEC_CLASS_GOLD_COST);
+    expect(RESPEC_CLASS_GOLD_COST).toBe(0);
+    expect(ch.carriedGold).toBe(goldBefore);
+    expect(ch.inventory.some((i) => i.itemId === 'item_class_change_rune')).toBe(false);
     expect(ch.classLevels.warrior.level).toBe(20); // Preserved!
     expect(ch.classLevels.mage.level).toBe(1);
     expect(ch.resources.mana).toBe(100);

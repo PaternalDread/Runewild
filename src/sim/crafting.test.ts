@@ -252,11 +252,11 @@ describe('Runewild M4 — Crafting DAG, 4-Tier Chain, Stations, Tools & 7-Tier Q
     expect(state.characters.char_primary.activeTask.durationTicks).toBe(60);
 
     const afterBreak = advanceState(state, 200);
-    expect(afterBreak.state.characters.char_primary.toolBelt.hammer).toBeNull();
+    expect(afterBreak.state.characters.char_primary.toolBelt.hammer).not.toBeNull();
+    expect(afterBreak.state.characters.char_primary.toolBelt.hammer?.durability).toBe(0);
     expect(
       afterBreak.events.some((e) => e.type === 'TOOL_WORN' && e.broken && e.toolType === 'hammer')
     ).toBe(true);
-    expect(afterBreak.state.characters.char_primary.activeTask.kind).toBe('idle');
 
     // Test Workshop Repair (100%) vs Field Kit Repair (partial on fail + full on pass)
     let repairState = createInitialSaveState({ seed: 4005 });

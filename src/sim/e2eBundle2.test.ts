@@ -256,6 +256,7 @@ describe('M12 E2E Integration, Performance Audit & Crash/Save Recovery', () => {
     state.characters[charId].inventory = state.characters[charId].inventory.filter(
       (i) => contentRegistry.items.get(i.itemId)?.kind !== 'consumable'
     );
+    state.settings.autoCastEnabled = false;
     state = dispatchIntent(state, {
       type: 'START_COMBAT',
       regionId: ironcrag.id,
@@ -264,6 +265,7 @@ describe('M12 E2E Integration, Performance Audit & Crash/Save Recovery', () => {
     state.characters[charId].hp = 1;
     const deathStep = advanceState(state, 600, contentRegistry, { isOffline: false });
     state = deathStep.state;
+    state.settings.autoCastEnabled = true;
     expect(
       deathStep.events.some((e) => e.type === 'COMBAT_ENDED' && e.reason === 'death') ||
         (state.characters[charId].combatState?.deaths ?? 0) >= 1

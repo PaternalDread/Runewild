@@ -107,7 +107,7 @@ describe('M10 Portrait Mobile Shell, Infinite Stack Formatting, Crafting DAG Vie
     );
     expect(dagHtml).toContain('Crafting Dependency Tree');
     expect(dagHtml).toContain('This item requires');
-    expect(dagHtml).toContain('Focus Path:');
+    expect(dagHtml).toContain('Select a target item first');
 
     // 3. InventoryBankHubView (displays compact 3.2K stack for 3,209 copper ore)
     const invHubHtml = renderToString(

@@ -36,16 +36,23 @@ import { ASSET_MANIFEST } from '../assets/manifest';
 import { isHapticsSupported, soundEngine, triggerHaptic } from '../audio/soundEngine';
 import { AssetCrest } from './AssetCrest';
 import { EndgameView } from './EndgameView';
+import { InteractiveWorldMap } from './InteractiveWorldMap';
+import { MasterLoreCodex, type CodexNavigationTarget } from './MasterLoreCodex';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
+import type { CodexCategoryId } from '../content/lore/codexUnified';
 import type { SaveMetaIndex } from '../persistence/atomicSave';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatLintIssue, lintContentBundle } from '../registry/linter';
 import { formatTicksDuration } from '../sim/clock';
+import { getFactionRankInfo, getFactionVendorOffers } from '../sim/factions';
+import { ALL_ITEM_TIERS } from '../sim/inventoryRules';
 import { OFFLINE_MAX_TICKS } from '../sim/offlineSummary';
 import type {
   CharacterState,
+  ContentId,
   GameIntent,
+  ItemTierId,
   SaveState,
   SettingsState,
   SimEvent,
@@ -153,254 +160,83 @@ export function OverflowSheetModal({
   );
 }
 
-export function LoreCodexView({ saveState }: { saveState: SaveState }) {
-  const allLore = useMemo(() => contentRegistry.lore.all(), []);
-  const allRaces = useMemo(() => contentRegistry.races.all(), []);
-  const allClasses = useMemo(() => contentRegistry.classes.all(), []);
-  const allEnemies = useMemo(() => contentRegistry.enemies.all(), []);
-  const discoveredSet = useMemo(
-    () => new Set(saveState.account.discoveredLoreIds),
-    [saveState.account.discoveredLoreIds]
-  );
+const NOOP_INTENT: (intent: GameIntent) => void = () => {};
+
+export function LoreCodexView({
+  saveState,
+  activeChar,
+  sendIntent,
+  initialTarget,
+}: {
+  saveState: SaveState;
+  activeChar?: CharacterState;
+  sendIntent?: (intent: GameIntent) => void;
+  initialTarget?: CodexNavigationTarget | null;
+}) {
+  const resolvedChar =
+    activeChar ??
+    saveState.characters[saveState.activeCharacterId] ??
+    Object.values(saveState.characters)[0];
 
   return (
-    <div className="space-y-5">
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <BookOpen className="h-5 w-5 text-[var(--accent-gold)]" />
-          <div>
-            <h2 className="font-display text-lg font-bold">Lore Codex</h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Chronicles of Kaeldrin and The Runewild — the infinite Frontier and fractured
-              ley-lattice beyond the realm&apos;s wards
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[var(--accent-gold)]/35 bg-[var(--bg-elevated)] p-4 space-y-1.5">
-          <div className="font-display text-sm font-bold text-[var(--accent-gold)]">
-            The Runewild Frontier
-          </div>
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Beyond the timber halls of Oakhaven Reach and the iron-ribbed ridges of Ironcrag lies
-            The Runewild: a boundless Frontier where Kaeldrin&apos;s ancient ley-lattice fractured
-            into shifting veins of star-ore, forgotten smelteries, and storm-forged guardians.
-          </p>
-        </div>
-
-        <div className="space-y-2.5">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            Chronicle Entries ({discoveredSet.size}/{allLore.length} Discovered)
-          </h3>
-          {allLore.map((entry) => {
-            const discovered = discoveredSet.has(entry.id);
-            return (
-              <div
-                key={entry.id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-1"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-sm font-bold">
-                    {discovered ? contentRegistry.strings.t(entry.titleKey) : 'Undiscovered Chronicle'}
-                  </span>
-                  <span className="text-[11px] font-mono-num text-[var(--text-secondary)] capitalize">
-                    {entry.category}
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {discovered
-                    ? contentRegistry.strings.t(entry.bodyKey)
-                    : 'Complete regional quests and speak with Anchor NPCs to uncover this entry.'}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Peoples, Disciplines & Bestiary */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
-          <h3 className="font-display text-base font-bold">Peoples &amp; Classes of Kaeldrin</h3>
-          <div className="space-y-2.5">
-            {allRaces.map((r) => (
-              <div
-                key={r.id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex items-start gap-3"
-              >
-                <AssetCrest
-                  imageKey={r.imageKey}
-                  alt={contentRegistry.strings.t(r.nameKey)}
-                  sizeClass="w-10 h-10"
-                />
-                <div className="min-w-0">
-                  <div className="font-display text-sm font-bold">
-                    {contentRegistry.strings.t(r.nameKey)}
-                  </div>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {contentRegistry.strings.t(r.loreKey)}
-                  </p>
-                </div>
-              </div>
-            ))}
-            {allClasses.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex items-start gap-3"
-              >
-                <AssetCrest
-                  imageKey={c.imageKey}
-                  alt={contentRegistry.strings.t(c.nameKey)}
-                  sizeClass="w-10 h-10"
-                />
-                <div className="min-w-0">
-                  <div className="font-display text-sm font-bold">
-                    {contentRegistry.strings.t(c.nameKey)}
-                  </div>
-                  <p className="text-xs text-[var(--text-secondary)] capitalize">
-                    {c.category} discipline · Resources: {c.resources.join(', ')}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
-          <h3 className="font-display text-base font-bold">Bestiary ({allEnemies.length})</h3>
-          <div className="space-y-2">
-            {allEnemies.map((enemy) => (
-              <div
-                key={enemy.id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex items-center gap-3"
-              >
-                <AssetCrest
-                  imageKey={enemy.imageKey}
-                  alt={contentRegistry.strings.t(enemy.nameKey)}
-                  sizeClass="w-10 h-10"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold truncate">
-                    {contentRegistry.strings.t(enemy.nameKey)}
-                  </div>
-                  <div className="text-[11px] font-mono-num text-[var(--text-secondary)] capitalize">
-                    Lv {enemy.level} · {enemy.maxHp} HP · {enemy.combatStyle} · {enemy.tier}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-    </div>
+    <MasterLoreCodex
+      saveState={saveState}
+      activeChar={resolvedChar}
+      sendIntent={sendIntent ?? NOOP_INTENT}
+      initialTarget={initialTarget}
+    />
   );
 }
 
 export function WorldMapView({
+  saveState,
   activeChar,
+  sendIntent,
   onTravelToCombat,
+  onOpenInCodex,
 }: {
+  saveState: SaveState;
   activeChar: CharacterState;
-  onTravelToCombat: () => void;
+  sendIntent: (intent: GameIntent) => void;
+  onTravelToCombat: (regionId?: ContentId) => void;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }) {
-  const allRegions = useMemo(() => contentRegistry.regions.all(), []);
-
   return (
-    <div className="space-y-5">
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Compass className="h-5 w-5 text-[var(--accent-gold)]" />
-          <div>
-            <h2 className="font-display text-lg font-bold">World Map</h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Chart safe holdings in Kaeldrin and perilous frontiers bordering The Runewild
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {allRegions.map((reg) => {
-            const isSafe = reg.safetyProfile === 'safe';
-            const isHere = activeChar.currentRegionId === reg.id;
-            return (
-              <div
-                key={reg.id}
-                className={`rounded-2xl border p-4 space-y-3 flex flex-col justify-between ${
-                  isHere
-                    ? 'border-[var(--accent-gold)] bg-[var(--bg-elevated)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
-                }`}
-              >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-display text-base font-bold flex items-center gap-1.5">
-                        {isSafe ? (
-                          <Shield className="h-4 w-4 text-emerald-400 shrink-0" />
-                        ) : (
-                          <Flame className="h-4 w-4 text-amber-400 shrink-0" />
-                        )}
-                        {contentRegistry.strings.t(reg.nameKey)}
-                      </div>
-                      <div className="text-xs font-mono-num text-[var(--text-secondary)]">
-                        Lv {reg.levelBand[0]}–{reg.levelBand[1]} · {reg.xpMult}x XP · {reg.lootMult}x Loot
-                      </div>
-                    </div>
-                    <span
-                      className={`text-[11px] font-mono-num uppercase font-bold ${
-                        isSafe ? 'text-emerald-400' : 'text-red-300'
-                      }`}
-                    >
-                      {reg.safetyProfile}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed capitalize">
-                    {reg.layer} region · {reg.biome.replace(/_/g, ' ')} biome
-                  </p>
-
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    {isSafe
-                      ? 'Safe Zone: zero death penalty; carried items, gold, and levels are protected.'
-                      : 'Perilous Zone: online allows Catastrophic death; offline blocks Catastrophic and shifts rolled severity down 1 step (floored at Minor).'}
-                  </div>
-
-                  <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
-                    Foes: {reg.enemyIds.length} · Dungeons: {reg.dungeonIds.length}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onTravelToCombat}
-                  className="w-full min-h-[44px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5"
-                >
-                  <Swords className="h-4 w-4" />
-                  {isHere ? 'Open Local Hunting Grounds' : 'Travel to Combat'}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-    </div>
+    <InteractiveWorldMap
+      saveState={saveState}
+      activeChar={activeChar}
+      sendIntent={sendIntent}
+      onTravelToCombat={onTravelToCombat}
+      onOpenInCodex={
+        onOpenInCodex
+          ? (entryId, category) =>
+              onOpenInCodex(entryId, category as CodexCategoryId | undefined)
+          : undefined
+      }
+    />
   );
 }
 
-export function FactionsView({ activeChar }: { activeChar: CharacterState }) {
-  const crownRep = activeChar.factionReputation.valerian_crown ?? 0;
-  const crownTokens = activeChar.factionTokens.valerian_crown ?? 0;
+export function FactionsView({
+  activeChar,
+  sendIntent,
+  onOpenInCodex,
+}: {
+  activeChar: CharacterState;
+  sendIntent: (intent: GameIntent) => void;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
+}) {
+  const allFactions = useMemo(() => contentRegistry.factions.all(), []);
+  const [selectedFactionId, setSelectedFactionId] = useState<ContentId>(
+    allFactions[0]?.id ?? 'valerian_crown'
+  );
+  const selectedFaction =
+    allFactions.find((f) => f.id === selectedFactionId) ?? allFactions[0];
 
-  const ranks = [
-    { name: 'Stranger', minRep: 0, perk: 'Standard outfitter stock & quest access' },
-    { name: 'Recognized', minRep: 100, perk: 'Oakhaven Outfitter Guild Favor unlocked' },
-    { name: 'Allied', minRep: 350, perk: 'Rotating rare supply discounts & iron charters' },
-    { name: 'Sworn Champion', minRep: 750, perk: 'Frontier expedition contracts in The Runewild' },
-  ];
-
-  const currentRank =
-    [...ranks].reverse().find((r) => crownRep >= r.minRep) ?? ranks[0];
-  const nextRank = ranks.find((r) => crownRep < r.minRep);
+  const selectedRep = selectedFaction ? activeChar.factionReputation[selectedFaction.id] ?? 0 : 0;
+  const selectedTokens = selectedFaction ? activeChar.factionTokens[selectedFaction.id] ?? 0 : 0;
+  const rankInfo = selectedFaction ? getFactionRankInfo(selectedFaction, selectedRep) : null;
+  const vendorOffers = selectedFaction ? getFactionVendorOffers(selectedFaction.id) : [];
 
   return (
     <div className="space-y-5">
@@ -408,80 +244,208 @@ export function FactionsView({ activeChar }: { activeChar: CharacterState }) {
         <div className="flex items-center gap-2">
           <Shield className="h-5 w-5 text-[var(--accent-gold)]" />
           <div>
-            <h2 className="font-display text-lg font-bold">Factions &amp; Standing</h2>
+            <h2 className="font-display text-lg font-bold">
+              Factions &amp; Standing ({allFactions.length})
+            </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Reputation and Faction Tokens are tracked per character ({activeChar.name})
+              Reputation, diplomatic ties, and Faction Vendors tracked per character ({activeChar.name})
             </p>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-base font-bold">The Valerian Crown</h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Stewards of Oakhaven Reach and guardians of the Kaeldrin trade roads
-              </p>
-            </div>
-            <div className="flex items-center gap-4 text-xs font-mono-num">
-              <span>
-                Rank: <strong className="text-[var(--accent-gold)]">{currentRank.name}</strong>
-              </span>
-              <span>
-                Rep: <strong>{crownRep}</strong>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Coins className="h-3.5 w-3.5 text-emerald-400" />
-                Tokens: <strong className="text-emerald-400">{crownTokens}</strong>
-              </span>
-            </div>
-          </div>
-
-          {nextRank && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] font-mono-num text-[var(--text-secondary)]">
-                <span>Next Rank: {nextRank.name}</span>
-                <span>
-                  {crownRep} / {nextRank.minRep}
-                </span>
-              </div>
-              <div className="h-2 w-full rounded-full bg-black/25 overflow-hidden">
-                <div
-                  className="h-full bg-[var(--accent-gold)] origin-left"
-                  style={{ transform: `scaleX(${Math.min(1, crownRep / nextRank.minRep)})` }}
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
-            {ranks.map((r) => {
-              const achieved = crownRep >= r.minRep;
-              return (
-                <div
-                  key={r.name}
-                  className={`rounded-xl border p-3 space-y-1 ${
-                    achieved
-                      ? 'border-emerald-500/35 bg-emerald-500/8'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] opacity-70'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>{r.name}</span>
-                    <span className="font-mono-num text-[11px]">
-                      {achieved ? 'Reached' : `${r.minRep} Rep`}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--text-secondary)]">{r.perk}</p>
+        {/* All 10 Factions Selector Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          {allFactions.map((fac) => {
+            const rep = activeChar.factionReputation[fac.id] ?? 0;
+            const tokens = activeChar.factionTokens[fac.id] ?? 0;
+            const rInfo = getFactionRankInfo(fac, rep);
+            const active = selectedFaction?.id === fac.id;
+            return (
+              <button
+                key={fac.id}
+                type="button"
+                onClick={() => setSelectedFactionId(fac.id)}
+                className={`rounded-xl border p-2.5 text-left space-y-1 transition-colors ${
+                  active
+                    ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/12'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/50'
+                }`}
+              >
+                <div className="text-xs font-display font-bold truncate">
+                  {contentRegistry.strings.t(fac.nameKey)}
                 </div>
-              );
-            })}
-          </div>
+                <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                  Rank {rInfo.rank} · {rep} Rep · {tokens} Tkn
+                </div>
+              </button>
+            );
+          })}
         </div>
+
+        {/* Selected Faction Detail + Relationships + Vendor */}
+        {selectedFaction && rankInfo && (
+          <div className="rounded-2xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-4 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold">
+                  {contentRegistry.strings.t(selectedFaction.nameKey)}
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {contentRegistry.strings.t(selectedFaction.philosophyKey)}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono-num">
+                <span>
+                  Rank {rankInfo.rank}:{' '}
+                  <strong className="text-[var(--accent-gold)]">
+                    {contentRegistry.strings.t(rankInfo.nameKey)}
+                  </strong>
+                </span>
+                <span>
+                  Rep: <strong>{selectedRep}</strong>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Coins className="h-3.5 w-3.5 text-emerald-400" />
+                  Tokens: <strong className="text-emerald-400">{selectedTokens}</strong>
+                </span>
+                {onOpenInCodex && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInCodex(selectedFaction.id, 'regions_factions')}
+                    className="min-h-[30px] px-2.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <BookOpen className="h-3 w-3" />
+                    Open in Codex
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {rankInfo.nextThreshold !== undefined && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-mono-num text-[var(--text-secondary)]">
+                  <span>Next Rank Progress</span>
+                  <span>
+                    {selectedRep} / {rankInfo.nextThreshold}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-black/25 overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--accent-gold)] origin-left"
+                    style={{
+                      transform: `scaleX(${Math.min(1, Math.max(0, selectedRep / Math.max(1, rankInfo.nextThreshold)))})`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Diplomatic Relationships */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Diplomatic Ties
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                {allFactions
+                  .filter((other) => other.id !== selectedFaction.id)
+                  .map((other) => {
+                    const rel = selectedFaction.relationships[other.id] ?? 'neutral';
+                    const relStyle =
+                      rel === 'ally'
+                        ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300'
+                        : rel === 'war'
+                          ? 'border-rose-600/60 bg-rose-600/15 text-rose-300'
+                          : rel === 'hostile'
+                            ? 'border-red-500/45 bg-red-500/12 text-red-300'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]';
+                    return (
+                      <span key={other.id} className={`px-2 py-0.5 rounded border capitalize ${relStyle}`}>
+                        {contentRegistry.strings.t(other.nameKey)}: {rel}
+                      </span>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {/* Faction Vendor Catalog */}
+            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Faction Quartermaster ({vendorOffers.length} Offers)
+              </div>
+              {selectedFaction.disposition === 'hostile_all' ? (
+                <p className="text-xs text-red-300">
+                  This faction is permanently hostile to all settled holds and maintains no open vendor.
+                </p>
+              ) : vendorOffers.length === 0 ? (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  No vendor offers currently listed for this faction.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {vendorOffers.map((offer) => {
+                    const itemDef = contentRegistry.items.get(offer.itemId);
+                    const meetsRank = rankInfo.rank >= offer.minRank;
+                    const canAfford = meetsRank && selectedTokens >= offer.tokenCost;
+                    return (
+                      <div
+                        key={`${offer.factionId}_${offer.itemId}`}
+                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">
+                            {itemDef ? contentRegistry.strings.t(itemDef.nameKey) : offer.itemId}
+                          </div>
+                          <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                            Rank {offer.minRank}+ · {offer.tokenCost} Tokens · [{offer.tier}]
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() =>
+                            sendIntent({
+                              type: 'BUY_FACTION_VENDOR_ITEM',
+                              factionId: selectedFaction.id,
+                              itemId: offer.itemId,
+                            })
+                          }
+                          className="min-h-[32px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          {meetsRank ? `Buy (${offer.tokenCost})` : `Rank ${offer.minRank}`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
 }
+
+type AchievementCategoryTab =
+  | 'all'
+  | 'combat'
+  | 'gathering'
+  | 'crafting'
+  | 'exploration'
+  | 'progression'
+  | 'endgame'
+  | 'collection';
+
+const ACHIEVEMENT_CATEGORIES: { id: AchievementCategoryTab; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'combat', label: 'Combat' },
+  { id: 'gathering', label: 'Gathering' },
+  { id: 'crafting', label: 'Crafting' },
+  { id: 'exploration', label: 'Exploration' },
+  { id: 'progression', label: 'Progression' },
+  { id: 'endgame', label: 'Endgame' },
+  { id: 'collection', label: 'Collection' },
+];
 
 export function AchievementsView({
   saveState,
@@ -490,29 +454,143 @@ export function AchievementsView({
   saveState: SaveState;
   activeChar: CharacterState;
 }) {
+  const [categoryTab, setCategoryTab] = useState<AchievementCategoryTab>('all');
   const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const allQuests = useMemo(() => contentRegistry.quests.all(), []);
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
+  const allRegions = useMemo(() => contentRegistry.regions.all(), []);
+  const allLore = useMemo(() => contentRegistry.lore.all(), []);
 
-  const milestoneItems = useMemo(() => {
-    const list: { id: string; title: string; subtitle: string; done: boolean }[] = [];
+  const allEntries = useMemo(() => {
+    const list: {
+      id: string;
+      category: Exclude<AchievementCategoryTab, 'all'>;
+      title: string;
+      subtitle: string;
+      done: boolean;
+    }[] = [];
+
     for (const sk of allSkills) {
       const lv = activeChar.skills[sk.id]?.level ?? 1;
+      const cat: Exclude<AchievementCategoryTab, 'all'> =
+        sk.category === 'gathering'
+          ? 'gathering'
+          : sk.category === 'processing'
+            ? 'crafting'
+            : sk.category === 'combat'
+              ? 'combat'
+              : 'progression';
       for (const mId of sk.milestoneIds) {
         const m = contentRegistry.milestones.get(mId);
         if (!m) continue;
         list.push({
           id: m.id,
+          category: cat,
           title: `${contentRegistry.strings.t(sk.nameKey)} Lv ${m.level}`,
           subtitle: contentRegistry.strings.t(m.nameKey),
           done: lv >= m.level,
         });
       }
     }
-    return list;
-  }, [allSkills, activeChar.skills]);
 
-  const completedMilestones = milestoneItems.filter((m) => m.done).length;
+    const discoveredRegions = saveState.world.discoveredRegionIds ?? [];
+    // Exploration achievements
+    list.push({
+      id: 'ach_explore_regions_3',
+      category: 'exploration',
+      title: 'Cartographer of Kaeldrin',
+      subtitle: `Discover 3 regions (${discoveredRegions.length}/${allRegions.length})`,
+      done: discoveredRegions.length >= 3,
+    });
+    list.push({
+      id: 'ach_explore_regions_all',
+      category: 'exploration',
+      title: 'Master of the Anchor',
+      subtitle: `Discover all ${allRegions.length} Anchor & frontier regions`,
+      done: discoveredRegions.length >= allRegions.length,
+    });
+    list.push({
+      id: 'ach_quests_5',
+      category: 'exploration',
+      title: 'Sworn Envoy',
+      subtitle: `Complete 5 quests (${activeChar.completedQuestIds.length}/${allQuests.length})`,
+      done: activeChar.completedQuestIds.length >= 5,
+    });
+
+    // Collection achievements
+    list.push({
+      id: 'ach_lore_10',
+      category: 'collection',
+      title: 'Keeper of Chronicles',
+      subtitle: `Discover 10 Lore Codex entries (${saveState.account.discoveredLoreIds.length}/${allLore.length})`,
+      done: saveState.account.discoveredLoreIds.length >= 10,
+    });
+    list.push({
+      id: 'ach_stations_3',
+      category: 'collection',
+      title: 'Master Builder',
+      subtitle: `Construct 3 Workshop Stations`,
+      done:
+        allStations.filter((s) => (saveState.account.workshopStations[s.id] ?? 0) > 0).length >= 3,
+    });
+    list.push({
+      id: 'ach_classes_5',
+      category: 'collection',
+      title: 'Pathfinder',
+      subtitle: `Unlock 5 Classes (${saveState.account.unlockedClassIds.length}/20)`,
+      done: saveState.account.unlockedClassIds.length >= 5,
+    });
+
+    // Endgame achievements
+    list.push({
+      id: 'ach_endgame_prestige',
+      category: 'endgame',
+      title: 'First Rebirth',
+      subtitle: 'Complete your first Prestige Rebirth',
+      done: (activeChar.prestigeCount ?? 0) >= 1,
+    });
+    list.push({
+      id: 'ach_endgame_wt2',
+      category: 'endgame',
+      title: 'World Tier II',
+      subtitle: 'Unlock World Tier II or higher',
+      done: (saveState.account.highestWorldTierUnlocked ?? 1) >= 2,
+    });
+    list.push({
+      id: 'ach_endgame_anchor_spine',
+      category: 'endgame',
+      title: 'Convergence of the Anchor',
+      subtitle: 'Complete The Convergence of Kaeldrin questline',
+      done: Boolean(saveState.world.storyFlags.anchor_spine_complete),
+    });
+
+    return list;
+  }, [
+    allSkills,
+    activeChar.skills,
+    activeChar.completedQuestIds.length,
+    activeChar.prestigeCount,
+    allQuests.length,
+    allRegions.length,
+    allLore.length,
+    allStations,
+    saveState.world.discoveredRegionIds,
+    saveState.world.storyFlags.anchor_spine_complete,
+    saveState.account.discoveredLoreIds.length,
+    saveState.account.workshopStations,
+    saveState.account.unlockedClassIds.length,
+    saveState.account.highestWorldTierUnlocked,
+  ]);
+
+  const filteredEntries = useMemo(
+    () =>
+      categoryTab === 'all'
+        ? allEntries
+        : allEntries.filter((e) => e.category === categoryTab),
+    [allEntries, categoryTab]
+  );
+
+  const completedTotal = allEntries.filter((m) => m.done).length;
   const builtStations = allStations.filter(
     (s) => (saveState.account.workshopStations[s.id] ?? 0) > 0
   ).length;
@@ -525,7 +603,7 @@ export function AchievementsView({
           <div>
             <h2 className="font-display text-lg font-bold">Achievements &amp; Milestones</h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Track skill breakthroughs, account automations, quests, and workshop construction
+              Organized across Combat, Gathering, Crafting, Exploration, Progression, Endgame &amp; Collection
             </p>
           </div>
         </div>
@@ -533,8 +611,8 @@ export function AchievementsView({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {[
             {
-              label: 'Skill Milestones',
-              value: `${completedMilestones}/${milestoneItems.length}`,
+              label: 'Completed',
+              value: `${completedTotal}/${allEntries.length}`,
             },
             {
               label: 'Quests Completed',
@@ -545,8 +623,8 @@ export function AchievementsView({
               value: `${builtStations}/${allStations.length}`,
             },
             {
-              label: 'Automations',
-              value: `${saveState.account.unlockedAutomationIds.length}/2`,
+              label: 'Lore Discovered',
+              value: `${saveState.account.discoveredLoreIds.length}/${allLore.length}`,
             },
           ].map((stat) => (
             <div
@@ -561,19 +639,55 @@ export function AchievementsView({
           ))}
         </div>
 
+        {/* Category Filter Tabs (Req #10) */}
+        <div
+          role="tablist"
+          aria-label="Achievement Categories"
+          className="flex flex-wrap gap-1.5"
+        >
+          {ACHIEVEMENT_CATEGORIES.map((cat) => {
+            const count =
+              cat.id === 'all'
+                ? allEntries.length
+                : allEntries.filter((e) => e.category === cat.id).length;
+            const doneCount =
+              cat.id === 'all'
+                ? completedTotal
+                : allEntries.filter((e) => e.category === cat.id && e.done).length;
+            const active = categoryTab === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setCategoryTab(cat.id)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                  active
+                    ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {cat.label} ({doneCount}/{count})
+              </button>
+            );
+          })}
+        </div>
+
         <div className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
             <Award className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-            Skill Milestone Ledger
+            {ACHIEVEMENT_CATEGORIES.find((c) => c.id === categoryTab)?.label} Ledger (
+            {filteredEntries.length})
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {milestoneItems.map((m) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[460px] overflow-y-auto pr-1">
+            {filteredEntries.map((m) => (
               <div
                 key={m.id}
                 className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
                   m.done
                     ? 'border-emerald-500/40 bg-emerald-500/10'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] opacity-70'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] opacity-75'
                 }`}
               >
                 <div className="min-w-0">
@@ -635,9 +749,18 @@ export function SettingsView({
   const [confirmingImport, setConfirmingImport] = useState(false);
   const [exportPreview, setExportPreview] = useState('');
   const [devToolsOpen, setDevToolsOpen] = useState(false);
+  const [devSpawnItemId, setDevSpawnItemId] = useState<ContentId>('item_class_change_rune');
+  const [devSpawnTier, setDevSpawnTier] = useState<ItemTierId>('common');
+  const [devSpawnQty, setDevSpawnQty] = useState<string>('5');
+  const [devSkillId, setDevSkillId] = useState<ContentId>('woodcutting');
+  const [devSkillLevel, setDevSkillLevel] = useState<string>('25');
+  const [devAllSkillsLevel, setDevAllSkillsLevel] = useState<string>('50');
 
+  const allItems = useMemo(() => contentRegistry.items.all(), []);
+  const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const settings = saveState.settings;
   const hapticsSupported = isHapticsSupported();
+  const simSpeed = Math.max(1, Math.min(20, Math.floor(settings.simSpeedMultiplier ?? 1)));
 
   const patchSettings = (patch: Partial<SettingsState>) => {
     sendIntent({ type: 'UPDATE_SETTINGS', patch });
@@ -1178,6 +1301,160 @@ export function SettingsView({
 
         {devToolsOpen && (
           <div className="p-4 sm:p-5 border-t border-[var(--border-hairline)] space-y-4">
+            {/* Dev Simulation Speed Slider (1x - 20x — Req #15) */}
+            <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[var(--accent-gold)]">
+                  Simulation Speed Multiplier (1× – 20×)
+                </span>
+                <div className="flex items-center gap-2 font-mono-num">
+                  <strong className="text-sm text-[var(--accent-gold)]">{simSpeed}×</strong>
+                  <button
+                    type="button"
+                    onClick={() => sendIntent({ type: 'SET_SIM_SPEED', multiplier: 1 })}
+                    className="min-h-[28px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px]"
+                  >
+                    Reset 1×
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label="Simulation Speed Multiplier"
+                min={1}
+                max={20}
+                step={1}
+                value={simSpeed}
+                onChange={(e) =>
+                  sendIntent({ type: 'SET_SIM_SPEED', multiplier: Number(e.target.value) })
+                }
+                className="w-full accent-[var(--accent-gold)]"
+              />
+            </div>
+
+            {/* Dev Spawn Item & Set Skill Level Cheats (Req #15) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 text-xs">
+                <div className="font-semibold text-[var(--text-secondary)]">
+                  Spawn Item Cheat (Direct to Bag / Overflow)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    aria-label="Dev spawn item"
+                    value={devSpawnItemId}
+                    onChange={(e) => setDevSpawnItemId(e.target.value)}
+                    className="flex-1 min-w-[140px] min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs"
+                  >
+                    {allItems.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {contentRegistry.strings.t(it.nameKey)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Dev spawn tier"
+                    value={devSpawnTier}
+                    onChange={(e) => setDevSpawnTier(e.target.value as ItemTierId)}
+                    className="min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs capitalize"
+                  >
+                    {ALL_ITEM_TIERS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    aria-label="Dev spawn quantity"
+                    value={devSpawnQty}
+                    onChange={(e) => setDevSpawnQty(e.target.value)}
+                    className="w-20 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendIntent({
+                        type: 'DEV_SPAWN_ITEM',
+                        itemId: devSpawnItemId,
+                        tier: devSpawnTier,
+                        quantity: Math.max(1, Math.floor(Number(devSpawnQty) || 1)),
+                      })
+                    }
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
+                  >
+                    Spawn
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 text-xs">
+                <div className="font-semibold text-[var(--text-secondary)]">
+                  Set Skill Level Cheats (1–120)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    aria-label="Dev target skill"
+                    value={devSkillId}
+                    onChange={(e) => setDevSkillId(e.target.value)}
+                    className="flex-1 min-w-[130px] min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs"
+                  >
+                    {allSkills.map((sk) => (
+                      <option key={sk.id} value={sk.id}>
+                        {contentRegistry.strings.t(sk.nameKey)}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    aria-label="Dev skill level"
+                    value={devSkillLevel}
+                    onChange={(e) => setDevSkillLevel(e.target.value)}
+                    className="w-18 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendIntent({
+                        type: 'DEV_SET_SKILL_LEVEL',
+                        skillId: devSkillId,
+                        level: Math.max(1, Math.min(120, Math.floor(Number(devSkillLevel) || 1))),
+                      })
+                    }
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
+                  >
+                    Set Skill
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
+                  <span className="text-[11px] text-[var(--text-secondary)]">All 150 Skills:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    aria-label="Dev all skills level"
+                    value={devAllSkillsLevel}
+                    onChange={(e) => setDevAllSkillsLevel(e.target.value)}
+                    className="w-18 min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-mono-num"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendIntent({
+                        type: 'DEV_SET_ALL_SKILLS_LEVEL',
+                        level: Math.max(1, Math.min(120, Math.floor(Number(devAllSkillsLevel) || 1))),
+                      })
+                    }
+                    className="min-h-[32px] px-3 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] font-bold"
+                  >
+                    Set All Skills
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {/* Simulation Stepping & Offline Fast-Forward */}
             <div className="space-y-2">
               <div className="text-xs font-semibold text-[var(--text-secondary)]">
@@ -1343,6 +1620,9 @@ export function OverflowScreenRenderer({
   eventLog,
   onJumpToOutfitter,
   onJumpToCombat,
+  onGoToQuestTarget,
+  codexTarget,
+  onOpenInCodex,
 }: {
   route: OverflowRoute;
   saveState: SaveState;
@@ -1363,7 +1643,10 @@ export function OverflowScreenRenderer({
   onNewSave: () => void;
   eventLog: SimEvent[];
   onJumpToOutfitter: () => void;
-  onJumpToCombat: () => void;
+  onJumpToCombat: (regionId?: ContentId) => void;
+  onGoToQuestTarget?: (questId: ContentId, objectiveId: ContentId) => void;
+  codexTarget?: CodexNavigationTarget | null;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }) {
   if (route === 'endgame') {
     return (
@@ -1371,7 +1654,7 @@ export function OverflowScreenRenderer({
         saveState={saveState}
         activeChar={activeChar}
         sendIntent={sendIntent}
-        onJumpToCombat={onJumpToCombat}
+        onJumpToCombat={() => onJumpToCombat()}
       />
     );
   }
@@ -1382,17 +1665,39 @@ export function OverflowScreenRenderer({
         activeChar={activeChar}
         sendIntent={sendIntent}
         onJumpToOutfitter={onJumpToOutfitter}
+        onGoToQuestTarget={onGoToQuestTarget}
       />
     );
   }
   if (route === 'lore') {
-    return <LoreCodexView saveState={saveState} />;
+    return (
+      <LoreCodexView
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+        initialTarget={codexTarget}
+      />
+    );
   }
   if (route === 'map') {
-    return <WorldMapView activeChar={activeChar} onTravelToCombat={onJumpToCombat} />;
+    return (
+      <WorldMapView
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+        onTravelToCombat={onJumpToCombat}
+        onOpenInCodex={onOpenInCodex}
+      />
+    );
   }
   if (route === 'factions') {
-    return <FactionsView activeChar={activeChar} />;
+    return (
+      <FactionsView
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+        onOpenInCodex={onOpenInCodex}
+      />
+    );
   }
   if (route === 'achievements') {
     return <AchievementsView saveState={saveState} activeChar={activeChar} />;

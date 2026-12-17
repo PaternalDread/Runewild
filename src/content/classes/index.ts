@@ -1,5 +1,9 @@
 import type { ClassDef } from '../../types/schema';
 import { PART3A_CLASSES } from './part3aClasses';
+import {
+  PART4A_EXTRA_CORE_BY_CLASS,
+  PART4A_EXTRA_SUBCLASS_ABILITY,
+} from '../combat/part4aAbilities';
 
 export const CLASSES: ClassDef[] = [
   {
@@ -24,6 +28,7 @@ export const CLASSES: ClassDef[] = [
       'ab_warrior_shield_bash',
       'ab_warrior_battle_cry',
       'ab_warrior_second_wind',
+      ...PART4A_EXTRA_CORE_BY_CLASS.warrior,
     ],
     subclasses: [
       {
@@ -32,7 +37,7 @@ export const CLASSES: ClassDef[] = [
         nameKey: 'subclass.vanguard.name',
         descriptionKey: 'subclass.vanguard.desc',
         unlockClassLevel: 20,
-        abilityIds: ['ab_vanguard_bulwark'],
+        abilityIds: ['ab_vanguard_bulwark', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_vanguard],
         passiveModifiers: [
           { stat: 'armor', op: 'add', value: 12 },
           { stat: 'blockPct', op: 'add', value: 8 },
@@ -44,7 +49,7 @@ export const CLASSES: ClassDef[] = [
         nameKey: 'subclass.executioner.name',
         descriptionKey: 'subclass.executioner.desc',
         unlockClassLevel: 20,
-        abilityIds: ['ab_executioner_guillotine'],
+        abilityIds: ['ab_executioner_guillotine', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_executioner],
         passiveModifiers: [
           { stat: 'critChancePct', op: 'add', value: 6 },
           { stat: 'critDamageMult', op: 'add', value: 0.25 },
@@ -84,6 +89,7 @@ export const CLASSES: ClassDef[] = [
       'ab_mage_ember_burn',
       'ab_mage_frost_ward',
       'ab_mage_ley_mend',
+      ...PART4A_EXTRA_CORE_BY_CLASS.mage,
     ],
     subclasses: [
       {
@@ -92,7 +98,7 @@ export const CLASSES: ClassDef[] = [
         nameKey: 'subclass.pyromancer.name',
         descriptionKey: 'subclass.pyromancer.desc',
         unlockClassLevel: 20,
-        abilityIds: ['ab_pyromancer_cinder_nova'],
+        abilityIds: ['ab_pyromancer_cinder_nova', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_pyromancer],
         passiveModifiers: [
           { stat: 'magicPower', op: 'add', value: 12 },
           { stat: 'critDamageMult', op: 'add', value: 0.25 },
@@ -104,7 +110,7 @@ export const CLASSES: ClassDef[] = [
         nameKey: 'subclass.arcanist.name',
         descriptionKey: 'subclass.arcanist.desc',
         unlockClassLevel: 20,
-        abilityIds: ['ab_arcanist_ley_surge'],
+        abilityIds: ['ab_arcanist_ley_surge', PART4A_EXTRA_SUBCLASS_ABILITY.subclass_arcanist],
         passiveModifiers: [
           { stat: 'cooldownReductionPct', op: 'add', value: 10 },
           { stat: 'arcaneResist', op: 'add', value: 15 },

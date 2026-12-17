@@ -173,14 +173,16 @@ export function computeSkillBonusesInto(
     }
   }
 
-  // Equipped unbroken tool speed + fail-reduction bonuses (zero-allocation)
+  // Equipped tool speed + fail-reduction bonuses (zero-allocation; 0-durability tools suffer -99% penalty)
   let toolTier = 0;
   if (toolType) {
     const toolDef = findEquippedToolDef(character, toolType, registry);
     if (toolDef) {
-      toolTier = toolDef.tier;
-      speedPct += toolDef.speedBonusPct;
-      failReductionPct += toolDef.failReductionPct;
+      const equippedInst = character.toolBelt[toolType];
+      const durMult = equippedInst && (equippedInst.durability ?? 0) <= 0 ? 0.01 : 1;
+      toolTier = toolDef.tier * durMult;
+      speedPct += toolDef.speedBonusPct * durMult;
+      failReductionPct += toolDef.failReductionPct * durMult;
     }
   }
 
@@ -446,6 +448,163 @@ export function consumeInventoryInputs(
     if (inventory[i].quantity <= 0) {
       inventory.splice(i, 1);
     }
+  }
+  return true;
+}
+
+export function countCombinedItemQty(
+  inventory: readonly ItemInstance[],
+  bankItems: readonly ItemInstance[] | undefined,
+  itemId: ContentId
+): number {
+  let total = 0;
+  for (let i = 0; i < inventory.length; i++) {
+    if (inventory[i].itemId === itemId) total += inventory[i].quantity;
+  }
+  if (bankItems) {
+    for (let i = 0; i < bankItems.length; i++) {
+      if (bankItems[i].itemId === itemId) total += bankItems[i].quantity;
+    }
+  }
+  return total;
+}
+
+export function hasCombinedInputs(
+  inventory: readonly ItemInstance[],
+  bankItems: readonly ItemInstance[] | undefined,
+  inputs: readonly { itemId: ContentId; quantity: number }[]
+): boolean {
+  const inputLen = inputs.length;
+  if (inputLen === 0) return true;
+  if (!bankItems || bankItems.length === 0) {
+    return hasInventoryInputs(inventory, inputs);
+  }
+  for (let i = 0; i < inputLen; i++) {
+    const req = inputs[i];
+    if (countCombinedItemQty(inventory, bankItems, req.itemId) < req.quantity) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function consumeCombinedInputsWithMeta(
+  inventory: ItemInstance[],
+  bankItems: ItemInstance[] | undefined,
+  inputs: readonly { itemId: ContentId; quantity: number }[],
+  registry: ContentRegistry = contentRegistry,
+  preferHighestTier = true
+): { ok: boolean; avgInputTierRank: number } {
+  if (inputs.length === 0) return { ok: true, avgInputTierRank: 1 };
+  if (!bankItems || bankItems.length === 0) {
+    return consumeInventoryInputsWithMeta(inventory, inputs, registry, preferHighestTier);
+  }
+  if (!hasCombinedInputs(inventory, bankItems, inputs)) {
+    return { ok: false, avgInputTierRank: 1 };
+  }
+
+  let totalRankWeight = 0;
+  let totalConsumed = 0;
+
+  const consumeFromList = (list: ItemInstance[], itemId: ContentId, needed: number): number => {
+    let remaining = needed;
+    if (remaining <= 0) return 0;
+    if (preferHighestTier) {
+      const matchingIndices: number[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].itemId === itemId && list[i].quantity > 0) {
+          matchingIndices.push(i);
+        }
+      }
+      if (matchingIndices.length > 1) {
+        matchingIndices.sort((a, b) => {
+          const rankDiff =
+            getTierRank(list[b].tier, registry) - getTierRank(list[a].tier, registry);
+          return rankDiff !== 0 ? rankDiff : a - b;
+        });
+      }
+      for (let m = 0; m < matchingIndices.length && remaining > 0; m++) {
+        const inst = list[matchingIndices[m]];
+        const take = Math.min(remaining, inst.quantity);
+        if (take > 0) {
+          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          totalConsumed += take;
+          inst.quantity -= take;
+          remaining -= take;
+        }
+      }
+    } else {
+      for (let i = 0; i < list.length && remaining > 0; i++) {
+        const inst = list[i];
+        if (inst.itemId !== itemId || inst.quantity <= 0) continue;
+        const take = Math.min(remaining, inst.quantity);
+        if (take > 0) {
+          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          totalConsumed += take;
+          inst.quantity -= take;
+          remaining -= take;
+        }
+      }
+    }
+    return remaining;
+  };
+
+  for (const req of inputs) {
+    // Consume from carried inventory first, then pull remainder from Shared Bank
+    const remAfterInv = consumeFromList(inventory, req.itemId, req.quantity);
+    if (remAfterInv > 0) {
+      consumeFromList(bankItems, req.itemId, remAfterInv);
+    }
+  }
+
+  for (let i = inventory.length - 1; i >= 0; i--) {
+    if (inventory[i].quantity <= 0) inventory.splice(i, 1);
+  }
+  for (let i = bankItems.length - 1; i >= 0; i--) {
+    if (bankItems[i].quantity <= 0) bankItems.splice(i, 1);
+  }
+
+  return {
+    ok: true,
+    avgInputTierRank: totalConsumed > 0 ? totalRankWeight / totalConsumed : 1,
+  };
+}
+
+export function consumeCombinedInputs(
+  inventory: ItemInstance[],
+  bankItems: ItemInstance[] | undefined,
+  inputs: readonly { itemId: ContentId; quantity: number }[]
+): boolean {
+  if (inputs.length === 0) return true;
+  if (!bankItems || bankItems.length === 0) {
+    return consumeInventoryInputs(inventory, inputs);
+  }
+  if (!hasCombinedInputs(inventory, bankItems, inputs)) return false;
+
+  for (let i = 0; i < inputs.length; i++) {
+    const req = inputs[i];
+    let remaining = req.quantity;
+    for (let j = 0; j < inventory.length && remaining > 0; j++) {
+      const inst = inventory[j];
+      if (inst.itemId !== req.itemId || inst.quantity <= 0) continue;
+      const take = Math.min(remaining, inst.quantity);
+      inst.quantity -= take;
+      remaining -= take;
+    }
+    for (let j = 0; j < bankItems.length && remaining > 0; j++) {
+      const inst = bankItems[j];
+      if (inst.itemId !== req.itemId || inst.quantity <= 0) continue;
+      const take = Math.min(remaining, inst.quantity);
+      inst.quantity -= take;
+      remaining -= take;
+    }
+  }
+
+  for (let i = inventory.length - 1; i >= 0; i--) {
+    if (inventory[i].quantity <= 0) inventory.splice(i, 1);
+  }
+  for (let i = bankItems.length - 1; i >= 0; i--) {
+    if (bankItems[i].quantity <= 0) bankItems.splice(i, 1);
   }
   return true;
 }
@@ -1100,7 +1259,7 @@ function applyToolWearCold(
   const nextDur = Math.max(0, (equippedInst.durability ?? 0) - wearAmount);
   equippedInst.durability = nextDur;
   if (nextDur <= 0) {
-    character.toolBelt[toolType] = null;
+    // Keep broken tool equipped at 0 durability (-99% effectiveness) so it can be repaired, never destroyed
     events.push({
       type: 'TOOL_WORN',
       toolType,
@@ -1481,7 +1640,8 @@ const SNAPSHOT_CYCLE_RESULT_SCRATCH = {
 
 export function isQueueStopMet(
   entry: ActionQueueEntry,
-  character: CharacterState
+  character: CharacterState,
+  bankItems?: readonly ItemInstance[]
 ): QueueStopCondition['type'] | null {
   const cond = entry.stopCondition;
   if (!cond) {
@@ -1496,6 +1656,10 @@ export function isQueueStopMet(
     case 'target_level':
       return (character.skills[cond.skillId]?.level ?? 1) >= cond.targetLevel
         ? 'target_level'
+        : null;
+    case 'target_item_qty':
+      return countCombinedItemQty(character.inventory, bankItems, cond.itemId) >= cond.targetQty
+        ? 'target_item_qty'
         : null;
     case 'resource_exhausted':
       return null;
@@ -1535,7 +1699,8 @@ export function startPassiveFromDef(
   slotIndex: number,
   character: CharacterState,
   account: AccountState,
-  registry: ContentRegistry
+  registry: ContentRegistry,
+  bankItems?: ItemInstance[]
 ) {
   const bonuses = computeSkillBonuses(
     character,
@@ -1554,10 +1719,13 @@ export function startPassiveFromDef(
   const equippedTool = action.toolReq
     ? findEquippedTool(character, action.toolReq.toolType, registry)
     : null;
+  const effectiveToolTier = equippedTool
+    ? equippedTool.toolDef.tier * (equippedTool.isBroken ? 0.01 : 1)
+    : 0;
   const snapshot = createActionSnapshot(
     action,
     effectiveDuration,
-    equippedTool?.toolDef.tier ?? 0,
+    effectiveToolTier,
     registry
   );
   if (passive.mechanicType) {
@@ -1566,7 +1734,7 @@ export function startPassiveFromDef(
   if (passive.mechanicParams) {
     snapshot.mechanicParams = passive.mechanicParams;
   }
-  const hasInputs = consumeInventoryInputs(character.inventory, snapshot.inputs);
+  const hasInputs = consumeCombinedInputs(character.inventory, bankItems, snapshot.inputs);
   return {
     slotIndex,
     passiveId: passive.id,

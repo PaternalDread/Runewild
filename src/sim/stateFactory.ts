@@ -1,14 +1,17 @@
 import { SKILLS } from '../content/skills';
+import { REGIONS } from '../content/regions';
+import { ALL_FACTION_IDS } from '../content/factions';
+import { PART4A_DEFAULT_DISCOVERED_LORE_IDS } from '../content/lore/part4aLore';
 import { createSeedState } from './rng';
 import {
   STARTER_CLASS_IDS,
   getDefaultResourcesForClass,
   getDefaultSlottedAbilitiesForClass,
 } from './raceClass';
-import type { CharacterState, RacialChoiceState, SaveState } from '../types/schema';
+import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.4.0-p3b';
+export const CURRENT_CONTENT_VERSION = '0.6.0-final';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -80,12 +83,8 @@ export function createInitialCharacter(params: {
     })),
     unlockedPassiveSlotCount: sylvaniFreeSlot,
     unlockedPassiveIds: [],
-    factionReputation: {
-      valerian_crown: 0,
-    },
-    factionTokens: {
-      valerian_crown: 0,
-    },
+    factionReputation: Object.fromEntries(ALL_FACTION_IDS.map((fid) => [fid, 0])),
+    factionTokens: Object.fromEntries(ALL_FACTION_IDS.map((fid) => [fid, 0])),
     npcStanding: {},
     activeQuests: {},
     completedQuestIds: [],
@@ -141,9 +140,15 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       unlockedActionIds: [],
       unlockedClassIds: [...STARTER_CLASS_IDS],
       unlockedAchievementIds: [],
-      discoveredLoreIds: [],
+      discoveredLoreIds: ['lore_kaeldrin_anchor', ...PART4A_DEFAULT_DISCOVERED_LORE_IDS],
       discoveredRecipeIds: [],
       collectionProgress: {},
+      codex: {
+        discoveredIds: ['lore_kaeldrin_anchor', ...PART4A_DEFAULT_DISCOVERED_LORE_IDS],
+        unreadIds: [],
+        killCounts: {},
+        pinnedIds: [],
+      },
       activeWorldTier: 1,
       highestWorldTierUnlocked: 1,
       deepestInfiniteDungeonFloor: 0,
@@ -156,11 +161,16 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       nextCombatLogSeq: 0,
     },
     world: {
-      anchorRegionStates: {
-        oakhaven_reach: 'prosperous',
-      },
+      anchorRegionStates: Object.fromEntries(
+        REGIONS.filter((r) => r.layer === 'anchor').map((r) => [
+          r.id,
+          (r.defaultDynamicState ?? 'prosperous') as RegionDynamicState,
+        ])
+      ),
       frontierSeed: seed ^ 0x5f3759df,
       generatedFrontierRegions: {},
+      frontierExpansionCount: 0,
+      frontierUnlocked: false,
       storyFlags: {},
       inWorldDay: 1,
       discoveredRegionIds: ['oakhaven_reach'],
@@ -185,6 +195,8 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       autoDiscardCommonLoot: false,
       autoSellJunkWhenFull: false,
       autoEquipBestGearEnabled: false,
+      autoCastEnabled: true,
+      simSpeedMultiplier: 1,
       notifications: {
         levelUp: true,
         questComplete: true,

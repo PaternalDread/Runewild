@@ -1,4 +1,5 @@
 import type { QuestDef } from '../../types/schema';
+import { PART4A_QUESTS } from './part4aQuests';
 
 export const QUESTS: QuestDef[] = [
   {
@@ -117,4 +118,5 @@ export const QUESTS: QuestDef[] = [
       sunken_smeltery_cleared: true,
     },
   },
+  ...PART4A_QUESTS,
 ];

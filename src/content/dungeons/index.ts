@@ -1,4 +1,60 @@
-import type { DungeonDef } from '../../types/schema';
+import type { ContentId, DungeonDef } from '../../types/schema';
+
+function buildAnchorDungeon(spec: {
+  id: ContentId;
+  regionId: ContentId;
+  recommendedLevel: number;
+  trashEnemyId: ContentId;
+  eliteEnemyId: ContentId;
+  bossEnemyId: ContentId;
+}): DungeonDef {
+  const key = spec.id.replace(/^dungeon_/, '');
+  const entry = `room_${key}_entry`;
+  const left = `room_${key}_vault`;
+  const right = `room_${key}_shrine`;
+  const boss = `room_${key}_boss`;
+  return {
+    id: spec.id,
+    nameKey: `dungeon.${key}.name`,
+    regionId: spec.regionId,
+    recommendedLevel: spec.recommendedLevel,
+    entryRoomId: entry,
+    bossRoomId: boss,
+    rooms: {
+      [entry]: {
+        id: entry,
+        nameKey: `dungeon.${key}.room.entry`,
+        kind: 'combat',
+        enemyIds: [spec.trashEnemyId],
+      },
+      [left]: {
+        id: left,
+        nameKey: `dungeon.${key}.room.vault`,
+        kind: 'elite',
+        enemyIds: [spec.eliteEnemyId],
+        lootTableId: 'lt_dungeon_vault',
+      },
+      [right]: {
+        id: right,
+        nameKey: `dungeon.${key}.room.shrine`,
+        kind: 'rest',
+      },
+      [boss]: {
+        id: boss,
+        nameKey: `dungeon.${key}.room.boss`,
+        kind: 'boss',
+        enemyIds: [spec.bossEnemyId],
+      },
+    },
+    edges: [
+      { fromRoomId: entry, toRoomId: left, labelKey: `dungeon.${key}.edge.vault` },
+      { fromRoomId: entry, toRoomId: right, labelKey: `dungeon.${key}.edge.shrine` },
+      { fromRoomId: left, toRoomId: boss, labelKey: `dungeon.${key}.edge.boss` },
+      { fromRoomId: right, toRoomId: boss, labelKey: `dungeon.${key}.edge.boss` },
+    ],
+    completionRewardTableId: 'lt_anchor_boss',
+  };
+}
 
 export const DUNGEONS: DungeonDef[] = [
   {
@@ -70,4 +126,36 @@ export const DUNGEONS: DungeonDef[] = [
     ],
     completionRewardTableId: 'lt_sunken_smeltery_clear',
   },
+  buildAnchorDungeon({
+    id: 'dungeon_heartwood_hollow',
+    regionId: 'eldrath_canopy',
+    recommendedLevel: 24,
+    trashEnemyId: 'enemy_canopy_stalker',
+    eliteEnemyId: 'enemy_ley_wisp',
+    bossEnemyId: 'boss_thornqueen_sylva',
+  }),
+  buildAnchorDungeon({
+    id: 'dungeon_deepdelve_foundry',
+    regionId: 'khaz_dweorg_hold',
+    recommendedLevel: 36,
+    trashEnemyId: 'enemy_ironcrag_marauder',
+    eliteEnemyId: 'enemy_deep_automaton',
+    bossEnemyId: 'boss_runeforge_colossus',
+  }),
+  buildAnchorDungeon({
+    id: 'dungeon_spore_catacombs',
+    regionId: 'fanghollow',
+    recommendedLevel: 52,
+    trashEnemyId: 'enemy_blight_husk',
+    eliteEnemyId: 'enemy_canopy_stalker',
+    bossEnemyId: 'boss_blight_broodmother',
+  }),
+  buildAnchorDungeon({
+    id: 'dungeon_rift_sanctum',
+    regionId: 'umbra_reach',
+    recommendedLevel: 82,
+    trashEnemyId: 'enemy_umbral_acolyte',
+    eliteEnemyId: 'enemy_obsidian_wyrmling',
+    bossEnemyId: 'boss_void_archon_malrik',
+  }),
 ];

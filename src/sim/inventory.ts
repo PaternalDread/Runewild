@@ -49,7 +49,13 @@ import {
 import { spendGoldFromCarriedThenBank } from './passives';
 import { nextFloatInPlace } from './rng';
 import { computeTradeEconomyBonus } from './mechanics';
-import { addItemToInventory, checkMilestonesForSkill, hasInventoryInputs } from './skills';
+import {
+  addItemToInventory,
+  checkMilestonesForSkill,
+  consumeCombinedInputs,
+  countCombinedItemQty,
+  hasCombinedInputs,
+} from './skills';
 import { createInitialCharacter } from './stateFactory';
 import { applyXpGainInPlace } from './xp';
 
@@ -229,9 +235,6 @@ export function checkEquipEligibility(
   if (itemDef.kind !== 'equipment' || !itemDef.equipSlot) {
     return { canEquip: false, reason: 'Item is not equippable gear.' };
   }
-  if (itemDef.baseDurability > 0 && (inst.durability ?? itemDef.baseDurability) <= 0) {
-    return { canEquip: false, reason: 'Broken gear cannot be equipped until repaired.' };
-  }
   if (itemDef.allowedClassIds && itemDef.allowedClassIds.length > 0) {
     if (!itemDef.allowedClassIds.includes(character.classId)) {
       return {
@@ -358,12 +361,15 @@ export function computeCharacterDerivedStats(
     if (!inst) continue;
     const itemDef = registry.items.get(inst.itemId);
     if (!itemDef) continue;
-    if (inst.maxDurability && inst.maxDurability > 0 && (inst.durability ?? 0) <= 0) {
+    const isBroken = Boolean(
+      inst.maxDurability && inst.maxDurability > 0 && (inst.durability ?? 0) <= 0
+    );
+    if (isBroken) {
       brokenEquippedSlots.push(slot);
-      continue;
     }
     equippedCount += 1;
-    const statMult = registry.itemTiers.get(inst.tier)?.statMult ?? 1;
+    const durMult = isBroken ? 0.01 : 1;
+    const statMult = (registry.itemTiers.get(inst.tier)?.statMult ?? 1) * durMult;
     bonusAttack += Math.round((itemDef.baseStats.attack ?? 0) * statMult);
     bonusStrength += Math.round((itemDef.baseStats.strength ?? 0) * statMult);
     bonusDefense += Math.round((itemDef.baseStats.defense ?? 0) * statMult);
@@ -386,12 +392,13 @@ export function computeCharacterDerivedStats(
   for (const toolType of TOOL_BELT_SLOTS) {
     const info = findEquippedTool(character, toolType, registry);
     if (info) {
+      const durMult = info.isBroken ? 0.01 : 1;
       toolBeltSummary[toolType] = {
         itemId: info.instance.itemId,
         tier: info.instance.tier,
         toolTier: info.toolDef.tier,
-        speedBonusPct: info.toolDef.speedBonusPct,
-        qsBonus: info.toolDef.qsBonus,
+        speedBonusPct: Math.round(info.toolDef.speedBonusPct * durMult * 100) / 100,
+        qsBonus: Math.round(info.toolDef.qsBonus * durMult * 1000) / 1000,
         durability: info.instance.durability ?? info.toolDef.maxDurability,
         maxDurability: info.instance.maxDurability ?? info.toolDef.maxDurability,
       };
@@ -629,11 +636,12 @@ export function repairEquippedItemOnDraft(params: {
   slot: EquipSlotId;
   mode: 'workshop' | 'field_kit';
   character: CharacterState;
+  bankItems?: ItemInstance[];
   rng: RngStateTuple;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { slot, mode, character, rng, registry, events } = params;
+  const { slot, mode, character, bankItems, rng, registry, events } = params;
   const inst = character.equipment[slot];
   if (!inst) return false;
   const itemDef = registry.items.get(inst.itemId);
@@ -642,29 +650,17 @@ export function repairEquippedItemOnDraft(params: {
   const cost = computeRepairCost(itemDef, inst, mode);
   if (cost.needed <= 0) return false;
   if (character.carriedGold < cost.goldCost) return false;
-  if (
-    cost.materialItemId &&
-    cost.materialQty > 0 &&
-    !hasInventoryInputs(character.inventory, [
-      { itemId: cost.materialItemId, quantity: cost.materialQty },
-    ])
-  ) {
+  const matReq =
+    cost.materialItemId && cost.materialQty > 0
+      ? [{ itemId: cost.materialItemId, quantity: cost.materialQty }]
+      : [];
+  if (matReq.length > 0 && !hasCombinedInputs(character.inventory, bankItems, matReq)) {
     return false;
   }
 
   character.carriedGold -= cost.goldCost;
-  if (cost.materialItemId && cost.materialQty > 0) {
-    let rem = cost.materialQty;
-    for (let i = 0; i < character.inventory.length && rem > 0; i++) {
-      const mat = character.inventory[i];
-      if (mat.itemId !== cost.materialItemId) continue;
-      const take = Math.min(rem, mat.quantity);
-      mat.quantity -= take;
-      rem -= take;
-    }
-    for (let i = character.inventory.length - 1; i >= 0; i--) {
-      if (character.inventory[i].quantity <= 0) character.inventory.splice(i, 1);
-    }
+  if (matReq.length > 0) {
+    consumeCombinedInputs(character.inventory, bankItems, matReq);
   }
 
   const maxDur = inst.maxDurability ?? itemDef.baseDurability;
@@ -1289,7 +1285,7 @@ export function completeFirstRunCreationOnDraft(params: {
   state.characters[targetId] = freshChar;
   state.activeCharacterId = targetId;
   state.account.hasCompletedFirstRunCreation = true;
-  state.settings.onboardingCompleted = true;
+  // Leave onboardingCompleted false so the Guided Onboarding Tour auto-launches for new players
 
   events.push({
     type: 'FIRST_RUN_COMPLETED',
@@ -1419,23 +1415,35 @@ export function deleteCharacterOnDraft(params: {
   return true;
 }
 
-export const RESPEC_CLASS_GOLD_COST = 50;
+export const RESPEC_CLASS_GOLD_COST = 0;
+export const CLASS_CHANGE_RUNE_ITEM_ID: ContentId = 'item_class_change_rune';
+
+export function countClassChangeRunes(
+  character: CharacterState,
+  state: SaveState
+): number {
+  return countCombinedItemQty(
+    character.inventory,
+    state.sharedBank.items,
+    CLASS_CHANGE_RUNE_ITEM_ID
+  );
+}
 
 export function respecClassOnDraft(params: {
   state: SaveState;
   character: CharacterState;
   toClassId: ContentId;
+  subclassId?: ContentId;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, character, toClassId, registry, events } = params;
+  const { state, character, toClassId, subclassId, registry, events } = params;
   const fromClassId = character.classId;
   if (!toClassId || toClassId === fromClassId) return false;
   if (!state.account.unlockedClassIds.includes(toClassId)) return false;
 
   const targetClassDef = registry.classes.get(toClassId);
   if (!targetClassDef) return false;
-  if (character.carriedGold < RESPEC_CLASS_GOLD_COST) return false;
 
   // Cannot respec while actively in combat/dungeon
   if (
@@ -1445,7 +1453,13 @@ export function respecClassOnDraft(params: {
     return false;
   }
 
-  character.carriedGold -= RESPEC_CLASS_GOLD_COST;
+  // Require and consume 1 Class Change Rune (carried inventory first, then Shared Bank)
+  const consumed = consumeCombinedInputs(
+    character.inventory,
+    state.sharedBank.items,
+    [{ itemId: CLASS_CHANGE_RUNE_ITEM_ID, quantity: 1 }]
+  );
+  if (!consumed) return false;
 
   // Preserve old class progress & initialize/restore target class progress
   if (!character.classLevels[fromClassId]) {
@@ -1457,13 +1471,24 @@ export function respecClassOnDraft(params: {
 
   character.classId = toClassId;
   const targetLv = character.classLevels[toClassId].level;
+  const requestedSub = subclassId
+    ? targetClassDef.subclasses.find((s) => s.id === subclassId && targetLv >= s.unlockClassLevel)
+    : undefined;
   character.subclassId =
-    targetLv >= (targetClassDef.subclasses[0]?.unlockClassLevel ?? 20)
+    requestedSub?.id ??
+    (targetLv >= (targetClassDef.subclasses[0]?.unlockClassLevel ?? 20)
       ? targetClassDef.subclasses[0]?.id
-      : undefined;
+      : undefined);
 
   character.resources = getDefaultResourcesForClass(toClassId, registry);
   character.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(toClassId, registry);
+  if (character.subclassId) {
+    const subDef = targetClassDef.subclasses.find((s) => s.id === character.subclassId);
+    const subAb = subDef?.abilityIds[0];
+    if (subAb && !character.slottedAbilityIds.includes(subAb)) {
+      character.slottedAbilityIds[3] = subAb;
+    }
+  }
 
   // Safely unequip any gear that violates the new class armor/weapon/shield locks
   const unequippedSlots: string[] = [];
@@ -1509,10 +1534,49 @@ export function respecClassOnDraft(params: {
     characterId: character.id,
     fromClassId,
     toClassId,
-    goldCost: RESPEC_CLASS_GOLD_COST,
+    goldCost: 0,
+    runeConsumed: true,
     unequippedSlots,
   });
   return true;
+}
+
+export function changeSubclassWithRuneOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  subclassId: ContentId;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, subclassId, registry, events } = params;
+  const classDef = registry.classes.get(character.classId);
+  if (!classDef) return false;
+  const sub = classDef.subclasses.find((s) => s.id === subclassId);
+  if (!sub) return false;
+  if (character.subclassId === sub.id) return false;
+  const classLv = character.classLevels[character.classId]?.level ?? 1;
+  if (classLv < sub.unlockClassLevel) return false;
+
+  if (
+    character.activeTask.kind === 'combat' ||
+    character.activeTask.kind === 'dungeon'
+  ) {
+    return false;
+  }
+
+  const consumed = consumeCombinedInputs(
+    character.inventory,
+    state.sharedBank.items,
+    [{ itemId: CLASS_CHANGE_RUNE_ITEM_ID, quantity: 1 }]
+  );
+  if (!consumed) return false;
+
+  return selectSubclassOnDraft({
+    character,
+    subclassId: sub.id,
+    registry,
+    events,
+  });
 }
 
 export function unlockClassOnDraft(params: {
@@ -1959,6 +2023,8 @@ export function autoEquipBestGearOnDraft(params: {
         if (inst.locked) continue;
         const def = registry.items.get(inst.itemId);
         if (!def || def.kind !== 'equipment' || def.equipSlot !== slot) continue;
+        // Never auto-equip broken (0-durability) gear over functional gear
+        if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
         if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
         const score = scoreEquipmentForCharacter(inst, def, character, registry);
         candidates.push({ score, inst, source, itemDef: def });
@@ -2121,7 +2187,7 @@ export function autoEquipBestGearOnDraft(params: {
       durability: chosen.durability ?? maxDur,
     };
 
-    if (current && (current.durability ?? 0) > 0) {
+    if (current) {
       const spill = routeItemWithSpillover({
         state,
         character,

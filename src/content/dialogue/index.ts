@@ -1,4 +1,5 @@
 import type { DialogueDef, NPCDef } from '../../types/schema';
+import { PART4A_DIALOGUES, PART4A_NPCS } from './part4aNpcsDialogue';
 
 export const NPCS: NPCDef[] = [
   {
@@ -48,6 +49,7 @@ export const NPCS: NPCDef[] = [
     shopRotatingPoolIds: [],
     dialogueRootId: 'dlg_torin_intro',
   },
+  ...PART4A_NPCS,
 ];
 
 export const DIALOGUES: DialogueDef[] = [
@@ -237,4 +239,5 @@ export const DIALOGUES: DialogueDef[] = [
       },
     },
   },
+  ...PART4A_DIALOGUES,
 ];

@@ -6,6 +6,10 @@ import type {
   SubclassDef,
   UnlockCondition,
 } from '../../types/schema';
+import {
+  PART4A_EXTRA_CORE_BY_CLASS,
+  PART4A_EXTRA_SUBCLASS_ABILITY,
+} from '../combat/part4aAbilities';
 
 interface SubclassSpec {
   id: ContentId;
@@ -38,6 +42,9 @@ const STANDARD_CLASS_XP_CURVE = {
 };
 
 function buildClass(spec: ClassBuilderSpec): ClassDef {
+  const extraSub0 = PART4A_EXTRA_SUBCLASS_ABILITY[spec.subclasses[0].id];
+  const extraSub1 = PART4A_EXTRA_SUBCLASS_ABILITY[spec.subclasses[1].id];
+  const extraCore = PART4A_EXTRA_CORE_BY_CLASS[spec.id] ?? [];
   const subs: [SubclassDef, SubclassDef] = [
     {
       id: spec.subclasses[0].id,
@@ -45,7 +52,9 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
       nameKey: `subclass.${spec.subclasses[0].id.replace(/^subclass_/, '')}.name`,
       descriptionKey: `subclass.${spec.subclasses[0].id.replace(/^subclass_/, '')}.desc`,
       unlockClassLevel: 20,
-      abilityIds: [spec.subclasses[0].abilityId],
+      abilityIds: extraSub0
+        ? [spec.subclasses[0].abilityId, extraSub0]
+        : [spec.subclasses[0].abilityId],
       passiveModifiers: spec.subclasses[0].modifiers,
     },
     {
@@ -54,7 +63,9 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
       nameKey: `subclass.${spec.subclasses[1].id.replace(/^subclass_/, '')}.name`,
       descriptionKey: `subclass.${spec.subclasses[1].id.replace(/^subclass_/, '')}.desc`,
       unlockClassLevel: 20,
-      abilityIds: [spec.subclasses[1].abilityId],
+      abilityIds: extraSub1
+        ? [spec.subclasses[1].abilityId, extraSub1]
+        : [spec.subclasses[1].abilityId],
       passiveModifiers: spec.subclasses[1].modifiers,
     },
   ];
@@ -72,7 +83,7 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
     isStarter: spec.isStarter,
     unlockConditions: spec.unlockConditions,
     goldUnlockCost: spec.goldUnlockCost,
-    coreAbilityIds: spec.coreAbilityIds,
+    coreAbilityIds: [...spec.coreAbilityIds, ...extraCore],
     subclasses: subs,
     skillBonuses: spec.skillBonuses.map(([skillId, xpPct, qsBonus]) => ({
       skillId,

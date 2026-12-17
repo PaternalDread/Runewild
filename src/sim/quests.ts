@@ -11,13 +11,14 @@ import type {
   SimEvent,
   WorldState,
 } from '../types/schema';
+import { discoverLoreOnDraft, setRegionStateOnDraft } from './factions';
 import {
   BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   canFitItemsInContainer,
   routeItemWithSpillover,
 } from './inventoryRules';
-import { checkMilestonesForSkill } from './skills';
+import { checkMilestonesForSkill, consumeCombinedInputs } from './skills';
 import { applyXpGainInPlace } from './xp';
 
 export function addFactionReputationWithRaceBonus(
@@ -40,7 +41,7 @@ export function addFactionReputationWithRaceBonus(
   character.factionReputation[factionId] =
     (character.factionReputation[factionId] ?? 0) + effective;
   if (effective > 0) {
-    const tokens = Math.max(1, Math.floor(effective / 10));
+    const tokens = Math.max(5, Math.floor(effective / 5));
     character.factionTokens[factionId] = (character.factionTokens[factionId] ?? 0) + tokens;
   }
   return effective;
@@ -130,7 +131,7 @@ export function acceptQuestOnDraft(params: {
   if (character.activeQuests[quest.id]) return false;
 
   const prereqOk = quest.prerequisites.every((cond) =>
-    checkUnlockCondition(cond, character, state.world)
+    checkUnlockCondition(cond, character, state.world, state.account)
   );
   if (!prereqOk) return false;
 
@@ -153,7 +154,16 @@ export function acceptQuestOnDraft(params: {
 
 export function recordQuestProgressOnDraft(params: {
   character: CharacterState;
-  kind: 'kill' | 'gather' | 'craft' | 'deliver' | 'explore' | 'story';
+  kind:
+    | 'kill'
+    | 'gather'
+    | 'craft'
+    | 'deliver'
+    | 'escort'
+    | 'explore'
+    | 'story'
+    | 'puzzle'
+    | 'choice';
   targetId: ContentId;
   amount?: number;
   registry: ContentRegistry;
@@ -195,6 +205,49 @@ export function recordQuestProgressOnDraft(params: {
       }
     }
   }
+}
+
+export function advanceQuestObjectiveOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  questId: ContentId;
+  objectiveId: string;
+  amount?: number;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, questId, objectiveId, registry, events } = params;
+  const quest = registry.quests.get(questId);
+  if (!quest) return false;
+  const progress = character.activeQuests[quest.id];
+  if (!progress) return false;
+  const obj = quest.objectives.find((o) => o.id === objectiveId);
+  if (!obj) return false;
+
+  const prev = progress[obj.id] ?? 0;
+  if (prev >= obj.requiredCount) return false;
+
+  const inc = Math.max(1, Math.min(obj.requiredCount - prev, Math.floor(params.amount ?? 1)));
+  if (obj.kind === 'deliver') {
+    const consumed = consumeCombinedInputs(
+      character.inventory,
+      state.sharedBank.items,
+      [{ itemId: obj.targetId, quantity: inc }]
+    );
+    if (!consumed) return false;
+  }
+
+  const next = Math.min(obj.requiredCount, prev + inc);
+  progress[obj.id] = next;
+  events.push({
+    type: 'QUEST_PROGRESSED',
+    characterId: character.id,
+    questId: quest.id,
+    objectiveId: obj.id,
+    count: next,
+    requiredCount: obj.requiredCount,
+  });
+  return true;
 }
 
 export function completeQuestOnDraft(params: {
@@ -300,9 +353,12 @@ export function completeQuestOnDraft(params: {
   }
 
   for (const loreId of quest.rewards.loreIds ?? []) {
-    if (!state.account.discoveredLoreIds.includes(loreId)) {
-      state.account.discoveredLoreIds.push(loreId);
-    }
+    discoverLoreOnDraft({
+      state,
+      loreId,
+      registry,
+      events,
+    });
   }
 
   if (quest.worldStateEffects) {
@@ -360,7 +416,7 @@ export function selectDialogueChoiceOnDraft(params: {
 
   if (choice.gates && choice.gates.length > 0) {
     const allowed = choice.gates.every((g) =>
-      checkUnlockCondition(g, character, state.world)
+      checkUnlockCondition(g, character, state.world, state.account)
     );
     if (!allowed) return false;
   }
@@ -411,6 +467,34 @@ export function selectDialogueChoiceOnDraft(params: {
     }
     if (choice.effects.giveGold && choice.effects.giveGold > 0) {
       character.carriedGold += choice.effects.giveGold;
+    }
+    if (choice.effects.discoverLoreId) {
+      discoverLoreOnDraft({
+        state,
+        loreId: choice.effects.discoverLoreId,
+        registry,
+        events,
+      });
+    }
+    if (choice.effects.setRegionState) {
+      setRegionStateOnDraft({
+        state,
+        regionId: choice.effects.setRegionState.regionId,
+        dynamicState: choice.effects.setRegionState.state,
+        registry,
+        events,
+      });
+    }
+    if (choice.effects.progressQuestObj) {
+      advanceQuestObjectiveOnDraft({
+        state,
+        character,
+        questId: choice.effects.progressQuestObj.questId,
+        objectiveId: choice.effects.progressQuestObj.objectiveId,
+        amount: choice.effects.progressQuestObj.amount ?? 1,
+        registry,
+        events,
+      });
     }
   }
 

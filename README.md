@@ -1,28 +1,32 @@
 # Runewild — High-Fantasy Offline-First Idle RPG
 
-**Runewild** is an offline-first, deterministic high-fantasy idle RPG built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Vite**, running a pure `0.1s` fixed-timestep simulation (`src/sim/**`) with zero cloud dependencies, dual-slot atomic persistence, and free Web, Android (Capacitor), and Windows PC (Electron + GitHub Actions) targets.
+**Runewild** (`v0.6.0-final`) is a complete offline-first, deterministic high-fantasy idle RPG built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Vite**, powered by a pure `0.1s` fixed-timestep simulation (`src/sim/**`) with zero cloud dependencies, dual-slot atomic persistence, and free Web/PWA, Android (Capacitor), and Windows PC (Electron + GitHub Actions) targets.
 
-Set in the world of **Kaeldrin**, adventurers begin in **Oakhaven Reach** and the **Ironcrag Foothills**, forging gear, mastering skills and passives, braving branching dungeons, and preparing for the encroaching wild-magic frontier known as **The Runewild**.
+Set in the fractured realm of **Kaeldrin**, adventurers progress across **10 Anchor Regions** and into the **Procedural Infinite Frontier** of **The Runewild**, mastering **150 canonical skills**, **10 races**, **20 classes (40 subclasses)**, **10 factions**, deep crafting DAGs, branching dungeons, and endless endgame systems.
 
 ---
 
-## Core MVP Features (Milestones 1–12)
+## Complete Feature Set (MVP M1–M12 + Post-MVP Parts 1–4B)
 
-- **Deterministic 0.1s Fixed-Timestep Engine**: Pure simulation layer (`src/sim/**`) driven by a seeded `mulberry32` PRNG and batched offline catch-up up to **48 hours (`1,728,000` ticks)** in under `500ms`.
-- **8 Canonical MVP Skills & Long-Tail XP**: Woodcutting, Mining, Smithing, Cooking, Attack, Strength, Defense, and Constitution — no hard level cap (soft-cap scaling past Lv 100), per-action Mastery tracks capped by `min(earnedMastery, currentSkillLevel)`, and skill milestones.
-- **Progressive Passive Slots (0 → 5) & Unlockable Action Queue**: Earn or unlock up to 5 concurrent passive slots and 8 passive activities through skill levels, class mastery, quests, or gold; sequence active actions with stop conditions (count, target level, or resource exhaustion).
-- **4-Tier Crafting DAG, Hybrid Stations & Tool Belt**: Copper → Bronze → Iron → Steel smelting/smithing/cooking DAG verified cycle-free via Kahn's topological sort, physical global Workshop stations (Forge, Smelter, Hearth), 4-slot Tool Belt with wear/repair/salvage, Quality Score (QS) rarity rolls, and an interactive Crafting Dependency Tree viewer.
-- **Inventory, 10-Slot Equipment & Shared Account Bank**: Unlimited stacking for materials/consumables/junk (compact `3.2K` display with exact tooltip), pristine gear stacks up to 20, spillover bank routing, bulk-sell, Auto-Equip Best, 10 equipment slots + 4-slot Tool Belt, race/class locks, Outfitter shop with anti-arbitrage pricing, and death-safe shared Account Bank across multi-character rosters.
-- **Melvor-Style 0.1s Combat, Combat Triangle & Branching Dungeon**: Auto-attack baseline (`>= 0.6s`, multiples of 6 ticks), Melee > Ranged > Magic > Melee triangle (`±25%` damage, `±15%` accuracy), 4 slotted class abilities, Auto-Eat, 5 distinct enemies (no enemy cooldown/intent telegraphs), the **Ironcrag Sunken Smeltery** branching dungeon, regional death penalties, and a deduplicated ring-buffered Summary Combat Log.
-- **2 Anchor NPCs, 3 Playable Quests, Factions, Lore Codex & Achievements**: Branching dialogue trees, faction standing & per-character Faction Tokens, **Valeri / Dweorg** races and **Warrior / Mage** classes (each with 2 subclasses), 15+ Achievements, and a Lore Codex.
-- **Dual-Slot Atomic Persistence, Crash Recovery & Accessibility**: Dual-slot (`slot_a` / `slot_b`) checksummed writes with automatic corruption fallback, `RW1:` base64 export/import, top-level ErrorBoundary & startup recovery screen, local crash log (`runewild_crash_log_v1`, zero telemetry), synthesized Web Audio SFX & ambient loops, opt-in haptics, 5-step onboarding tour, 4 colorblind modes, 4 text sizes, Reduced Motion, High Contrast, and Larger Tap Targets.
+- **Deterministic 0.1s Fixed-Timestep Engine**: Pure simulation layer (`src/sim/**`) driven by a seeded `mulberry32` PRNG and zero-allocation hot-plan offline catch-up up to **48 hours (`1,728,000` ticks)** in under `500ms`.
+- **150 Canonical Skills & Phase 0 Generic Mechanics**: Full 150-skill registry across Gathering (16), Processing/Artisan (35), Magic & Esoteric (30), Combat (25), Rogue/Exploration (14), Social/Economy (15), and Support/Synergy (15 — including `Arcane Forging`, `Battle Alchemy`, `Rune-Carving`, `Beast-Bonding`, `Shadow-Weaving`). No hard level cap (long-tail curve past Lv 100), per-action Mastery capped at `min(earnedMastery, currentSkillLevel)`, and unique custom SVG crests for all 150 skills and 20 classes.
+- **10 Races, 20 Classes (40 Subclasses) & 200-Pairing Synergy Matrix**: Full attribute mods, signature active abilities, racial passives, per-class level persistence, Lv 20 Subclasses, and **Vaelor, Arbiter of Paths** (Class Master NPC) for Rune-gated Class/Subclass respec.
+- **T1–T12 Material Ladders, Hybrid Stations & Tool Belt**: 8 material ladders × 12 tiers (96 materials), cycle-free Crafting DAG verified by Kahn's topological sort, station-first Workshop pulling seamlessly from Carried Bag + Shared Bank, dynamic Tool Belt with wear/0-durability broken penalty (`-99%`) & repair/salvage, Quality Score (QS) rarity rolls, and an interactive Crafting Dependency Tree viewer.
+- **Inventory, 10-Slot Equipment & Shared Account Bank**: Unlimited material/consumable stacks (`3.2K` compact display + exact tooltip), pristine gear stacks up to 20, spillover bank routing, bulk-sell/salvage, Auto-Equip Best, Outfitter shop with anti-arbitrage pricing, and death-safe Shared Account Bank across multi-character rosters.
+- **Melvor-Style 0.1s Combat, Party System & Branching Dungeons**: Auto-attack baseline (`>= 0.6s`, multiples of 6 ticks), Melee > Ranged > Magic > Melee triangle (`±25%` damage, `±15%` accuracy), 4 slotted abilities + Auto-Cast toggle, Auto-Eat, multi-character Party Recruitment, branching dungeons, regional death penalties, and a deduplicated monotonic Combat Log.
+- **10 Factions, 10 Anchor Regions & Deep Lore**: 10 diplomatic factions with per-character standing, tokens, and Quartermaster vendors; 10 handcrafted Anchor Regions with dynamic states (`prosperous`, `threatened`, `besieged`, `blighted`, `reclaimed`, `awakened`, `blessed`); Anchor NPCs, branching dialogues, and story quests culminating in *"Beyond the Pale"*.
+- **Procedural Infinite Frontier (Part 4B)**: Post-storyline deterministic infinite frontier organized across 4 compass sectors (`North` Frozen Wastes, `East` Ash & Calderas, `South` Sunken Jungles, `West` Ancient Canopy) radiating outward in escalating Rings. Strictly honors Kaeldrin Lore Bible & faction borders, persists in save, integrates with travel/combat/World Tiers/Codex, and remains distinct from the Infinite Dungeon.
+- **Interactive World Map**: Clickable SVG continent map with Anchor Region Sub-Maps, Frontier Sector Sub-Maps, breadcrumb navigation, Zoom/Locate/Reset controls, territory inspection, Frontier Survey & Expansion panel, and direct **Open in Codex** shortcuts.
+- **Comprehensive 3-Pane Master Lore Codex**: Persistent 3-pane journal (Left Spine category tabs with unread counters, Middle Page search + tag/discovered/pinned filters, Right Page reader sheet with Quick-Stat Strip, Tabbed Sub-Panes, live Carried + Shared Bank Vault counts, dynamic Bestiary drop tables + `killCounts`, undiscovered `???` hints, cross-link chips with Back history stack, and global **Open in Codex** shortcuts across the UI).
+- **Endgame & Meta Systems**: Prestige / Rebirth & Legacy Points, Account Level & Perks, World Tiers I–V, Relic Crafting & Imbuing, Infinite Dungeon Escalation, Asynchronous Mock Arena Duels, and Calendar-driven Seasonal World Events.
+- **Dual-Slot Atomic Persistence, Crash Recovery & Accessibility**: Dual-slot (`slot_a` / `slot_b`) FNV-1a checksummed writes, automatic backup fallback, `RW1:` base64 export/import, ErrorBoundary & startup recovery screen, local crash log (`runewild_crash_log_v1`, zero telemetry), synthesized Web Audio SFX & ambient loops, opt-in haptics, 8-step onboarding tour, 4 colorblind modes, 4 text sizes, Reduced Motion, High Contrast, and Larger Tap Targets.
 
 ---
 
 ## Quick Start (Web / PWA)
 
 ### Prerequisites
-- Node.js `20+` (or `22+`) and `npm`
+- Node.js `22+` (or `20+`) and `npm`
 
 ### Run Development Server
 ```bash
@@ -39,8 +43,8 @@ npm run preview
 
 ### Run Verification Suite
 ```bash
-npm test            # Full Vitest unit, simulation, UI, and E2E suite
-npm run lint        # TypeScript strict typecheck (tsc --noEmit) + Content DAG Linter
+npm test             # Full Vitest unit, simulation, UI, and E2E suite
+npm run lint         # TypeScript strict typecheck (tsc --noEmit) + Content DAG Linter
 npm run lint:content # Standalone Content Registry & Kahn DAG cycle validator
 ```
 
@@ -55,7 +59,7 @@ Runewild ships with a zero-cost Electron wrapper (`electron/main.cjs`, `electron
 - **Responsive Widescreen Layout**: Automatically switches to a desktop sidebar + widescreen content workspace at `>= 1024px` (`lg:`), while preserving the portrait 5-tab mobile shell on narrow viewports.
 - **PC Keyboard Shortcuts**:
   - `1`–`4`: Trigger slotted combat abilities 1–4 when in Combat.
-  - `Space`: Eat best carried food when in Combat.
+  - `Space`: Pause / Resume live simulation.
   - `Esc`: Close open modals, dialogue boxes, or overflow menus.
   - Fullscreen toggle button in the desktop sidebar.
 
@@ -76,7 +80,7 @@ npx electron-builder --win portable zip --config electron-builder.json
 
 ### Free Automated Windows Build via GitHub Actions
 1. Push this repository to GitHub.
-2. Open the **Actions** tab → select **Build Runewild Desktop (Windows Portable)** → click **Run workflow** (or push a tag like `v0.1.0`).
+2. Open the **Actions** tab → select **Build Runewild Desktop (Windows Portable)** → click **Run workflow** (or push a tag like `v0.6.0`).
 3. Download the `Runewild-Windows-Portable` artifact containing the portable `.exe` and `.zip`.
 
 ---
@@ -99,7 +103,7 @@ From Android Studio, generate a debug or signed release APK/AAB directly at no c
 
 ## Documentation Map
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layer boundaries, pure simulation design, immutable ContentRegistry, dual-slot atomic persistence, offline batching, and desktop bridge.
-- [`docs/CONTENT_AUTHORING_GUIDE.md`](docs/CONTENT_AUTHORING_GUIDE.md) — Step-by-step worked examples for adding skills, recipes, items, passives, enemies, quests, NPCs, races, and classes without breaking the linter or save compatibility.
-- [`docs/TESTING_GUIDE.md`](docs/TESTING_GUIDE.md) — How to run unit tests, determinism checks, 48h offline benchmarks, crash-recovery tests, UI stability tests, and the content linter.
-- [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — Complete milestone history (M1–M12) and post-MVP expansion checklist.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Layer boundaries, pure simulation design, immutable ContentRegistry, Procedural Frontier, Unified Codex engine, dual-slot atomic persistence, and desktop bridge.
+- [`docs/CONTENT_AUTHORING_GUIDE.md`](docs/CONTENT_AUTHORING_GUIDE.md) — Step-by-step guide for adding skills, recipes, materials, factions, Anchor Regions, Lore Codex entries, quests, NPCs, races, and classes without breaking the linter or save compatibility.
+- [`docs/TESTING_GUIDE.md`](docs/TESTING_GUIDE.md) — How to run unit tests, determinism checks, Frontier & Codex tests, 48h offline benchmarks, crash-recovery tests, UI stability tests, and the content linter.
+- [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — Complete milestone & expansion record from M1–M12 through Pass 2 Final (`0.6.0-final`).

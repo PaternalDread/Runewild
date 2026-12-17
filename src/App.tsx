@@ -60,6 +60,9 @@ import {
   OFFLINE_MIN_ELAPSED_MS,
   computeOfflineSummary,
 } from './sim/offlineSummary';
+import type { CodexNavigationTarget } from './components/MasterLoreCodex';
+import type { CodexCategoryId } from './content/lore/codexUnified';
+import { getRegionById, getRegionDisplayName } from './sim/frontier';
 import { getTrackedQuestSummary } from './sim/quests';
 import { createInitialSaveState } from './sim/stateFactory';
 import { formatCompactNumber, formatExactNumber } from './utils/formatters';
@@ -209,6 +212,9 @@ export default function App() {
   const [overflowSheetOpen, setOverflowSheetOpen] = useState(false);
   const [invSubTab, setInvSubTab] = useState<'bag' | 'bank'>('bag');
   const [preferredSkillId, setPreferredSkillId] = useState<ContentId | undefined>(undefined);
+  const [preferredStationId, setPreferredStationId] = useState<ContentId | undefined>(undefined);
+  const [preferredCombatRegionId, setPreferredCombatRegionId] = useState<ContentId | undefined>(undefined);
+  const [codexTarget, setCodexTarget] = useState<CodexNavigationTarget | null>(null);
 
   // Live simulation & UI modals
   const [isRunning, setIsRunning] = useState<boolean>(true);
@@ -415,6 +421,12 @@ export default function App() {
             ? 'Defeated in a Safe Zone — zero penalties applied.'
             : `Defeated (${ev.severityTier} penalty) — lost ${formatCompactNumber(ev.goldLost)}g.`
         );
+      } else if (ev.type === 'FRONTIER_REGION_GENERATED') {
+        setToastMessage(
+          `Surveyed new Frontier territory: ${ev.name} (Ring ${ev.ringDepth}, ${ev.sector.toUpperCase()}).`
+        );
+      } else if (ev.type === 'FRONTIER_UNLOCKED') {
+        setToastMessage('The Procedural Infinite Frontier is now unlocked on the World Map!');
       }
     }
   }, []);
@@ -433,7 +445,8 @@ export default function App() {
           intent.type === 'COMPLETE_QUEST' ||
           intent.type === 'UNLOCK_PASSIVE_SLOT' ||
           intent.type === 'UNLOCK_PASSIVE_ACTIVITY' ||
-          intent.type === 'UPDATE_SETTINGS'
+          intent.type === 'UPDATE_SETTINGS' ||
+          intent.type === 'EXPAND_FRONTIER'
         ) {
           persistNow(result.state);
         }
@@ -445,13 +458,14 @@ export default function App() {
     [appendEvents, persistNow]
   );
 
-  // Live 10Hz Simulation Loop (0.1s ticks); pauses safely whenever blocking modals are open
+  // Live 10Hz Simulation Loop (0.1s ticks, scaled by Dev simSpeedMultiplier 1-20x); pauses safely when blocking modals are open
   useEffect(() => {
     if (!isRunning || anyBlockingModalOpen) return;
     const intervalMs = Math.round(1000 / TICKS_PER_SECOND);
     const id = window.setInterval(() => {
       const cur = saveStateRef.current;
-      const stepped = advanceState(cur, 1, contentRegistry);
+      const speed = Math.max(1, Math.min(20, Math.floor(cur.settings.simSpeedMultiplier ?? 1)));
+      const stepped = advanceState(cur, speed, contentRegistry);
       saveStateRef.current = stepped.state;
       setSaveState(stepped.state);
       if (stepped.events.length > 0) {
@@ -635,29 +649,101 @@ export default function App() {
   const handleOnboardingStepAction = useCallback(
     (stepIdx: number) => {
       handleCompleteOnboarding();
-      if (stepIdx === 0) {
+      if (stepIdx === 0 || stepIdx === 1) {
         setOverflowRoute(null);
         setActiveTab('skills');
         setPreferredSkillId('woodcutting');
-        sendIntent({
-          type: 'START_ACTIVE_TASK',
-          kind: 'skill',
-          targetId: 'act_chop_birch',
-        });
-      } else if (stepIdx === 1) {
-        setOverflowRoute(null);
-        setActiveTab('workshop');
+        if (stepIdx === 0) {
+          sendIntent({
+            type: 'START_ACTIVE_TASK',
+            kind: 'skill',
+            targetId: 'act_chop_birch',
+          });
+        }
       } else if (stepIdx === 2) {
         setOverflowRoute(null);
-        setActiveTab('combat');
+        setActiveTab('workshop');
       } else if (stepIdx === 3) {
         setOverflowRoute(null);
         setActiveTab('inventory');
       } else if (stepIdx === 4) {
+        sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' });
+      } else if (stepIdx === 5) {
+        setOverflowRoute(null);
+        setActiveTab('combat');
+      } else if (stepIdx === 6) {
         setOverflowRoute('quests');
+      } else if (stepIdx === 7) {
+        setOverflowRoute('map');
       }
     },
     [handleCompleteOnboarding, sendIntent]
+  );
+
+  const handleGoToQuestTarget = useCallback(
+    (questId: ContentId, objectiveId: ContentId) => {
+      const quest = contentRegistry.quests.get(questId);
+      const obj = quest?.objectives.find((o) => o.id === objectiveId);
+      if (!quest || !obj) return;
+
+      if (obj.kind === 'gather') {
+        const act = contentRegistry.actions
+          .all()
+          .find((a) => a.outputs.some((out) => out.itemId === obj.targetId));
+        if (act) {
+          setPreferredSkillId(act.skillId);
+        }
+        setOverflowRoute(null);
+        setActiveTab('skills');
+        return;
+      }
+
+      if (obj.kind === 'craft') {
+        const rec =
+          contentRegistry.recipes.get(obj.targetId) ??
+          contentRegistry.recipes
+            .all()
+            .find((r) => r.outputs.some((out) => out.itemId === obj.targetId));
+        if (rec?.stationReq?.stationId) {
+          setPreferredStationId(rec.stationReq.stationId);
+        }
+        setOverflowRoute(null);
+        setActiveTab('workshop');
+        return;
+      }
+
+      if (obj.kind === 'kill') {
+        const reg = contentRegistry.regions
+          .all()
+          .find((r) => r.enemyIds.includes(obj.targetId));
+        if (reg) {
+          setPreferredCombatRegionId(reg.id);
+        }
+        setOverflowRoute(null);
+        setActiveTab('combat');
+        return;
+      }
+
+      if (obj.kind === 'explore') {
+        const dungeon = contentRegistry.dungeons.get(obj.targetId);
+        if (dungeon) {
+          setPreferredCombatRegionId(dungeon.regionId);
+          setOverflowRoute(null);
+          setActiveTab('combat');
+          return;
+        }
+        const reg = contentRegistry.regions.get(obj.targetId);
+        if (reg) {
+          setOverflowRoute('map');
+          return;
+        }
+      }
+
+      if (quest.giverNpcId) {
+        sendIntent({ type: 'START_DIALOGUE', npcId: quest.giverNpcId });
+      }
+    },
+    [sendIntent]
   );
 
   const handleDismissTip = useCallback(
@@ -679,6 +765,15 @@ export default function App() {
       patch: { theme: isDark ? 'light' : 'dark' },
     });
   }, [isDark, sendIntent]);
+
+  const handleOpenInCodex = useCallback(
+    (entryId: ContentId, category?: CodexCategoryId) => {
+      soundEngine.playSfx('ui_tap', saveStateRef.current.settings);
+      setCodexTarget({ entryId, category, nonce: Date.now() });
+      setOverflowRoute('lore');
+    },
+    []
+  );
 
   const trackedQuest = useMemo(
     () => getTrackedQuestSummary(activeChar, saveState.world, contentRegistry),
@@ -719,7 +814,11 @@ export default function App() {
 
   const raceDef = contentRegistry.races.get(activeChar.raceId);
   const classDef = contentRegistry.classes.get(activeChar.classId);
-  const regionDef = contentRegistry.regions.get(activeChar.currentRegionId);
+  const regionDef = getRegionById(activeChar.currentRegionId, saveState.world, contentRegistry);
+  const regionDisplayName = regionDef
+    ? getRegionDisplayName(regionDef, contentRegistry)
+    : activeChar.currentRegionId;
+  const unreadCodexCount = saveState.account.codex?.unreadIds?.length ?? 0;
   const totalGold = activeChar.carriedGold + (saveState.account.currencies.gold ?? 0);
   const currentPrimaryMeta = PRIMARY_TABS.find((t) => t.id === activeTab);
 
@@ -799,7 +898,7 @@ export default function App() {
               <div className="text-[var(--text-secondary)] truncate">
                 {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId}{' '}
                 {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} ·{' '}
-                {regionDef ? contentRegistry.strings.t(regionDef.nameKey) : activeChar.currentRegionId}
+                {regionDisplayName}
               </div>
               <div className="flex items-center justify-between font-mono-num pt-0.5">
                 <span className="text-emerald-400 font-semibold">
@@ -875,14 +974,21 @@ export default function App() {
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => selectOverflowRoute(item.id)}
-                  className={`w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${
+                  className={`w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
                     isActive
                       ? 'bg-[var(--accent-gold)]/15 border border-[var(--accent-gold)]/55 text-[var(--accent-gold)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{contentRegistry.strings.t(item.labelKey)}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{contentRegistry.strings.t(item.labelKey)}</span>
+                  </span>
+                  {item.id === 'lore' && unreadCodexCount > 0 && (
+                    <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] shrink-0">
+                      {unreadCodexCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -945,9 +1051,7 @@ export default function App() {
                     </span>
                     {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId}{' '}
                     {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} ·{' '}
-                    {regionDef
-                      ? contentRegistry.strings.t(regionDef.nameKey)
-                      : activeChar.currentRegionId}
+                    {regionDisplayName}
                   </div>
                 </div>
               </div>
@@ -1112,10 +1216,14 @@ export default function App() {
                   setInvSubTab('bank');
                   setActiveTab('inventory');
                 }}
-                onJumpToCombat={() => {
+                onJumpToCombat={(regionId) => {
+                  if (regionId) setPreferredCombatRegionId(regionId);
                   setOverflowRoute(null);
                   setActiveTab('combat');
                 }}
+                onGoToQuestTarget={handleGoToQuestTarget}
+                codexTarget={codexTarget}
+                onOpenInCodex={handleOpenInCodex}
               />
             ) : activeTab === 'skills' ? (
               <SkillsView
@@ -1123,18 +1231,27 @@ export default function App() {
                 activeChar={activeChar}
                 sendIntent={sendIntent}
                 initialSkillId={preferredSkillId}
+                onOpenInCodex={handleOpenInCodex}
               />
             ) : activeTab === 'combat' ? (
-              <CombatView saveState={saveState} activeChar={activeChar} sendIntent={sendIntent} />
+              <CombatView
+                saveState={saveState}
+                activeChar={activeChar}
+                sendIntent={sendIntent}
+                initialRegionId={preferredCombatRegionId}
+                onOpenInCodex={handleOpenInCodex}
+              />
             ) : activeTab === 'workshop' ? (
               <WorkshopView
                 saveState={saveState}
                 activeChar={activeChar}
                 sendIntent={sendIntent}
+                initialStationId={preferredStationId}
                 onJumpToSkillAction={(skillId) => {
                   setPreferredSkillId(skillId);
                   setActiveTab('skills');
                 }}
+                onOpenInCodex={handleOpenInCodex}
               />
             ) : activeTab === 'inventory' ? (
               <InventoryBankHubView
@@ -1143,6 +1260,7 @@ export default function App() {
                 sendIntent={sendIntent}
                 subTab={invSubTab}
                 onSubTabChange={setInvSubTab}
+                onOpenInCodex={handleOpenInCodex}
               />
             ) : (
               <CharacterView
@@ -1153,6 +1271,7 @@ export default function App() {
                 onOpenDeleteCharacter={(char) => setDeleteTargetChar(char)}
                 onJumpToQuests={() => selectOverflowRoute('quests')}
                 onJumpToFactions={() => selectOverflowRoute('factions')}
+                onOpenInCodex={handleOpenInCodex}
               />
             )}
           </main>

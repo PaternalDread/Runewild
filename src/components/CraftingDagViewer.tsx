@@ -12,6 +12,7 @@ import {
   Pickaxe,
   Plus,
   RotateCcw,
+  Search,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -54,8 +55,8 @@ interface PositionedNode extends DagNodeData {
   y: number;
 }
 
-const NODE_W = 196;
-const NODE_H = 82;
+const NODE_W = 200;
+const NODE_H = 84;
 const COL_GAP = 64;
 const ROW_GAP = 22;
 const PAD_X = 28;
@@ -110,7 +111,8 @@ function getBlockingBadges(
       node.recipe,
       activeChar,
       saveState.account,
-      contentRegistry
+      contentRegistry,
+      saveState.sharedBank.items
     );
     if (status.canCraft) {
       return [{ label: 'Ready', kind: 'ok' }];
@@ -164,10 +166,12 @@ export function CraftingDagViewer({
   const [skillFilter, setSkillFilter] = useState<DagSkillFilter>('all');
   const [tierFilter, setTierFilter] = useState<DagTierFilter>('all');
   const [unlockedOnly, setUnlockedOnly] = useState(false);
+  const [itemSearch, setItemSearch] = useState('');
 
-  const [zoom, setZoom] = useState(0.92);
+  const [zoom, setZoom] = useState(0.95);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [selectedTargetId, setSelectedTargetId] = useState<ContentId>('item_steel_longsword');
   const [breadcrumbIds, setBreadcrumbIds] = useState<ContentId[]>(['item_steel_longsword']);
 
   const dragRef = useRef<{
@@ -267,30 +271,63 @@ export function CraftingDagViewer({
     return { nodeMap: map, recipeByOutput: byOutput };
   }, []);
 
-  const visibleNodeIds = useMemo(() => {
-    const matchingRecipes = contentRegistry.recipes.all().filter((r) => {
-      if (skillFilter !== 'all' && r.skillId !== skillFilter) return false;
-      const primary = r.outputs[0];
-      const def = primary ? contentRegistry.items.get(primary.itemId) : undefined;
-      if (tierFilter !== 'all' && def) {
-        const ti = getItemTierIndex(def);
+  // Select-First: Filter selectable craftable items for the item picker
+  const selectableItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    const list: DagNodeData[] = [];
+    for (const node of nodeMap.values()) {
+      if (!node.recipe) continue;
+      if (skillFilter !== 'all' && node.recipe.skillId !== skillFilter) continue;
+      if (tierFilter !== 'all') {
         if (tierFilter === 'high') {
-          if (ti < 7) return false;
-        } else if (String(ti) !== tierFilter) {
-          return false;
+          if (node.tierIndex < 7) continue;
+        } else if (String(node.tierIndex) !== tierFilter) {
+          continue;
         }
       }
       if (unlockedOnly) {
-        const st = getRecipeBlockingStatus(r, activeChar, saveState.account, contentRegistry);
-        if (st.missingLevel || st.missingStation || st.missingTool) return false;
+        const st = getRecipeBlockingStatus(
+          node.recipe,
+          activeChar,
+          saveState.account,
+          contentRegistry,
+          saveState.sharedBank.items
+        );
+        if (st.missingLevel || st.missingStation || st.missingTool) continue;
       }
-      return true;
-    });
+      if (q) {
+        const name = contentRegistry.strings.t(node.itemDef.nameKey).toLowerCase();
+        if (!name.includes(q) && !node.itemId.toLowerCase().includes(q) && !node.recipe.skillId.toLowerCase().includes(q)) {
+          continue;
+        }
+      }
+      list.push(node);
+    }
+    return list.sort((a, b) => a.tierIndex - b.tierIndex || a.itemId.localeCompare(b.itemId));
+  }, [
+    nodeMap,
+    skillFilter,
+    tierFilter,
+    unlockedOnly,
+    itemSearch,
+    activeChar,
+    saveState.account,
+    saveState.sharedBank.items,
+  ]);
 
+  const activeTargetId = useMemo<ContentId | null>(() => {
+    if (selectableItems.some((n) => n.itemId === selectedTargetId)) {
+      return selectedTargetId;
+    }
+    return selectableItems[0]?.itemId ?? null;
+  }, [selectableItems, selectedTargetId]);
+
+  // Build ONLY the selected target item's focused dependency tree (clean, zero clutter!)
+  const visibleNodeIds = useMemo(() => {
     const included = new Set<ContentId>();
+    if (!activeTargetId) return included;
     const addWithUpstream = (itemId: ContentId) => {
-      if (included.has(itemId)) return;
-      if (!nodeMap.has(itemId)) return;
+      if (included.has(itemId) || !nodeMap.has(itemId)) return;
       included.add(itemId);
       if (collapsedNodes[itemId]) return;
       const node = nodeMap.get(itemId)!;
@@ -298,14 +335,21 @@ export function CraftingDagViewer({
         addWithUpstream(dep);
       }
     };
-
-    for (const r of matchingRecipes) {
-      const primary = r.outputs[0];
-      if (primary) addWithUpstream(primary.itemId);
-    }
-
+    addWithUpstream(activeTargetId);
     return included;
-  }, [skillFilter, tierFilter, unlockedOnly, activeChar, saveState.account, nodeMap, collapsedNodes]);
+  }, [activeTargetId, nodeMap, collapsedNodes]);
+
+  const dependentSkills = useMemo(() => {
+    const skillIds = new Set<ContentId>();
+    for (const id of visibleNodeIds) {
+      const node = nodeMap.get(id);
+      if (node?.recipe) skillIds.add(node.recipe.skillId);
+      if (node?.gatherAction) skillIds.add(node.gatherAction.skillId);
+    }
+    return [...skillIds]
+      .map((id) => contentRegistry.skills.get(id))
+      .filter((s): s is NonNullable<typeof s> => !!s);
+  }, [visibleNodeIds, nodeMap]);
 
   const focusedItemId = useMemo<ContentId | null>(() => {
     for (let i = breadcrumbIds.length - 1; i >= 0; i--) {
@@ -313,9 +357,8 @@ export function CraftingDagViewer({
         return breadcrumbIds[i];
       }
     }
-    const firstCraft = [...visibleNodeIds].find((id) => nodeMap.get(id)?.recipe);
-    return firstCraft ?? [...visibleNodeIds][0] ?? null;
-  }, [breadcrumbIds, visibleNodeIds, nodeMap]);
+    return activeTargetId;
+  }, [breadcrumbIds, visibleNodeIds, activeTargetId]);
 
   const focusedChainIds = useMemo(() => {
     const set = new Set<ContentId>();
@@ -377,7 +420,7 @@ export function CraftingDagViewer({
       520,
       PAD_X * 2 + Math.max(1, depths.length) * (NODE_W + COL_GAP) - COL_GAP
     );
-    const height = Math.max(320, PAD_Y * 2 + maxRows * (NODE_H + ROW_GAP) - ROW_GAP);
+    const height = Math.max(280, PAD_Y * 2 + maxRows * (NODE_H + ROW_GAP) - ROW_GAP);
 
     return {
       positionedNodes: [...placed.values()],
@@ -388,6 +431,12 @@ export function CraftingDagViewer({
   }, [visibleNodeIds, nodeMap, collapsedNodes]);
 
   const focusedNode = focusedItemId ? nodeMap.get(focusedItemId) ?? null : null;
+
+  const selectTargetItem = (itemId: ContentId) => {
+    setSelectedTargetId(itemId);
+    setBreadcrumbIds([itemId]);
+    setPan({ x: 0, y: 0 });
+  };
 
   const focusNode = (itemId: ContentId) => {
     setBreadcrumbIds((prev) => {
@@ -441,7 +490,8 @@ export function CraftingDagViewer({
     if (!itemDef) return null;
     const owned = ownedByItem.get(itemId) ?? 0;
     const inBank = bankOwnedByItem.get(itemId) ?? 0;
-    const hasEnough = owned >= requiredQty;
+    const combined = owned + inBank;
+    const hasEnough = combined >= requiredQty;
     const recipe = node?.recipe ?? recipeByOutput.get(itemId);
     const gatherAction = node?.gatherAction;
     const isCollapsed = !!collapsedNodes[pathKey];
@@ -487,12 +537,12 @@ export function CraftingDagViewer({
               <div className="text-xs font-semibold flex flex-wrap items-center gap-1.5">
                 <span className="truncate">{contentRegistry.strings.t(itemDef.nameKey)}</span>
                 <span
-                  title={`Owned in bag: ${formatExactNumber(owned)}${inBank > 0 ? ` · Bank: ${formatExactNumber(inBank)}` : ''}`}
+                  title={`Bag: ${formatExactNumber(owned)}${inBank > 0 ? ` · Bank: ${formatExactNumber(inBank)}` : ''}`}
                   className={`font-mono-num text-[11px] ${
                     hasEnough ? 'text-emerald-400' : 'text-amber-300'
                   }`}
                 >
-                  {formatCompactNumber(owned)} / {formatCompactNumber(requiredQty)}
+                  {formatCompactNumber(combined)} / {formatCompactNumber(requiredQty)}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] font-mono-num">
@@ -519,8 +569,13 @@ export function CraftingDagViewer({
               <button
                 type="button"
                 disabled={
-                  !getRecipeBlockingStatus(recipe, activeChar, saveState.account, contentRegistry)
-                    .canCraft
+                  !getRecipeBlockingStatus(
+                    recipe,
+                    activeChar,
+                    saveState.account,
+                    contentRegistry,
+                    saveState.sharedBank.items
+                  ).canCraft
                 }
                 onClick={() => sendIntent({ type: 'START_CRAFTING_RECIPE', recipeId: recipe.id })}
                 className="min-h-[44px] px-3.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
@@ -569,13 +624,6 @@ export function CraftingDagViewer({
     );
   };
 
-  const selectableRecipes = useMemo(() => {
-    return [...visibleNodeIds]
-      .map((id) => nodeMap.get(id))
-      .filter((n): n is DagNodeData => !!n && !!n.recipe)
-      .sort((a, b) => a.tierIndex - b.tierIndex || a.itemId.localeCompare(b.itemId));
-  }, [visibleNodeIds, nodeMap]);
-
   return (
     <section
       aria-label="Crafting Dependency Graph"
@@ -587,8 +635,8 @@ export function CraftingDagViewer({
           <div>
             <h2 className="font-display text-base font-bold">Crafting Dependency Tree</h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Trace raw materials across all {craftingSkills.length} artisan professions and T1–T12
-              crafting chains
+              Select a target item first to trace only its focused raw-to-finished crafting chain
+              and dependent skills
             </p>
           </div>
         </div>
@@ -621,51 +669,110 @@ export function CraftingDagViewer({
         </div>
       </div>
 
-      {/* Filters Row */}
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="Filter DAG by skill"
-          value={skillFilter}
-          onChange={(e) => setSkillFilter(e.target.value)}
-          className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs font-medium"
-        >
-          <option value="all">All Professions ({craftingSkills.length})</option>
-          {craftingSkills.map((sk) => (
-            <option key={sk.id} value={sk.id}>
-              {contentRegistry.strings.t(sk.nameKey)}
-            </option>
-          ))}
-        </select>
+      {/* Step 1: Select Target Item & Filters */}
+      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              aria-label="Search craftable item"
+              value={itemSearch}
+              onChange={(e) => setItemSearch(e.target.value)}
+              placeholder="Search target item to trace..."
+              className="w-full min-h-[40px] pl-8 pr-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs"
+            />
+          </div>
 
-        <select
-          aria-label="Filter DAG by tier"
-          value={tierFilter}
-          onChange={(e) => setTierFilter(e.target.value as DagTierFilter)}
-          className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
-        >
-          <option value="all">All Tiers (T1–T12)</option>
-          <option value="1">Tier 1 · Copper, Birch &amp; Basics</option>
-          <option value="2">Tier 2 · Bronze, Oak &amp; Linen</option>
-          <option value="3">Tier 3 · Iron, Ash &amp; Wool</option>
-          <option value="4">Tier 4 · Steel, Maple &amp; Feasts</option>
-          <option value="5">Tier 5 · Silver, Yew &amp; Drake</option>
-          <option value="6">Tier 6 · Gold, Ironwood &amp; Wyvern</option>
-          <option value="high">Tiers 7–12 · Artifact &amp; Transcendent</option>
-        </select>
+          <select
+            aria-label="Filter DAG by skill"
+            value={skillFilter}
+            onChange={(e) => setSkillFilter(e.target.value)}
+            className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-medium"
+          >
+            <option value="all">All Professions ({craftingSkills.length})</option>
+            {craftingSkills.map((sk) => (
+              <option key={sk.id} value={sk.id}>
+                {contentRegistry.strings.t(sk.nameKey)}
+              </option>
+            ))}
+          </select>
 
-        <label className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] inline-flex items-center gap-2 text-xs cursor-pointer">
-          <input
-            type="checkbox"
-            checked={unlockedOnly}
-            onChange={(e) => setUnlockedOnly(e.target.checked)}
-            className="accent-[var(--accent-gold)] h-4 w-4"
-          />
-          Unlocked only
-        </label>
+          <select
+            aria-label="Filter DAG by tier"
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value as DagTierFilter)}
+            className="min-h-[40px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs"
+          >
+            <option value="all">All Tiers (T1–T12)</option>
+            <option value="1">Tier 1 · Copper &amp; Basics</option>
+            <option value="2">Tier 2 · Bronze &amp; Oak</option>
+            <option value="3">Tier 3 · Iron &amp; Ash</option>
+            <option value="4">Tier 4 · Steel &amp; Maple</option>
+            <option value="5">Tier 5 · Silver &amp; Yew</option>
+            <option value="6">Tier 6 · Gold &amp; Ironwood</option>
+            <option value="high">Tiers 7–12 · High Tier</option>
+          </select>
+
+          <label className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] inline-flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={unlockedOnly}
+              onChange={(e) => setUnlockedOnly(e.target.checked)}
+              className="accent-[var(--accent-gold)] h-4 w-4"
+            />
+            Unlocked only
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label
+            htmlFor="dag-target-item-select"
+            className="text-xs font-semibold text-[var(--accent-gold)] shrink-0"
+          >
+            Target Item ({selectableItems.length}):
+          </label>
+          <select
+            id="dag-target-item-select"
+            aria-label="Select target item for dependency tree"
+            value={activeTargetId ?? ''}
+            onChange={(e) => {
+              if (e.target.value) selectTargetItem(e.target.value);
+            }}
+            className="flex-1 min-w-[220px] min-h-[42px] rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--bg-surface)] px-3 text-xs font-semibold"
+          >
+            {selectableItems.length === 0 ? (
+              <option value="">No matching craftable items</option>
+            ) : (
+              selectableItems.map((n) => (
+                <option key={n.itemId} value={n.itemId}>
+                  {contentRegistry.strings.t(n.itemDef.nameKey)} (T{n.tierIndex} ·{' '}
+                  {n.recipe?.skillId})
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        {dependentSkills.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-[var(--text-secondary)] font-semibold">Dependent Skills:</span>
+            {dependentSkills.map((sk) => (
+              <button
+                key={sk.id}
+                type="button"
+                onClick={() => onJumpToSkillAction?.(sk.id)}
+                className="px-2 py-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--accent-gold)] font-mono-num"
+              >
+                {contentRegistry.strings.t(sk.nameKey)} Lv {activeChar.skills[sk.id]?.level ?? 1}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Interactive Breadcrumb Trail */}
-      {breadcrumbIds.length > 0 && (
+      {breadcrumbIds.length > 0 && activeTargetId && (
         <nav
           aria-label="Dependency breadcrumb trail"
           className="flex flex-wrap items-center gap-1.5 text-xs border-y border-[var(--border-hairline)] py-2"
@@ -700,7 +807,8 @@ export function CraftingDagViewer({
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[11px] text-[var(--text-secondary)]">
-              Drag canvas to pan · Tap any node to trace ingredients or collapse branches
+              Showing {positionedNodes.length} nodes in selected item&apos;s chain · Drag to pan ·
+              Tap nodes to focus
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -726,7 +834,7 @@ export function CraftingDagViewer({
                 type="button"
                 aria-label="Reset graph zoom and pan"
                 onClick={() => {
-                  setZoom(0.92);
+                  setZoom(0.95);
                   setPan({ x: 0, y: 0 });
                 }}
                 className="min-h-[40px] px-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center gap-1 text-xs"
@@ -742,12 +850,12 @@ export function CraftingDagViewer({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="relative h-[380px] sm:h-[440px] w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] touch-none select-none cursor-grab active:cursor-grabbing"
+            className="relative h-[340px] sm:h-[400px] w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] touch-none select-none cursor-grab active:cursor-grabbing"
           >
             {positionedNodes.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-[var(--text-secondary)] p-6 text-center">
-                No recipes match the current filters. Clear &ldquo;Unlocked only&rdquo; or switch
-                tier/skill filters.
+                No recipes match the current filters. Clear &ldquo;Unlocked only&rdquo; or adjust
+                your item search.
               </div>
             ) : (
               <div
@@ -797,7 +905,8 @@ export function CraftingDagViewer({
                 </svg>
 
                 {positionedNodes.map((node) => {
-                  const owned = ownedByItem.get(node.itemId) ?? 0;
+                  const owned =
+                    (ownedByItem.get(node.itemId) ?? 0) + (bankOwnedByItem.get(node.itemId) ?? 0);
                   const badges = getBlockingBadges(node, activeChar, saveState);
                   const isFocused = node.itemId === focusedItemId;
                   const inChain = focusedChainIds.size === 0 || focusedChainIds.has(node.itemId);
@@ -837,7 +946,7 @@ export function CraftingDagViewer({
                               {contentRegistry.strings.t(node.itemDef.nameKey)}
                             </div>
                             <div
-                              title={`Owned: ${formatExactNumber(owned)}`}
+                              title={`Bag + Bank: ${formatExactNumber(owned)}`}
                               className="text-[10px] font-mono-num text-[var(--text-secondary)]"
                             >
                               Owned {formatCompactNumber(owned)}
@@ -889,39 +998,16 @@ export function CraftingDagViewer({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <label
-              htmlFor="dag-list-item-select"
-              className="text-xs font-semibold text-[var(--text-secondary)]"
-            >
-              Inspect Item:
-            </label>
-            <select
-              id="dag-list-item-select"
-              value={focusedItemId ?? ''}
-              onChange={(e) => {
-                if (e.target.value) focusNode(e.target.value);
-              }}
-              className="flex-1 min-w-[200px] min-h-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs font-medium"
-            >
-              {selectableRecipes.map((n) => (
-                <option key={n.itemId} value={n.itemId}>
-                  {contentRegistry.strings.t(n.itemDef.nameKey)}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {focusedItemId ? (
             <div className="space-y-1">
               <div className="text-xs font-semibold text-[var(--accent-gold)]">
-                This item requires:
+                This item requires (draws from Carried Bag + Shared Bank):
               </div>
               {renderRequirementBranch(focusedItemId, 1, 0, focusedItemId)}
             </div>
           ) : (
             <p className="text-xs text-[var(--text-secondary)]">
-              Select a recipe to view its full ingredient tree.
+              Select a target item above to inspect its full ingredient tree.
             </p>
           )}
         </div>
@@ -942,6 +1028,9 @@ export function CraftingDagViewer({
               <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-x-2">
                 <span>
                   Bag: {formatCompactNumber(ownedByItem.get(focusedNode.itemId) ?? 0)}
+                  {(bankOwnedByItem.get(focusedNode.itemId) ?? 0) > 0
+                    ? ` · Bank: ${formatCompactNumber(bankOwnedByItem.get(focusedNode.itemId) ?? 0)}`
+                    : ''}
                 </span>
                 {focusedNode.recipe && (
                   <span>
@@ -970,7 +1059,8 @@ export function CraftingDagViewer({
                       focusedNode.recipe,
                       activeChar,
                       saveState.account,
-                      contentRegistry
+                      contentRegistry,
+                      saveState.sharedBank.items
                     ).canCraft
                   }
                   onClick={() =>

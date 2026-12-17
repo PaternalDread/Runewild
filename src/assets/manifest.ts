@@ -1,4 +1,5 @@
 import type { AssetEntry, AssetManifest } from '../types/schema';
+import { buildPart4aAssets } from './part4aIcons';
 
 export const ASSET_SPEC = {
   dimensions: '512x512',
@@ -750,6 +751,7 @@ export const ASSET_MANIFEST: AssetManifest = {
   item_medical: { imageKey: 'item_medical', path: '', fallbackIcon: 'heart', fallbackGlyph: 'M10 4h4v6h6v4h-6v6h-4v-6H4v-4h6V4z', accentHex: '#34D399', bgGradient: ['#10251D', '#193D30'], label: 'Medical Kit' },
   ...buildMegaBatch2SkillAssets(),
   ...buildPart3aAssets(),
+  ...buildPart4aAssets(),
 };
 
 function buildMegaBatch2SkillAssets(): AssetManifest {

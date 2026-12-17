@@ -245,7 +245,8 @@ describe('Milestone 6 — Combat System, 5 Enemies, Sunken Smeltery Dungeon & De
     expect(riskyOutcome.goldLost).toBeGreaterThan(0);
     expect(riskyOutcome.goldLost).toBeLessThanOrEqual(50); // <= 10% of 500
     expect(riskyOutcome.brokenSlots).toContain('weapon');
-    expect(riskyChar.equipment.weapon).toBeNull();
+    expect(riskyChar.equipment.weapon).not.toBeNull();
+    expect(riskyChar.equipment.weapon?.durability).toBe(0);
     // Shared Bank is 100% immune
     expect(riskyState.account.currencies.gold).toBe(999);
     expect(riskyState.sharedBank.items[0].quantity).toBe(20);

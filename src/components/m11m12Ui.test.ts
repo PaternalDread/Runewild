@@ -27,7 +27,7 @@ describe('M11 & M12 UI: Onboarding, Settings/Accessibility, Recovery Screens, De
     warnSpy.mockRestore();
   });
 
-  it('renders 5-Step OnboardingTourModal and dismissible ContextualTipBanner cleanly', () => {
+  it('renders 8-Step OnboardingTourModal and dismissible ContextualTipBanner cleanly', () => {
     const noop = () => {};
     const tourHtml = renderToString(
       React.createElement(OnboardingTourModal, {
@@ -36,7 +36,7 @@ describe('M11 & M12 UI: Onboarding, Settings/Accessibility, Recovery Screens, De
         onTryStepAction: noop,
       })
     );
-    expect(tourHtml.replace(/<!-- -->/g, '')).toContain('Step 1 of 5');
+    expect(tourHtml.replace(/<!-- -->/g, '')).toContain('Step 1 of 8');
     expect(tourHtml).toContain('Skip Tour');
     expect(tourHtml).toContain('Next');
 

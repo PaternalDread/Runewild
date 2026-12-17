@@ -88,6 +88,13 @@ export function migrateV1ToV2(
     : 0;
   clone.activeDialogue = clone.activeDialogue ?? null;
 
+  const mergedLoreIds = Array.from(
+    new Set([
+      ...(clone.account?.discoveredLoreIds ?? []),
+      ...(clone.account?.codex?.discoveredIds ?? []),
+      ...fallback.account.discoveredLoreIds,
+    ])
+  );
   clone.account = {
     ...fallback.account,
     ...(clone.account ?? {}),
@@ -97,7 +104,17 @@ export function migrateV1ToV2(
       new Set([...(clone.account?.unlockedClassIds ?? []), ...STARTER_CLASS_IDS])
     ),
     workshopStations: clone.account?.workshopStations ?? {},
-    discoveredLoreIds: clone.account?.discoveredLoreIds ?? [],
+    discoveredLoreIds: mergedLoreIds,
+    codex: {
+      discoveredIds: mergedLoreIds,
+      unreadIds: Array.isArray(clone.account?.codex?.unreadIds)
+        ? clone.account.codex.unreadIds
+        : [],
+      killCounts: clone.account?.codex?.killCounts ?? {},
+      pinnedIds: Array.isArray(clone.account?.codex?.pinnedIds)
+        ? clone.account.codex.pinnedIds
+        : [],
+    },
     masteryTracks: clone.account?.masteryTracks ?? {},
     legacyUpgrades: clone.account?.legacyUpgrades ?? {},
     currencies: {
@@ -124,16 +141,58 @@ export function migrateV1ToV2(
     nextCombatLogSeq: clone.account?.nextCombatLogSeq ?? 0,
   };
 
+  const existingFrontier =
+    clone.world?.generatedFrontierRegions &&
+    typeof clone.world.generatedFrontierRegions === 'object' &&
+    !Array.isArray(clone.world.generatedFrontierRegions)
+      ? clone.world.generatedFrontierRegions
+      : {};
+  const mergedRegionStates: SaveState['world']['anchorRegionStates'] = {
+    ...fallback.world.anchorRegionStates,
+    ...(clone.world?.anchorRegionStates ?? {}),
+  };
+  for (const [fid, fReg] of Object.entries(existingFrontier)) {
+    if (fReg && !mergedRegionStates[fid]) {
+      mergedRegionStates[fid] = fReg.defaultDynamicState ?? 'contested';
+    }
+  }
+
   clone.world = {
     ...fallback.world,
     ...(clone.world ?? {}),
     storyFlags: clone.world?.storyFlags ?? {},
-    anchorRegionStates: clone.world?.anchorRegionStates ?? { oakhaven_reach: 'prosperous' },
+    anchorRegionStates: mergedRegionStates,
+    generatedFrontierRegions: existingFrontier,
+    frontierExpansionCount:
+      typeof clone.world?.frontierExpansionCount === 'number' &&
+      Number.isFinite(clone.world.frontierExpansionCount)
+        ? Math.max(0, clone.world.frontierExpansionCount)
+        : Object.keys(existingFrontier).length,
+    frontierUnlocked: Boolean(
+      clone.world?.frontierUnlocked ||
+        clone.world?.storyFlags?.beyond_the_pale_complete ||
+        clone.world?.storyFlags?.anchor_spine_complete ||
+        Object.keys(existingFrontier).length > 0
+    ),
+    discoveredRegionIds: Array.isArray(clone.world?.discoveredRegionIds)
+      ? Array.from(
+          new Set([
+            'oakhaven_reach',
+            ...clone.world.discoveredRegionIds,
+            ...Object.keys(existingFrontier),
+          ])
+        )
+      : Array.from(new Set(['oakhaven_reach', ...Object.keys(existingFrontier)])),
   };
 
   clone.settings = {
     ...fallback.settings,
     ...(clone.settings ?? {}),
+    autoCastEnabled: clone.settings?.autoCastEnabled ?? true,
+    simSpeedMultiplier: Math.max(
+      1,
+      Math.min(20, Math.round(clone.settings?.simSpeedMultiplier ?? 1))
+    ),
     dismissedTipIds: Array.isArray(clone.settings?.dismissedTipIds)
       ? clone.settings.dismissedTipIds
       : [],
@@ -173,8 +232,14 @@ export function migrateV1ToV2(
     if (!ch.classLevels[ch.classId]) {
       ch.classLevels[ch.classId] = { level: 1, xp: 0 };
     }
-    ch.factionReputation = ch.factionReputation ?? { valerian_crown: 0 };
-    ch.factionTokens = ch.factionTokens ?? { valerian_crown: 0 };
+    ch.factionReputation = {
+      ...fallback.characters.char_primary.factionReputation,
+      ...(ch.factionReputation ?? {}),
+    };
+    ch.factionTokens = {
+      ...fallback.characters.char_primary.factionTokens,
+      ...(ch.factionTokens ?? {}),
+    };
     ch.npcStanding = ch.npcStanding ?? {};
     ch.activeQuests = ch.activeQuests ?? {};
     ch.completedQuestIds = ch.completedQuestIds ?? [];

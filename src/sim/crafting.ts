@@ -33,7 +33,8 @@ import {
   checkMilestonesForSkill,
   computeEffectiveDurationTicks,
   computeSkillBonuses,
-  hasInventoryInputs,
+  consumeCombinedInputs,
+  hasCombinedInputs,
 } from './skills';
 import { applyXpGainInPlace, getEffectiveMasteryLevel } from './xp';
 import { hasRecipeCurrencyCosts } from './endgame';
@@ -69,7 +70,8 @@ export function getRecipeBlockingStatus(
   recipe: RecipeDef,
   character: CharacterState,
   account: AccountState,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  bankItems?: readonly ItemInstance[]
 ): RecipeBlockingStatus {
   const skillLevel = character.skills[recipe.skillId]?.level ?? 1;
   const missingLevel = skillLevel < recipe.levelReq;
@@ -85,7 +87,20 @@ export function getRecipeBlockingStatus(
   const currentToolTier = equippedTool?.toolDef.tier ?? 0;
   const missingTool = !!recipe.toolReq && currentToolTier < recipe.toolReq.minTier;
 
-  const missingInputs = !hasInventoryInputs(character.inventory, recipe.inputs);
+  const missingInputs = !hasCombinedInputs(character.inventory, bankItems, recipe.inputs);
+
+  // Only inputs physically in carried inventory free up carried bag slots
+  const invConsumedInputs = recipe.inputs
+    .map((req) => {
+      let inInv = 0;
+      for (let i = 0; i < character.inventory.length; i++) {
+        if (character.inventory[i].itemId === req.itemId) {
+          inInv += character.inventory[i].quantity;
+        }
+      }
+      return { itemId: req.itemId, quantity: Math.min(inInv, req.quantity) };
+    })
+    .filter((i) => i.quantity > 0);
 
   // Atomic capacity pre-check for outputs + byproducts under the 40-slot hard cap
   const worstCaseOutputs: IncomingItemSpec[] = [
@@ -102,7 +117,7 @@ export function getRecipeBlockingStatus(
   ];
   const inventoryFull = !canFitAfterConsuming(
     character.inventory,
-    recipe.inputs,
+    invConsumedInputs,
     worstCaseOutputs,
     BASE_INVENTORY_SLOTS,
     registry
@@ -247,7 +262,9 @@ export function createRecipeSnapshot(params: {
     tierRollWeights: { ...recipe.tierRollWeights },
     toolType,
     minToolTierReq: recipe.toolReq?.minTier,
-    toolTierSnapshot: equippedTool?.toolDef.tier ?? 0,
+    toolTierSnapshot: equippedTool
+      ? equippedTool.toolDef.tier * (equippedTool.isBroken ? 0.01 : 1)
+      : 0,
     stationTierSnapshot: stationTier,
     avgInputTierRank,
     mechanicType: recipe.mechanicType ?? skillDef?.mechanicType,
@@ -332,10 +349,11 @@ export function buildOrUpgradeStationOnDraft(params: {
   stationId: ContentId;
   character: CharacterState;
   account: AccountState;
+  bankItems?: ItemInstance[];
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { stationId, character, account, registry, events } = params;
+  const { stationId, character, account, bankItems, registry, events } = params;
   const stationDef = registry.stations.get(stationId);
   if (!stationDef) return false;
 
@@ -344,26 +362,10 @@ export function buildOrUpgradeStationOnDraft(params: {
   if (!nextTierDef) return false;
 
   if (character.carriedGold < nextTierDef.goldCost) return false;
-  if (!hasInventoryInputs(character.inventory, nextTierDef.buildCost)) return false;
+  if (!hasCombinedInputs(character.inventory, bankItems, nextTierDef.buildCost)) return false;
 
   character.carriedGold -= nextTierDef.goldCost;
-  for (const req of nextTierDef.buildCost) {
-    let rem = req.quantity;
-    for (let i = 0; i < character.inventory.length && rem > 0; i++) {
-      const inst = character.inventory[i];
-      if (inst.itemId !== req.itemId) continue;
-      if (inst.quantity <= rem) {
-        rem -= inst.quantity;
-        inst.quantity = 0;
-      } else {
-        inst.quantity -= rem;
-        rem = 0;
-      }
-    }
-  }
-  for (let i = character.inventory.length - 1; i >= 0; i--) {
-    if (character.inventory[i].quantity <= 0) character.inventory.splice(i, 1);
-  }
+  consumeCombinedInputs(character.inventory, bankItems, nextTierDef.buildCost);
 
   account.workshopStations[stationId] = nextTierDef.tier;
   events.push({
@@ -391,7 +393,6 @@ export function equipToolOnDraft(params: {
 
   const toolDef = registry.tools.all().find((t) => t.itemId === itemDef.id);
   if (!toolDef) return false;
-  if ((inst.durability ?? toolDef.maxDurability) <= 0) return false;
 
   // Mid-cycle active task safety: prevent downgrading a tool required by the running cycle
   const snap = character.activeTask.kind !== 'idle' ? character.activeTask.actionSnapshot : undefined;
@@ -403,7 +404,7 @@ export function equipToolOnDraft(params: {
 
   const existing = character.toolBelt[toolDef.toolType];
   const willFreeSlot = inst.quantity <= 1;
-  if (existing && (existing.durability ?? 0) > 0 && !willFreeSlot) {
+  if (existing && !willFreeSlot) {
     const canFitReturn = canFitItemsInContainer(
       character.inventory,
       [
@@ -438,7 +439,7 @@ export function equipToolOnDraft(params: {
     inst.quantity -= 1;
   }
 
-  if (existing && (existing.durability ?? 0) > 0) {
+  if (existing) {
     addItemToContainerWithCap({
       items: character.inventory,
       spec: {
@@ -491,11 +492,12 @@ export function repairToolOnDraft(params: {
   toolType: string;
   mode: 'workshop' | 'field_kit';
   character: CharacterState;
+  bankItems?: ItemInstance[];
   rng: RngStateTuple;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { toolType, mode, character, rng, registry, events } = params;
+  const { toolType, mode, character, bankItems, rng, registry, events } = params;
   const inst = character.toolBelt[toolType];
   if (!inst) return false;
   const itemDef = registry.items.get(inst.itemId);
@@ -504,33 +506,17 @@ export function repairToolOnDraft(params: {
   const cost = computeRepairCost(itemDef, inst, mode);
   if (cost.needed <= 0) return false;
   if (character.carriedGold < cost.goldCost) return false;
-  if (
-    cost.materialItemId &&
-    cost.materialQty > 0 &&
-    !hasInventoryInputs(character.inventory, [
-      { itemId: cost.materialItemId, quantity: cost.materialQty },
-    ])
-  ) {
+  const matReq =
+    cost.materialItemId && cost.materialQty > 0
+      ? [{ itemId: cost.materialItemId, quantity: cost.materialQty }]
+      : [];
+  if (matReq.length > 0 && !hasCombinedInputs(character.inventory, bankItems, matReq)) {
     return false;
   }
 
   character.carriedGold -= cost.goldCost;
-  if (cost.materialItemId && cost.materialQty > 0) {
-    let rem = cost.materialQty;
-    for (let i = 0; i < character.inventory.length && rem > 0; i++) {
-      const mat = character.inventory[i];
-      if (mat.itemId !== cost.materialItemId) continue;
-      if (mat.quantity <= rem) {
-        rem -= mat.quantity;
-        mat.quantity = 0;
-      } else {
-        mat.quantity -= rem;
-        rem = 0;
-      }
-    }
-    for (let i = character.inventory.length - 1; i >= 0; i--) {
-      if (character.inventory[i].quantity <= 0) character.inventory.splice(i, 1);
-    }
+  if (matReq.length > 0) {
+    consumeCombinedInputs(character.inventory, bankItems, matReq);
   }
 
   const maxDur = inst.maxDurability ?? itemDef.baseDurability;

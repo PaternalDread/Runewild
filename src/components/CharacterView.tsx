@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   Award,
+  BookOpen,
   CheckCircle2,
   Coins,
   Lock,
@@ -13,12 +14,11 @@ import {
   Users,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import {
-  EQUIP_SLOTS,
-  RESPEC_CLASS_GOLD_COST,
-  checkEquipEligibility,
   computeCharacterDerivedStats,
+  countClassChangeRunes,
 } from '../sim/inventory';
 import { getTrackedQuestSummary } from '../sim/quests';
 import {
@@ -37,6 +37,7 @@ interface CharacterViewProps {
   onOpenDeleteCharacter: (char: CharacterState) => void;
   onJumpToQuests: () => void;
   onJumpToFactions: () => void;
+  onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
 export function CharacterView({
@@ -47,6 +48,7 @@ export function CharacterView({
   onOpenDeleteCharacter,
   onJumpToQuests,
   onJumpToFactions,
+  onOpenInCodex,
 }: CharacterViewProps) {
   const derived = useMemo(
     () => computeCharacterDerivedStats(activeChar, contentRegistry),
@@ -64,21 +66,9 @@ export function CharacterView({
   );
 
   const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-  const unlockedOtherClasses = useMemo(
-    () =>
-      saveState.account.unlockedClassIds.filter((cId) => cId !== activeChar.classId),
-    [saveState.account.unlockedClassIds, activeChar.classId]
-  );
-  const [selectedRespecClassId, setSelectedRespecClassId] = useState<ContentId>(
-    unlockedOtherClasses[0] ?? 'mage'
-  );
-  const effectiveRespecTargetId = unlockedOtherClasses.includes(selectedRespecClassId)
-    ? selectedRespecClassId
-    : (unlockedOtherClasses[0] ?? activeChar.classId);
-  const targetClassDef = contentRegistry.classes.get(effectiveRespecTargetId);
-  const targetSynergy = useMemo(
-    () => getRaceClassSynergy(activeChar.raceId, effectiveRespecTargetId),
-    [activeChar.raceId, effectiveRespecTargetId]
+  const classChangeRunes = useMemo(
+    () => countClassChangeRunes(activeChar, saveState),
+    [activeChar, saveState]
   );
 
   const lockedClasses = useMemo(
@@ -91,18 +81,6 @@ export function CharacterView({
 
   const inActiveCombat =
     activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon';
-
-  const illegalSlotsAfterRespec = useMemo(() => {
-    if (effectiveRespecTargetId === activeChar.classId) return [];
-    const previewChar: CharacterState = { ...activeChar, classId: effectiveRespecTargetId };
-    return EQUIP_SLOTS.filter((slot) => {
-      const inst = activeChar.equipment[slot];
-      if (!inst) return false;
-      const itemDef = contentRegistry.items.get(inst.itemId);
-      if (!itemDef) return false;
-      return !checkEquipEligibility(itemDef, inst, previewChar, contentRegistry).canEquip;
-    });
-  }, [activeChar, effectiveRespecTargetId]);
 
   const rosterList = useMemo(
     () => Object.values(saveState.characters),
@@ -159,6 +137,26 @@ export function CharacterView({
                 {formatCompactNumber(activeChar.carriedGold)}g
               </strong>
             </div>
+            {onOpenInCodex && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenInCodex(activeChar.raceId, 'peoples')}
+                  className="min-h-[28px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-sans font-semibold inline-flex items-center gap-1"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  Race
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenInCodex(activeChar.classId, 'classes')}
+                  className="min-h-[28px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-sans font-semibold inline-flex items-center gap-1"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  Class
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -247,6 +245,8 @@ export function CharacterView({
               {(classDef?.subclasses ?? []).map((sub) => {
                 const unlocked = currentClassLv >= sub.unlockClassLevel;
                 const selected = activeChar.subclassId === sub.id;
+                const hasExistingOtherSubclass =
+                  Boolean(activeChar.subclassId) && activeChar.subclassId !== sub.id;
                 return (
                   <div
                     key={sub.id}
@@ -265,89 +265,78 @@ export function CharacterView({
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       {contentRegistry.strings.t(sub.descriptionKey)}
                     </p>
-                    <button
-                      type="button"
-                      disabled={!unlocked || selected}
-                      onClick={() => sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })}
-                      className={`w-full min-h-[44px] rounded-xl text-xs font-bold ${
-                        selected
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    {hasExistingOtherSubclass ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })
+                        }
+                        className="w-full min-h-[44px] rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-xs font-bold"
+                      >
+                        Switch at Class Master (1 Rune)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!unlocked || selected}
+                        onClick={() => sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })}
+                        className={`w-full min-h-[44px] rounded-xl text-xs font-bold ${
+                          selected
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : !unlocked
+                              ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
+                              : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        }`}
+                      >
+                        {selected
+                          ? 'Active Subclass'
                           : !unlocked
-                            ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
-                            : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                      }`}
-                    >
-                      {selected
-                        ? 'Active Subclass'
-                        : !unlocked
-                          ? `Unlocks Lv ${sub.unlockClassLevel}`
-                          : 'Select Subclass'}
-                    </button>
+                            ? `Unlocks Lv ${sub.unlockClassLevel}`
+                            : 'Select Subclass'}
+                      </button>
+                    )}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Dynamic Class Respec across all unlocked classes */}
+          {/* Class Master NPC & Class Change Rune Service */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 flex flex-col justify-between">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Class Respec
+                  Class &amp; Subclass Respec
                 </span>
-                <select
-                  aria-label="Target class for respec"
-                  value={effectiveRespecTargetId}
-                  onChange={(e) => setSelectedRespecClassId(e.target.value)}
-                  className="min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold"
-                >
-                  {unlockedOtherClasses.map((cId) => {
-                    const def = contentRegistry.classes.get(cId);
-                    return (
-                      <option key={cId} value={cId}>
-                        {def ? contentRegistry.strings.t(def.nameKey) : cId} (Lv{' '}
-                        {activeChar.classLevels[cId]?.level ?? 1})
-                      </option>
-                    );
-                  })}
-                </select>
+                <span className="text-xs font-mono-num px-2.5 py-0.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold">
+                  Class Change Runes: {classChangeRunes}
+                </span>
               </div>
 
-              {targetSynergy && (
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-[11px] space-y-0.5">
-                  <div className="font-bold text-[var(--accent-gold)]">
-                    Target Synergy: {targetSynergy.title}
-                  </div>
-                  <div className="text-[var(--text-secondary)]">{targetSynergy.summary}</div>
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 text-xs space-y-1">
+                <div className="font-display font-bold text-[var(--accent-gold)]">
+                  Vaelor, Arbiter of Paths (Oakhaven Reach)
                 </div>
-              )}
+                <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                  Changing your active Class or switching an already chosen Subclass requires visiting
+                  the Class Master with 1 Class Change Rune (etched via Runecrafting Lv 25, purchased
+                  from Faction Vendors at Rank 2, or looted from Anchor bosses). All past Class levels
+                  are preserved and incompatible gear is safely returned to your bag.
+                </p>
+              </div>
 
-              <p className="text-xs text-[var(--text-secondary)]">
-                {inActiveCombat
-                  ? 'Exit combat or dungeon before switching class.'
-                  : illegalSlotsAfterRespec.length > 0
-                    ? `Switching will safely unequip: ${illegalSlotsAfterRespec.join(', ')}.`
-                    : 'All currently equipped items remain compatible.'}
-              </p>
+              {inActiveCombat && (
+                <p className="text-xs text-amber-300">
+                  Exit combat or dungeon before re-attuning your Class with Vaelor.
+                </p>
+              )}
             </div>
             <button
               type="button"
-              disabled={
-                inActiveCombat ||
-                effectiveRespecTargetId === activeChar.classId ||
-                activeChar.carriedGold < RESPEC_CLASS_GOLD_COST
-              }
-              onClick={() =>
-                sendIntent({ type: 'RESPEC_CLASS', classId: effectiveRespecTargetId })
-              }
-              className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+              onClick={() => sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
             >
-              Respec to{' '}
-              {targetClassDef
-                ? contentRegistry.strings.t(targetClassDef.nameKey)
-                : effectiveRespecTargetId}{' '}
-              ({RESPEC_CLASS_GOLD_COST}g)
+              Visit Class Master (Arbiter of Paths)
             </button>
           </div>
         </div>

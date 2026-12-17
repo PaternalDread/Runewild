@@ -1,6 +1,6 @@
 # Runewild Testing & Verification Guide
 
-Runewild uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a custom **Content & DAG Linter**, and React server-side rendering smoke/stability tests to verify simulation determinism, persistence safety, and zero-console-error UI integrity.
+Runewild (`v0.6.0-final`) uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a custom **Content & DAG Linter**, and React server-side rendering smoke/stability tests to verify simulation determinism, Frontier coherence, Codex single-source-of-truth accuracy, persistence safety, and zero-console-error UI integrity.
 
 ---
 
@@ -18,23 +18,23 @@ Runewild uses **Vitest**, **TypeScript (`tsc --noEmit`)**, a custom **Content & 
 
 ## Test Suite Structure
 
-### 1. Pure Simulation & Determinism (`src/sim/*.test.ts`)
-- **`engine.test.ts`**: Fixed `0.1s` ticks, deterministic PRNG replay (identical seed + intents → identical final state hash), and 48h (`1,728,000` ticks) offline performance budget (`< 500ms`).
-- **`skills.test.ts`**: Long-tail XP curves past Lv 100 (no hard cap), per-action Mastery cap rule `min(earnedMastery, currentSkillLevel)`, Action Queue stop conditions, and all 8 MVP skills.
-- **`passives.test.ts`**: Progressive Passive Slot unlocking (`0 -> 5`), individual passive activity gating (skill level, OR rules, quest unlocks, gold unlock), zero-mutation rejection on locked slots, 48h offline passive execution, and pre-patch save migration.
-- **`crafting.test.ts`**: 4-Tier Copper → Bronze → Iron → Steel DAG, hybrid Workshop stations, tool wear/repair/salvage, Quality Score (QS) rarity ceiling bounds.
-- **`inventory.test.ts` & `inventoryPatch.test.ts`**: Unlimited material stacks (`Number.MAX_SAFE_INTEGER`), pristine gear stack cap (`20`), spillover bank routing, bulk-sell, Auto-Equip Best, 10 equipment slots + 4-slot Tool Belt, class/race locks, shared death-safe Account Bank, and Outfitter anti-arbitrage pricing.
-- **`combat.test.ts`**: 0.1s combat loop, integer multiple of 6 tick intervals, Combat Triangle (`±25%` dmg, `±15%` acc), 4 slotted abilities, Auto-Eat, 5 enemies, Ironcrag Sunken Smeltery branching dungeon, regional death penalties, globally unique monotonic Combat Log IDs (0 duplicate keys across 48h catch-up).
-- **`m7m8m9.test.ts`**: 2 Anchor NPCs, 3 playable quests, branching dialogues, factions & per-character Faction Tokens, races/classes/subclasses, Achievements, Lore Codex, dual-slot atomic saves, RW1 export/import, and offline summary generation.
-- **`e2eBundle2.test.ts`**: Full end-to-end player lifecycle (creation → gather → craft → equip → combat → dungeon boss → quest complete → death penalty → passive unlock/assign → auto-equip/bulk-sell → RW1 export/import → atomic save reload → 48h offline summary), save payload size `< 2MB`, 48h offline `< 500ms`, and corrupted-save crash recovery (`slot_a` → `slot_b` fallback, dual-slot corruption recovery, raw bundle export, local crash log ring buffer cap at 30).
+### 1. Core Simulation, Skills & Crafting (`src/sim/*.test.ts`)
+- **`engine.test.ts`**: Fixed `0.1s` ticks, deterministic PRNG replay, and 48h (`1,728,000` ticks) offline catch-up `< 500ms`.
+- **`skills.test.ts` & `passives.test.ts`**: Long-tail XP curves past Lv 100, Mastery cap rule `min(earnedMastery, currentSkillLevel)`, Action Queue, Progressive Passive Slots (`0 -> 5`), and individual passive gating.
+- **`megaBatch1.test.ts` & `megaBatch2.test.ts`**: Phase 0 generic skill mechanics, all 16 Gathering skills, 35 Processing skills, full 150-skill registry, T1–T12 material ladders, synergy edges, and 48h offline `< 500ms` with 150 skills.
+- **`crafting.test.ts`, `inventory.test.ts`, `inventoryPatch.test.ts`**: Cycle-free Crafting DAG, stations, Tool Belt wear/repair/salvage, 0-durability broken penalty (`-99%`), unlimited material stacks, 10-slot equipment, Shared Account Bank, and Outfitter anti-arbitrage pricing.
+- **`combat.test.ts`**: `0.1s` combat loop, 6-tick interval multiples, Combat Triangle (`±25%` dmg, `±15%` acc), 4 slotted abilities + Auto-Cast, Auto-Eat, branching dungeons, regional death penalties, and monotonic Combat Log IDs.
+- **`part3aRaceClass.test.ts` & `part3bEndgame.test.ts`**: 10 races, 20 classes, 40 subclasses, 200-pairing synergy matrix, Prestige/Rebirth & Legacy Points, World Tiers I–V, Account Level & Perks, Relics, Infinite Dungeon, Party combat, Mock Arena Duels, and Calendar Events.
+- **`part4aWorldAndUx.test.ts`**: 10 Factions, 10 Anchor Regions, dynamic states, Anchor quests/NPCs, Class Master NPC & Rune-gated respec, 150 unique skill icons + 20 class icons, and save migrations (`0.5.0-p4a`).
+- **`part4bFrontierCodex.test.ts`**: Procedural Infinite Frontier unlock gates, deterministic seeded generation, Lore Bible & faction border constraints, `0.5.0-p4a -> 0.6.0-final` migration & RW1 persistence, Frontier travel & combat integration (kept distinct from Infinite Dungeon), Unified Master Lore Codex single-source-of-truth counts (Carried + Shared Bank + Bestiary `killCounts` + drop tables + `???` hints + unread/pin actions), save `< 2MB`, and 48h offline `< 500ms`.
+- **`m7m8m9.test.ts` & `e2eBundle2.test.ts`**: Full end-to-end player lifecycle, dual-slot atomic saves, RW1 export/import, corrupted-save fallback, and local crash log ring buffer cap (30).
 
 ### 2. Registry & Content Linter (`src/registry/*.test.ts`)
-- **`linter.test.ts`**: Verifies the shipped content bundle passes with 0 errors and runs negative tests proving broken references, duplicate IDs, and cyclic crafting DAGs are caught and rejected.
+- **`linter.test.ts`**: Validates shipped content bundle (`0` errors, `0` DAG cycles) plus negative tests proving broken references, duplicate IDs, and circular crafting recipes fail fast.
 
 ### 3. UI Render Stability & Zero Console Errors (`src/components/*.test.ts`)
-- **`uiStability.test.ts`**: Verifies all views and modals render cleanly without React update-depth loops or console warnings/errors.
-- **`m10Ui.test.ts`**: Verifies compact number formatting (`3.2K`), portrait 5-tab shell, Crafting DAG Viewer, zero enemy cooldown/intent telegraphs, and hidden dev/engineering chrome in normal play.
-- **`m11m12Ui.test.ts`**: Verifies 5-step Onboarding Tour, Contextual Tips, upgraded Settings & Accessibility Suite (4 colorblind modes, 4 text sizes, Reduced Motion, High Contrast, Larger Tap Targets, Audio/Haptics, collapsed Developer Tools), ErrorBoundary/CorruptedSaveRecoveryScreen, responsive desktop sidebar shell, and headless Web Audio / Haptics graceful no-op behavior.
+- **`uiStability.test.ts`, `m10Ui.test.ts`, `m11m12Ui.test.ts`, `part4aUi.test.ts`**: Verifies all views, modals, accessibility settings, Workshop/Inventory/Character/Quests/Factions/Achievements/Endgame screens, and zero enemy cooldown/intent telegraphs render with `0` console errors/warnings.
+- **`part4bUi.test.ts`**: Verifies `InteractiveWorldMap` (SVG continent map, Frontier survey panel, region inspector, Open in Codex), `MasterLoreCodex` (persistent 3-pane layout, category tabs, `initialTarget` jump, live Carried+Bank counts, Bestiary kill counts, undiscovered `???` entries), and full `App` shell render cleanly with `0` console errors/warnings.
 
 ---
 
@@ -48,9 +48,9 @@ This command must return **no matches**.
 
 ---
 
-## Performance Targets
+## Performance & Integrity Budgets
 
-- **48-Hour Offline Catch-Up (`1,728,000` ticks)**: `< 500ms` (verified in `engine.test.ts` and `e2eBundle2.test.ts`).
-- **Serialized Save Footprint**: `< 2 MB` (typical active save is `< 100 KB`).
-- **Live Tick Loop**: `10 Hz` (`100ms`) fixed-timestep accumulator with bounded per-frame tick drain for smooth `60fps` UI responsiveness.
-- **Console Hygiene**: `0` React key collisions, `0` update-depth loops, `0` runtime errors or warnings in SSR and browser runs.
+- **48-Hour Offline Catch-Up (`1,728,000` ticks)**: `< 500ms` across all offline suites.
+- **Serialized Save Footprint**: `< 2 MB` (even with 12+ generated Frontier territories).
+- **Content Linter**: `0` errors, `0` warnings, `0` DAG cycles.
+- **Console Hygiene**: `0` React key collisions, `0` update-depth loops, `0` runtime errors or warnings.
