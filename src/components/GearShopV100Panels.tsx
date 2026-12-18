@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Archive,
   Coins,
-  Hammer,
+  Layers,
   Lock,
   RefreshCw,
   Shield,
@@ -16,15 +16,28 @@ import {
 import { AssetCrest } from './AssetCrest';
 import { contentRegistry } from '../registry/contentRegistry';
 import { computeRepairCost } from '../sim/crafting';
-import { computeShopBuyPrice, computeShopSellPrice } from '../sim/inventory';
+import {
+  computeShopBuyPrice,
+  computeShopSellPrice,
+  isMidRunGearSwapLocked,
+} from '../sim/inventory';
+import {
+  ALL_ITEM_TIERS,
+  BULK_FILTER_PRESETS,
+  isItemProtectedFromBulk,
+  previewBulkSell,
+} from '../sim/inventoryRules';
 import { computeAffixRerollCost } from '../sim/v100Formulas';
 import { formatCompactNumber } from '../utils/formatters';
 import type {
+  BulkActionFilter,
+  BulkItemCategory,
   CharacterState,
   ContentId,
   EquipSlotId,
   GameIntent,
   ItemInstance,
+  ItemTierId,
   LoadoutKind,
   SaveState,
 } from '../types/schema';
@@ -61,38 +74,91 @@ export function LoadoutAndRepairBar({ activeChar, sendIntent }: SharedV100Props)
   }, [activeChar.toolBelt]);
 
   const totalRepairAll = damagedGearCost + damagedToolsCost;
+  const swapLocked = isMidRunGearSwapLocked(activeChar);
+  const activeDomain = activeChar.loadoutConfig?.activeDomain ?? 'combat';
 
-  const loadouts: { id: LoadoutKind; label: string; icon: typeof Sword }[] = [
-    { id: 'combat', label: 'Combat Loadout', icon: Sword },
-    { id: 'crafting', label: 'Crafting Loadout', icon: Hammer },
-    { id: 'gathering', label: 'Gathering Loadout', icon: Trees },
+  const loadouts: {
+    id: LoadoutKind;
+    testId: string;
+    label: string;
+    title: string;
+    icon: typeof Sword;
+  }[] = [
+    {
+      id: 'combat',
+      testId: 'loadout-combat-btn',
+      label: 'Combat Loadout',
+      title: 'Equip best 12-slot Combat gear (class/subclass/weapon synergy + set bonuses)',
+      icon: Sword,
+    },
+    {
+      id: 'lifeskill',
+      testId: 'loadout-lifeskill-btn',
+      label: 'Lifeskill Loadout',
+      title: 'Equip best 10pc Pathfinder Artisan gear + best 25-tool Tool Belt tools',
+      icon: Trees,
+    },
+    {
+      id: 'all',
+      testId: 'loadout-all-btn',
+      label: 'Auto-Equip All',
+      title: 'Apply active gear domain cleanly + equip all best 25 Tool Belt tools',
+      icon: Layers,
+    },
   ];
 
   return (
     <div
       data-testid="loadout-and-repair-bar"
-      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-2"
+      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-2.5"
     >
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Single Unified Loadouts Menu */}
+      <div
+        data-testid="unified-loadout-menu"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-secondary)] pr-1">
+          Loadouts ({activeDomain === 'lifeskill' ? 'Lifeskill' : 'Combat'})
+        </span>
         {loadouts.map((lo) => {
           const Icon = lo.icon;
+          const isPrimary = lo.id === 'all';
           return (
             <button
               key={lo.id}
               type="button"
+              data-testid={lo.testId}
+              disabled={swapLocked}
+              title={
+                swapLocked
+                  ? 'Gear swaps locked during Abyssal dungeon run'
+                  : lo.title
+              }
               onClick={() => sendIntent({ type: 'AUTO_EQUIP_LOADOUT', loadout: lo.id })}
-              className="min-h-[34px] px-2.5 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-bold inline-flex items-center gap-1.5 hover:bg-[var(--accent-gold)]/20"
+              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                isPrimary
+                  ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] hover:opacity-90'
+                  : 'border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] hover:bg-[var(--accent-gold)]/20'
+              }`}
             >
               <Icon className="h-3.5 w-3.5" />
-              Auto-Equip {lo.label}
+              {lo.label}
             </button>
           );
         })}
+        {swapLocked && (
+          <span className="text-[10px] font-mono-num text-amber-300 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10">
+            <Lock className="h-3 w-3" />
+            Abyssal Lock
+          </span>
+        )}
       </div>
 
+      {/* Atomic Repair Controls */}
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
+          data-testid="repair-all-gear-btn"
           disabled={totalRepairAll <= 0}
           onClick={() => sendIntent({ type: 'REPAIR_ALL_GEAR' })}
           className="min-h-[34px] px-3 rounded-lg border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-45"
@@ -102,6 +168,7 @@ export function LoadoutAndRepairBar({ activeChar, sendIntent }: SharedV100Props)
         </button>
         <button
           type="button"
+          data-testid="repair-all-tools-btn"
           disabled={damagedToolsCost <= 0}
           onClick={() => sendIntent({ type: 'REPAIR_ALL_TOOLS' })}
           className="min-h-[34px] px-3 rounded-lg border border-sky-500/45 bg-sky-500/12 text-sky-300 text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-45"
@@ -346,11 +413,32 @@ export function AffixAndHeirloomPanel({ saveState, activeChar, sendIntent }: Sha
   );
 }
 
-export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: SharedV100Props) {
+const SHOP_BULK_CATEGORIES: { id: BulkItemCategory; label: string }[] = [
+  { id: 'junk', label: 'Junk' },
+  { id: 'gear', label: 'Gear' },
+  { id: 'tool', label: 'Tools' },
+  { id: 'material', label: 'Materials' },
+  { id: 'consumable', label: 'Consumables' },
+];
+
+export function MultiShopBrowserPanel({
+  saveState,
+  activeChar,
+  sendIntent,
+  initialMode = 'buy',
+}: SharedV100Props & { initialMode?: 'buy' | 'sell' }) {
   const allShops = useMemo(() => contentRegistry.shops.all(), []);
   const [selectedShopId, setSelectedShopId] = useState<ContentId>(
     allShops[0]?.id ?? 'shop_oakhaven_outfitter'
   );
+  const [shopMode, setShopMode] = useState<'buy' | 'sell'>(initialMode);
+  const [sellSource, setSellSource] = useState<'inventory' | 'bank' | 'overflow'>('inventory');
+  const [sendProceedsToBank, setSendProceedsToBank] = useState(false);
+  const [bulkSellFilter, setBulkSellFilter] = useState<BulkActionFilter>(
+    BULK_FILTER_PRESETS.poor_junk.filter
+  );
+  const [confirmBulkSellOpen, setConfirmBulkSellOpen] = useState(false);
+
   const selectedShop = allShops.find((s) => s.id === selectedShopId) ?? allShops[0];
 
   const outfitters = useMemo(
@@ -373,6 +461,44 @@ export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: Sha
 
   const totalGold = activeChar.carriedGold + (saveState.account.currencies.gold ?? 0);
 
+  const effectiveSellSource: 'inventory' | 'bank' | 'overflow' =
+    sellSource === 'overflow' && saveState.overflowStash.length === 0 ? 'inventory' : sellSource;
+
+  const sellList =
+    effectiveSellSource === 'bank'
+      ? saveState.sharedBank.items
+      : effectiveSellSource === 'overflow'
+        ? saveState.overflowStash
+        : activeChar.inventory;
+
+  const bulkSellPreview = useMemo(() => {
+    if (!selectedShop) return null;
+    return previewBulkSell({
+      items: sellList,
+      shop: selectedShop,
+      character: activeChar,
+      filter: bulkSellFilter,
+      computeSellUnitPrice: computeShopSellPrice,
+      registry: contentRegistry,
+    });
+  }, [sellList, selectedShop, activeChar, bulkSellFilter]);
+
+  const toggleBulkSellCategory = (cat: BulkItemCategory) => {
+    setBulkSellFilter((prev) => {
+      const has = prev.categories.includes(cat);
+      const next = has ? prev.categories.filter((c) => c !== cat) : [...prev.categories, cat];
+      return { ...prev, categories: next };
+    });
+  };
+
+  const toggleBulkSellTier = (tier: ItemTierId) => {
+    setBulkSellFilter((prev) => {
+      const has = prev.tiers.includes(tier);
+      const next = has ? prev.tiers.filter((t) => t !== tier) : [...prev.tiers, tier];
+      return { ...prev, tiers: next };
+    });
+  };
+
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
@@ -388,13 +514,45 @@ export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: Sha
               </p>
             </div>
           </div>
-          <div className="text-xs font-mono-num text-[var(--accent-gold)] font-bold inline-flex items-center gap-1.5">
-            <Coins className="h-4 w-4" />
-            Available Gold: {formatCompactNumber(totalGold)}g
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs font-mono-num text-[var(--accent-gold)] font-bold inline-flex items-center gap-1.5">
+              <Coins className="h-4 w-4" />
+              {formatCompactNumber(totalGold)}g
+            </div>
+
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+              <button
+                type="button"
+                data-testid="shop-mode-buy"
+                onClick={() => setShopMode('buy')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 ${
+                  shopMode === 'buy'
+                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <ShoppingBag className="h-3.5 w-3.5" />
+                Buy Stock
+              </button>
+              <button
+                type="button"
+                data-testid="shop-mode-sell"
+                onClick={() => setShopMode('sell')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 ${
+                  shopMode === 'sell'
+                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <Coins className="h-3.5 w-3.5" />
+                Sell Items
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Regional Outfitters (7) */}
+        {/* Regional Outfitters */}
         <div className="space-y-1.5">
           <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
             Regional Outfitters ({outfitters.length})
@@ -420,7 +578,7 @@ export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: Sha
           </div>
         </div>
 
-        {/* Faction Quartermasters (4) */}
+        {/* Faction Quartermasters */}
         {quartermasters.length > 0 && (
           <div className="space-y-1.5">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
@@ -451,7 +609,7 @@ export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: Sha
           </div>
         )}
 
-        {/* Active Shop Stock */}
+        {/* Active Shop Buy / Sell Panel */}
         {selectedShop && (
           <div className="space-y-3 border-t border-[var(--border-hairline)] pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -472,143 +630,394 @@ export function MultiShopBrowserPanel({ saveState, activeChar, sendIntent }: Sha
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {selectedShop.baseStock.map((entry, idx) => {
-                const def = contentRegistry.items.get(entry.itemId);
-                if (!def) return null;
-                const tier = entry.tier ?? 'common';
-                const price = computeShopBuyPrice(
-                  selectedShop,
-                  entry,
-                  contentRegistry,
-                  activeChar
-                );
-                const lockedItemRep = Boolean(entry.minFactionRep && shopRep < entry.minFactionRep);
-                const lockedItemQuest = Boolean(
-                  entry.requiredQuestId &&
-                    !activeChar.completedQuestIds.includes(entry.requiredQuestId)
-                );
-                const disabled =
-                  shopLockedByRep || shopLockedByQuest || lockedItemRep || lockedItemQuest;
-                const canAfford1 = totalGold >= price;
-                const canAfford5 = totalGold >= price * 5;
+            {shopMode === 'buy' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {selectedShop.baseStock.map((entry, idx) => {
+                  const def = contentRegistry.items.get(entry.itemId);
+                  if (!def) return null;
+                  const tier = entry.tier ?? 'common';
+                  const price = computeShopBuyPrice(
+                    selectedShop,
+                    entry,
+                    contentRegistry,
+                    activeChar
+                  );
+                  const lockedItemRep = Boolean(entry.minFactionRep && shopRep < entry.minFactionRep);
+                  const lockedItemQuest = Boolean(
+                    entry.requiredQuestId &&
+                      !activeChar.completedQuestIds.includes(entry.requiredQuestId)
+                  );
+                  const disabled =
+                    shopLockedByRep || shopLockedByQuest || lockedItemRep || lockedItemQuest;
+                  const canAfford1 = totalGold >= price;
+                  const canAfford5 = totalGold >= price * 5;
+                  const canAfford10 = totalGold >= price * 10;
 
-                return (
-                  <div
-                    key={`${selectedShop.id}_${entry.itemId}_${tier}_${idx}`}
-                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-col justify-between gap-2.5"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <AssetCrest
-                        imageKey={def.imageKey}
-                        alt={contentRegistry.strings.t(def.nameKey)}
-                        sizeClass="w-9 h-9"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold truncate">
-                          {contentRegistry.strings.t(def.nameKey)}
-                        </div>
-                        <div className="text-[10px] font-mono-num text-[var(--text-secondary)] capitalize">
-                          {tier} · {def.kind}
-                          {entry.minFactionRep ? ` · Rep ${entry.minFactionRep}+` : ''}
+                  return (
+                    <div
+                      key={`${selectedShop.id}_${entry.itemId}_${tier}_${idx}`}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <AssetCrest
+                          imageKey={def.imageKey}
+                          alt={contentRegistry.strings.t(def.nameKey)}
+                          sizeClass="w-9 h-9"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold truncate">
+                            {contentRegistry.strings.t(def.nameKey)}
+                          </div>
+                          <div className="text-[10px] font-mono-num text-[var(--text-secondary)] capitalize">
+                            {tier} · {def.kind}
+                            {entry.minFactionRep ? ` · Rep ${entry.minFactionRep}+` : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-mono-num font-bold text-[var(--accent-gold)]">
-                        {formatCompactNumber(price)}g
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={disabled || !canAfford1}
-                          onClick={() =>
-                            sendIntent({
-                              type: 'SHOP_BUY',
-                              shopId: selectedShop.id,
-                              itemId: entry.itemId,
-                              tier,
-                              quantity: 1,
-                            })
-                          }
-                          className="min-h-[30px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-40"
-                        >
-                          Buy ×1
-                        </button>
-                        {def.stackable && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono-num font-bold text-[var(--accent-gold)]">
+                          {formatCompactNumber(price)}g
+                        </span>
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            disabled={disabled || !canAfford5}
+                            disabled={disabled || !canAfford1}
                             onClick={() =>
                               sendIntent({
                                 type: 'SHOP_BUY',
                                 shopId: selectedShop.id,
                                 itemId: entry.itemId,
                                 tier,
-                                quantity: 5,
+                                quantity: 1,
                               })
                             }
-                            className="min-h-[30px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-bold disabled:opacity-40"
+                            className="min-h-[30px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-40"
                           >
-                            ×5
+                            Buy ×1
                           </button>
-                        )}
+                          {def.stackable && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={disabled || !canAfford5}
+                                onClick={() =>
+                                  sendIntent({
+                                    type: 'SHOP_BUY',
+                                    shopId: selectedShop.id,
+                                    itemId: entry.itemId,
+                                    tier,
+                                    quantity: 5,
+                                  })
+                                }
+                                className="min-h-[30px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-bold disabled:opacity-40"
+                              >
+                                ×5
+                              </button>
+                              <button
+                                type="button"
+                                disabled={disabled || !canAfford10}
+                                onClick={() =>
+                                  sendIntent({
+                                    type: 'SHOP_BUY',
+                                    shopId: selectedShop.id,
+                                    itemId: entry.itemId,
+                                    tier,
+                                    quantity: 10,
+                                  })
+                                }
+                                className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-bold disabled:opacity-40"
+                              >
+                                ×10
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {/* Bag / Bank / Overflow Sell Source Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      saveState.overflowStash.length > 0
+                        ? (['inventory', 'bank', 'overflow'] as const)
+                        : (['inventory', 'bank'] as const)
+                    ).map((src) => (
+                      <button
+                        key={src}
+                        type="button"
+                        data-testid={`shop-sell-source-${src}`}
+                        onClick={() => setSellSource(src)}
+                        className={`min-h-[32px] px-3 rounded-lg font-semibold border ${
+                          effectiveSellSource === src
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {src === 'inventory'
+                          ? `Bag (${activeChar.inventory.length})`
+                          : src === 'bank'
+                            ? `Bank (${saveState.sharedBank.items.length})`
+                            : `Overflow (${saveState.overflowStash.length})`}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sendProceedsToBank}
+                        onChange={(e) => setSendProceedsToBank(e.target.checked)}
+                        className="accent-[var(--accent-gold)]"
+                      />
+                      Send gold to Bank
+                    </label>
+                  </div>
+                </div>
+
+                {/* Bulk Sell Controls & Live Gold Preview */}
+                <div
+                  data-testid="shop-bulk-sell-panel"
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold">
+                      Bulk Sell ({effectiveSellSource === 'bank' ? 'Shared Bank' : effectiveSellSource === 'overflow' ? 'Overflow Stash' : 'Carried Bag'})
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(Object.keys(BULK_FILTER_PRESETS) as (keyof typeof BULK_FILTER_PRESETS)[]).map(
+                        (presetKey) => (
+                          <button
+                            key={presetKey}
+                            type="button"
+                            onClick={() => setBulkSellFilter(BULK_FILTER_PRESETS[presetKey].filter)}
+                            className="min-h-[28px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+                          >
+                            {BULK_FILTER_PRESETS[presetKey].label}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                        Types:
+                      </span>
+                      {SHOP_BULK_CATEGORIES.map((cat) => {
+                        const active = bulkSellFilter.categories.includes(cat.id);
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => toggleBulkSellCategory(cat.id)}
+                            className={`min-h-[26px] px-2 rounded-md border text-[11px] font-semibold ${
+                              active
+                                ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+                        Rarities:
+                      </span>
+                      {ALL_ITEM_TIERS.map((tier) => {
+                        const active = bulkSellFilter.tiers.includes(tier);
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            onClick={() => toggleBulkSellTier(tier)}
+                            className={`min-h-[26px] px-2 rounded-md border text-[11px] font-semibold capitalize ${
+                              active
+                                ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {tier}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-hairline)]">
+                    <div className="text-xs font-mono-num text-[var(--text-secondary)]">
+                      Matched:{' '}
+                      <strong className="text-[var(--text-primary)]">
+                        {bulkSellPreview?.totalItemCount ?? 0} items (
+                        {bulkSellPreview?.totalStackCount ?? 0} stacks)
+                      </strong>{' '}
+                      · Est.{' '}
+                      <strong className="text-[var(--accent-gold)]">
+                        +{formatCompactNumber(bulkSellPreview?.grandTotalGold ?? 0)}g
+                      </strong>
+                      {(bulkSellPreview?.skippedProtectedCount ?? 0) > 0 && (
+                        <span> · {bulkSellPreview!.skippedProtectedCount} protected skipped</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="shop-bulk-sell-trigger-btn"
+                      disabled={!bulkSellPreview || bulkSellPreview.totalItemCount === 0}
+                      onClick={() => setConfirmBulkSellOpen(true)}
+                      className="min-h-[32px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      Bulk Sell ({bulkSellPreview?.totalItemCount ?? 0} · +
+                      {formatCompactNumber(bulkSellPreview?.grandTotalGold ?? 0)}g)
+                    </button>
+                  </div>
+                </div>
+
+                {sellList.length === 0 ? (
+                  <p className="text-xs text-[var(--text-secondary)] italic">
+                    No items in selected storage to sell.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pr-1">
+                    {sellList.map((inst) => {
+                      const def = contentRegistry.items.get(inst.itemId);
+                      if (!def) return null;
+                      const unitSell = computeShopSellPrice(
+                        selectedShop,
+                        inst,
+                        activeChar,
+                        contentRegistry
+                      );
+                      const protectedItem = isItemProtectedFromBulk(inst, def);
+                      return (
+                        <div
+                          key={inst.instanceId}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">
+                              {inst.quantity}× {contentRegistry.strings.t(def.nameKey)}
+                            </div>
+                            <div className="text-[10px] font-mono-num text-[var(--accent-gold)]">
+                              {formatCompactNumber(unitSell)}g ea
+                              {protectedItem ? ' · Protected' : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={protectedItem}
+                              onClick={() =>
+                                sendIntent({
+                                  type: 'SHOP_SELL',
+                                  shopId: selectedShop.id,
+                                  instanceId: inst.instanceId,
+                                  quantity: 1,
+                                  source: effectiveSellSource,
+                                  sendProceedsToBank,
+                                })
+                              }
+                              className="min-h-[28px] px-2 rounded-lg border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-[10px] font-bold disabled:opacity-40"
+                            >
+                              ×1
+                            </button>
+                            {inst.quantity > 1 && (
+                              <button
+                                type="button"
+                                disabled={protectedItem}
+                                onClick={() =>
+                                  sendIntent({
+                                    type: 'SHOP_SELL',
+                                    shopId: selectedShop.id,
+                                    instanceId: inst.instanceId,
+                                    quantity: inst.quantity,
+                                    source: effectiveSellSource,
+                                    sendProceedsToBank,
+                                  })
+                                }
+                                className="min-h-[28px] px-2 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[10px] font-bold disabled:opacity-40"
+                              >
+                                All
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Bulk Sell Confirmation Modal */}
+                {confirmBulkSellOpen && bulkSellPreview && bulkSellPreview.totalItemCount > 0 && (
+                  <div
+                    data-testid="shop-bulk-sell-confirm-modal"
+                    className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Confirm Bulk Sell"
+                  >
+                    <div className="w-full max-w-md rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
+                      <div className="flex items-start gap-2.5">
+                        <Coins className="h-5 w-5 text-[var(--accent-gold)] shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <h3 className="font-display text-base font-bold">
+                            Confirm Bulk Sell ({bulkSellPreview.totalItemCount} Items)
+                          </h3>
+                          <p className="text-xs text-[var(--text-secondary)]">
+                            Sell{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {bulkSellPreview.totalItemCount} unlocked items
+                            </strong>{' '}
+                            to {contentRegistry.strings.t(selectedShop.nameKey)} for{' '}
+                            <strong className="text-[var(--accent-gold)]">
+                              +{formatCompactNumber(bulkSellPreview.grandTotalGold)}g
+                            </strong>{' '}
+                            (
+                            {sendProceedsToBank || effectiveSellSource === 'bank'
+                              ? 'sent to Shared Bank Vault'
+                              : 'added to Carried Gold'}
+                            )?
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkSellOpen(false)}
+                          className="min-h-[36px] px-3.5 rounded-lg border border-[var(--border-hairline)] text-xs font-semibold"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="shop-bulk-sell-confirm-btn"
+                          onClick={() => {
+                            sendIntent({
+                              type: 'SHOP_SELL_BULK',
+                              shopId: selectedShop.id,
+                              source: effectiveSellSource,
+                              filter: bulkSellFilter,
+                              sendProceedsToBank,
+                            });
+                            setConfirmBulkSellOpen(false);
+                          }}
+                          className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+                        >
+                          Confirm Bulk Sell
+                        </button>
                       </div>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-
-            {/* Quick Sell from Bag */}
-            {activeChar.inventory.length > 0 && (
-              <div className="border-t border-[var(--border-hairline)] pt-3 space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <ShoppingBag className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                  Quick Sell Carried Items
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
-                  {activeChar.inventory.slice(0, 12).map((inst) => {
-                    const def = contentRegistry.items.get(inst.itemId);
-                    if (!def) return null;
-                    const unitSell = computeShopSellPrice(
-                      selectedShop,
-                      inst,
-                      activeChar,
-                      contentRegistry
-                    );
-                    return (
-                      <div
-                        key={inst.instanceId}
-                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold truncate">
-                            {inst.quantity}× {contentRegistry.strings.t(def.nameKey)}
-                          </div>
-                          <div className="text-[10px] font-mono-num text-[var(--accent-gold)]">
-                            {formatCompactNumber(unitSell)}g ea
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            sendIntent({
-                              type: 'SHOP_SELL',
-                              shopId: selectedShop.id,
-                              instanceId: inst.instanceId,
-                              quantity: 1,
-                            })
-                          }
-                          className="min-h-[28px] px-2.5 rounded-lg border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-[10px] font-bold shrink-0"
-                        >
-                          Sell 1
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                )}
               </div>
             )}
           </div>

@@ -448,7 +448,8 @@ describe('Runewild M4 — Crafting DAG, 4-Tier Chain, Stations, Tools & 7-Tier Q
       instanceId: swords[0].instanceId,
       quantity: 1,
     });
-    expect(salvaged.state.characters.char_primary.skills.smithing.xp).toBeGreaterThan(0);
+    expect(salvaged.state.characters.char_primary.skills.salvaging.xp).toBeGreaterThan(0);
+    expect(salvaged.state.characters.char_primary.skills.smithing.xp).toBe(0);
     expect(
       salvaged.events.some((e) => e.type === 'ITEM_SALVAGED' && e.itemId === 'item_steel_longsword')
     ).toBe(true);

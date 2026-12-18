@@ -29,7 +29,9 @@ import {
 import {
   MAX_PARTY_SIZE,
   inferDefaultPartyRole,
+  isCombatPartyMode,
   restorePausedMemberSnapshotInPlace,
+  syncPartyMemberStatesInPlace,
 } from './party';
 import {
   computeActiveEventBonuses,
@@ -3848,8 +3850,15 @@ export function releasePartyMembersInPlace(
   if (leader.combatState) {
     leader.combatState.partyMembers = undefined;
   }
-  if (state.account.partyState && state.account.partyState.leaderId === leader.id && state.account.partyState.mode !== 'gathering') {
+  if (
+    reason === 'wiped' &&
+    state.account.partyState &&
+    state.account.partyState.leaderId === leader.id &&
+    isCombatPartyMode(state.account.partyState.mode)
+  ) {
     state.account.partyState = null;
+  } else {
+    syncPartyMemberStatesInPlace(state);
   }
   if (events) {
     events.push({
@@ -3979,7 +3988,13 @@ function attachPartyMembersInPlace(
     if (uniqueIds.length >= MAX_PARTY_SIZE - 1) break;
     if (id === leader.id || uniqueIds.includes(id)) continue;
     const mChar = state.characters[id];
-    if (!mChar || mChar.partyPaused) continue;
+    const isLeadersPartyMember = Boolean(
+      state.account.partyState &&
+        state.account.partyState.active &&
+        state.account.partyState.leaderId === leader.id &&
+        state.account.partyState.members.some((m) => m.characterId === id && !m.standby)
+    );
+    if (!mChar || (mChar.partyPaused && !isLeadersPartyMember)) continue;
     uniqueIds.push(id);
   }
   if (uniqueIds.length === 0 || !leader.combatState) return [];
@@ -4019,6 +4034,7 @@ function attachPartyMembersInPlace(
     });
   }
   leader.combatState.partyMembers = partyStates;
+  syncPartyMemberStatesInPlace(state);
   events.push({
     type: 'PARTY_COMBAT_STARTED',
     leaderId: leader.id,

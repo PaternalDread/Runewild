@@ -1,10 +1,12 @@
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
 import type { CharacterState, ItemInstance, SaveState } from '../types/schema';
+import { getItemEquipDomain } from './inventory';
 import {
   BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   compactStacksInPlace,
 } from './inventoryRules';
+import { isCombatPartyMode, syncPartyMemberStatesInPlace } from './party';
 import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
 import { STARTER_CLASS_IDS } from './raceClass';
 import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
@@ -237,7 +239,7 @@ export function normalizeV100SaveInPlace(
   account.dungeonClears = account.dungeonClears ?? {};
   account.raidClears = account.raidClears ?? {};
 
-  // 7. Validate persistent partyState & PAUSED_IN_PARTY snapshots across save/load
+  // 7. Validate persistent partyState, v1.0.2 member states/settings/presets & PAUSED_IN_PARTY snapshots across save/load
   let validParty = account.partyState ?? null;
   if (validParty) {
     const leaderExists = Boolean(validParty.leaderId && state.characters[validParty.leaderId]);
@@ -248,9 +250,13 @@ export function normalizeV100SaveInPlace(
       validParty = null;
     } else {
       validParty.members = validMembers.slice(0, 8);
+      validParty.lootPolicy = validParty.lootPolicy ?? 'leader_bag';
+      validParty.requireReadyCheck = validParty.requireReadyCheck ?? true;
+      validParty.autoFollowLeader = validParty.autoFollowLeader ?? true;
     }
   }
   account.partyState = validParty;
+  account.partyPresets = Array.isArray(account.partyPresets) ? account.partyPresets : [];
 
   const activePartyMemberIds = new Set<string>(
     validParty ? validParty.members.map((m) => m.characterId) : []
@@ -264,6 +270,14 @@ export function normalizeV100SaveInPlace(
       }
     }
   }
+
+  const backfillItemDomain = (inst: ItemInstance | null | undefined) => {
+    if (!inst) return;
+    const def = registry.items.get(inst.itemId);
+    if (def && (def.kind === 'equipment' || def.kind === 'tool')) {
+      inst.equipDomain = inst.equipDomain ?? getItemEquipDomain(def, registry);
+    }
+  };
 
   for (const ch of Object.values(state.characters)) {
     if (!ch) continue;
@@ -280,10 +294,54 @@ export function normalizeV100SaveInPlace(
       ? Math.max(0, ch.dailyQuestLastEpochMs!)
       : 0;
 
+    // Backfill canonical equipDomain tags across carried bag, equipped gear, and Tool Belt
+    for (const inst of ch.inventory) backfillItemDomain(inst);
+    for (const inst of Object.values(ch.equipment)) backfillItemDomain(inst);
+    for (const inst of Object.values(ch.toolBelt)) backfillItemDomain(inst);
+
+    // Backfill character loadoutConfig losslessly
+    if (!ch.loadoutConfig) {
+      const combatSlotItemIds: Record<string, string | null> = {};
+      const lifeskillSlotItemIds: Record<string, string | null> = {};
+      const toolSlotItemIds: Record<string, string | null> = {};
+      let lifeskillCount = 0;
+      let combatCount = 0;
+      for (const [slot, inst] of Object.entries(ch.equipment)) {
+        if (!inst) {
+          combatSlotItemIds[slot] = null;
+          lifeskillSlotItemIds[slot] = null;
+          continue;
+        }
+        const dom = inst.equipDomain ?? getItemEquipDomain(registry.items.get(inst.itemId), registry);
+        if (dom === 'lifeskill') {
+          lifeskillSlotItemIds[slot] = inst.itemId;
+          combatSlotItemIds[slot] = null;
+          lifeskillCount++;
+        } else {
+          combatSlotItemIds[slot] = inst.itemId;
+          lifeskillSlotItemIds[slot] = null;
+          combatCount++;
+        }
+      }
+      for (const [tSlot, tInst] of Object.entries(ch.toolBelt)) {
+        toolSlotItemIds[tSlot] = tInst?.itemId ?? null;
+      }
+      ch.loadoutConfig = {
+        activeDomain: lifeskillCount > combatCount ? 'lifeskill' : 'combat',
+        combatSlotItemIds,
+        lifeskillSlotItemIds,
+        toolSlotItemIds,
+        lastUpdatedTick: state.totalTicks,
+      };
+    }
+
     // Preserve PAUSED_IN_PARTY if member belongs to a valid active combat/dungeon/raid/infinite party;
     // clear stale flags only if party no longer exists (post-Rebirth or corrupt).
     const inCombatParty =
-      (validParty && validParty.mode !== 'gathering' && activePartyMemberIds.has(ch.id) && ch.id !== validParty.leaderId) ||
+      (validParty &&
+        isCombatPartyMode(validParty.mode) &&
+        activePartyMemberIds.has(ch.id) &&
+        ch.id !== validParty.leaderId) ||
       leaderCombatPartyIds.has(ch.id);
 
     if (ch.partyPaused) {
@@ -309,12 +367,26 @@ export function normalizeV100SaveInPlace(
     compactStacksInPlace(ch.inventory, registry, account, 'inst');
   }
 
+  for (const inst of state.sharedBank.items) backfillItemDomain(inst);
+  for (const inst of state.overflowStash) backfillItemDomain(inst);
+  for (const inst of account.heirloomVault.items) backfillItemDomain(inst);
+
+  syncPartyMemberStatesInPlace(state);
+
   compactStacksInPlace(state.sharedBank.items, registry, account, 'bank');
   compactStacksInPlace(state.overflowStash, registry, account, 'ovf');
   return state;
 }
 
 export function migrate_v0_9_2_to_v1_0_0(
+  raw: Record<string, unknown>,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const base = migrateV1ToV2(raw, registry);
+  return normalizeV100SaveInPlace(base, registry);
+}
+
+export function migrate_v1_0_x_to_v1_0_2(
   raw: Record<string, unknown>,
   registry: ContentRegistry = contentRegistry
 ): SaveState {

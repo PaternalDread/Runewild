@@ -9,6 +9,7 @@ import {
   Recycle,
   Search,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { ActionQueueDrawer } from './ActionQueueDrawer';
 import { AssetCrest } from './AssetCrest';
@@ -18,6 +19,7 @@ import { SkillsView } from './SkillsView';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatTicksDuration } from '../sim/clock';
+import { getLifeskillPartySummary } from '../sim/lifeskillParty';
 import {
   computeQualityScore,
   computeSalvageOutputs,
@@ -25,7 +27,12 @@ import {
   getMilestoneQsBonus,
   getRecipeBlockingStatus,
   getTierRank,
+  resolveSalvageXpPreview,
 } from '../sim/crafting';
+import {
+  BASE_INVENTORY_SLOTS,
+  previewBulkSalvage,
+} from '../sim/inventoryRules';
 import { getStationSpeedBonusPct } from '../sim/itemTiers';
 import { computeEffectiveDurationTicks } from '../sim/skills';
 import { getEffectiveMasteryLevel } from '../sim/xp';
@@ -49,6 +56,7 @@ interface WorkshopViewProps {
   initialStationId?: ContentId;
   initialSkillId?: ContentId;
   initialSubTab?: WorkshopSubTab;
+  onOpenParty?: () => void;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
@@ -135,6 +143,7 @@ export function WorkshopView({
   initialStationId,
   initialSkillId,
   initialSubTab,
+  onOpenParty,
   onOpenInCodex,
 }: WorkshopViewProps) {
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
@@ -214,6 +223,17 @@ export function WorkshopView({
   }, [workshopRecipes, selectedStationId, skillFilter, recipeKindFilter, recipeSearch]);
 
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
+  const lsParty = useMemo(
+    () => getLifeskillPartySummary(saveState, activeChar.id),
+    [saveState, activeChar.id]
+  );
+  const usePartyCraftCta =
+    lsParty.active && lsParty.isLifeskillMode && lsParty.isLeader && lsParty.totalActiveCount > 1;
+  const leaderClassLabel = useMemo(() => {
+    if (!lsParty.leaderClassId) return null;
+    const cls = contentRegistry.classes.get(lsParty.leaderClassId);
+    return cls ? contentRegistry.strings.t(cls.nameKey) : lsParty.leaderClassId;
+  }, [lsParty.leaderClassId]);
 
   const salvageableItems = useMemo(
     () =>
@@ -237,7 +257,44 @@ export function WorkshopView({
             Shared Bank automatically
           </p>
         </div>
-        <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {lsParty.active ? (
+            <button
+              type="button"
+              data-testid="lifeskill-party-status-chip"
+              onClick={() => onOpenParty?.()}
+              className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                lsParty.isLifeskillMode
+                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:border-emerald-400'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-gold)]'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {lsParty.isLifeskillMode ? 'Lifeskill Party' : `Party (${lsParty.mode})`} (
+                {lsParty.totalActiveCount})
+                {lsParty.leaderName
+                  ? ` · ${lsParty.leaderName}${leaderClassLabel ? ` (${leaderClassLabel})` : ''}`
+                  : ''}
+                {lsParty.isLifeskillMode && lsParty.currentTaskLabel
+                  ? ` · ${lsParty.currentTaskLabel}`
+                  : ''}
+              </span>
+            </button>
+          ) : (
+            onOpenParty && (
+              <button
+                type="button"
+                data-testid="lifeskill-open-party-btn"
+                onClick={onOpenParty}
+                className="min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-gold)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                <span>Open Party</span>
+              </button>
+            )
+          )}
+          <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
           <button
             type="button"
             onClick={() => setSubTab('craft')}
@@ -288,6 +345,7 @@ export function WorkshopView({
             Crafting DAG
           </button>
         </div>
+        </div>
       </div>
 
       {subTab === 'dag' ? (
@@ -304,6 +362,7 @@ export function WorkshopView({
           sendIntent={sendIntent}
           lockedCategory="processing"
           initialSkillId={skillFilter ?? undefined}
+          onOpenParty={onOpenParty}
           onOpenInCodex={onOpenInCodex}
           onOpenWorkshopForSkill={(skillId, stationId) => {
             setSkillFilter(skillId);
@@ -664,13 +723,25 @@ export function WorkshopView({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
+                          data-testid={`workshop-recipe-cta-${rec.id}`}
                           disabled={!status.canCraft}
                           onClick={() =>
                             sendIntent({ type: 'START_CRAFTING_RECIPE', recipeId: rec.id })
                           }
-                          className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          {isRunning ? 'Crafting' : status.canCraft ? 'Craft' : 'Blocked'}
+                          <Hammer className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {isRunning
+                              ? usePartyCraftCta
+                                ? `Crafting with Party (${lsParty.totalActiveCount})`
+                                : 'Crafting'
+                              : status.canCraft
+                                ? usePartyCraftCta
+                                  ? `Craft with Party (${lsParty.totalActiveCount})`
+                                  : 'Craft'
+                                : 'Blocked'}
+                          </span>
                         </button>
 
                         {queueUnlocked && (
@@ -696,6 +767,7 @@ export function WorkshopView({
                         {onOpenInCodex && (
                           <button
                             type="button"
+                            data-testid={`workshop-recipe-codex-${rec.id}`}
                             aria-label={`Open ${contentRegistry.strings.t(rec.nameKey)} in Codex`}
                             title="Open recipe in Codex"
                             onClick={() => onOpenInCodex(rec.id, 'crafting')}
@@ -713,61 +785,117 @@ export function WorkshopView({
           </section>
 
           {/* Compact Salvage Bench (No duplicate Tool Belt — Tool Belt lives in Inventory) */}
-          {salvageableItems.length > 0 && (
-            <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Recycle className="h-5 w-5 text-[var(--accent-gold)]" />
-                <div>
-                  <h3 className="font-display text-base font-bold">
-                    Quick Salvage Bench ({salvageableItems.length} Unlocked Items)
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Reclaim crafting materials and artisan XP from surplus unlocked bag gear
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-                {salvageableItems.slice(0, 9).map((inst) => {
-                  const def = contentRegistry.items.get(inst.itemId);
-                  if (!def) return null;
-                  const out = computeSalvageOutputs(def, inst.tier, contentRegistry);
-                  return (
-                    <div
-                      key={inst.instanceId}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">
-                          {contentRegistry.strings.t(def.nameKey)} ({TIER_LABELS[inst.tier]}) ×
-                          {formatCompactNumber(inst.quantity)}
-                        </div>
-                        <div className="text-[10px] font-mono-num text-[var(--text-secondary)] truncate">
-                          +{out.xpGained} XP · Returns {TIER_LABELS[inst.tier]}:{' '}
-                          {out.returnedItems
-                            .map(
-                              (r) =>
-                                `${r.quantity}× ${contentRegistry.strings.t(
-                                  contentRegistry.items.get(r.itemId)?.nameKey ?? r.itemId
-                                )}`
-                            )
-                            .join(', ')}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          sendIntent({ type: 'SALVAGE_ITEM', instanceId: inst.instanceId })
-                        }
-                        className="min-h-[40px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:border-[var(--accent-gold)] shrink-0"
-                      >
-                        Salvage
-                      </button>
+          {salvageableItems.length > 0 && (() => {
+            const workshopBulkFilter = {
+              categories: ['gear', 'tool'] as ('gear' | 'tool')[],
+              tiers: ['poor', 'common', 'uncommon'] as ItemTierId[],
+            };
+            const workshopBulkPreview = previewBulkSalvage({
+              items: activeChar.inventory,
+              source: 'inventory',
+              maxSlots: BASE_INVENTORY_SLOTS,
+              filter: workshopBulkFilter,
+              computeSalvage: computeSalvageOutputs,
+              computeXp: (itemDef, tier, quantity, reg) =>
+                resolveSalvageXpPreview({
+                  itemDef,
+                  tierId: tier,
+                  quantity,
+                  character: activeChar,
+                  account: saveState.account,
+                  registry: reg,
+                }).totalXp,
+              registry: contentRegistry,
+            });
+            return (
+              <section
+                data-testid="workshop-salvage-bench"
+                className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Recycle className="h-5 w-5 text-[var(--accent-gold)]" />
+                    <div>
+                      <h3 className="font-display text-base font-bold">
+                        Quick Salvage Bench ({salvageableItems.length} Unlocked Items)
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Reclaim crafting materials and Salvaging XP from surplus unlocked bag gear
+                      </p>
                     </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+                  </div>
+                  {workshopBulkPreview.totalItemCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="workshop-bulk-salvage-btn"
+                      disabled={workshopBulkPreview.blockedByCapacity}
+                      onClick={() =>
+                        sendIntent({
+                          type: 'BULK_SALVAGE',
+                          source: 'inventory',
+                          filter: workshopBulkFilter,
+                        })
+                      }
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45"
+                    >
+                      <Recycle className="h-3.5 w-3.5" />
+                      Bulk Salvage &lt;= Uncommon ({workshopBulkPreview.totalItemCount} · +
+                      {formatCompactNumber(workshopBulkPreview.totalXp)} Salvaging XP)
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {salvageableItems.slice(0, 9).map((inst) => {
+                    const def = contentRegistry.items.get(inst.itemId);
+                    if (!def) return null;
+                    const out = computeSalvageOutputs(def, inst.tier, contentRegistry);
+                    const xpPreview = resolveSalvageXpPreview({
+                      itemDef: def,
+                      tierId: inst.tier,
+                      quantity: 1,
+                      character: activeChar,
+                      account: saveState.account,
+                      registry: contentRegistry,
+                    });
+                    return (
+                      <div
+                        key={inst.instanceId}
+                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate">
+                            {contentRegistry.strings.t(def.nameKey)} ({TIER_LABELS[inst.tier]}) ×
+                            {formatCompactNumber(inst.quantity)}
+                          </div>
+                          <div className="text-[10px] font-mono-num text-[var(--text-secondary)] truncate">
+                            +{formatCompactNumber(xpPreview.totalXp)} Salvaging XP · Returns{' '}
+                            {TIER_LABELS[inst.tier]}:{' '}
+                            {out.returnedItems
+                              .map(
+                                (r) =>
+                                  `${r.quantity}× ${contentRegistry.strings.t(
+                                    contentRegistry.items.get(r.itemId)?.nameKey ?? r.itemId
+                                  )}`
+                              )
+                              .join(', ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendIntent({ type: 'SALVAGE_ITEM', instanceId: inst.instanceId })
+                          }
+                          className="min-h-[40px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:border-[var(--accent-gold)] shrink-0"
+                        >
+                          Salvage
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
           <ActionQueueDrawer
             saveState={saveState}
             activeChar={activeChar}

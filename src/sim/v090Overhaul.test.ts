@@ -397,9 +397,9 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     const mig = migRes.state!;
     const mCh = mig.characters[charId];
 
-    // Content version bumped to latest (1.0.1)
+    // Content version bumped to latest (1.0.2)
     expect(mig.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.contentVersion).toBe('1.0.1');
+    expect(mig.contentVersion).toBe('1.0.2');
 
     // Legacy `equipment.tool` removed; T12 pickaxe placed into toolBelt.pickaxe, old copper pickaxe preserved in inventory
     expect('tool' in mCh.equipment).toBe(false);

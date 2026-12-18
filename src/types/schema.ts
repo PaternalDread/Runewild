@@ -396,6 +396,8 @@ export interface ItemAffixRoll {
   isCapstone?: boolean;
 }
 
+export type EquipDomain = 'combat' | 'lifeskill' | 'universal';
+
 export interface ItemDef {
   id: ContentId;
   nameKey: string;
@@ -417,6 +419,7 @@ export interface ItemDef {
   fixedPrice?: number;
   slotWeight?: number;
   equipSlot?: EquipSlotId;
+  equipDomain?: EquipDomain;
   setId?: ContentId;
   archetypeTag?: SetArchetypeTag;
   isTwoHanded?: boolean;
@@ -978,6 +981,7 @@ export interface ItemInstance {
   upgradeLevel?: number;
   locked?: boolean;
   isHeirloom?: boolean;
+  equipDomain?: EquipDomain;
 }
 
 export interface ActionSnapshot {
@@ -1023,7 +1027,10 @@ export interface ActiveTaskState {
   snapshotInputs?: { itemId: ContentId; quantity: number }[];
   actionSnapshot?: ActionSnapshot;
   queueEntryId?: string;
-  pausedReason?: 'inventory_full' | 'PAUSED_IN_PARTY';
+  pausedReason?: 'inventory_full' | 'PAUSED_IN_PARTY' | 'missing_inputs' | 'missing_tool';
+  mirroredFromPartyId?: string;
+  mirroredLeaderTargetId?: ContentId;
+  mirroredFallback?: boolean;
 }
 
 export type QueueStopCondition =
@@ -1086,8 +1093,15 @@ export interface CombatLogEntry {
 }
 
 export type PartyRole = 'tank' | 'healer' | 'dps' | 'support' | 'hybrid';
-export type PartyMode = 'combat' | 'dungeon' | 'raid' | 'infinite' | 'gathering';
-export type LoadoutKind = 'combat' | 'crafting' | 'gathering';
+export type PartyMode = 'combat' | 'dungeon' | 'raid' | 'infinite' | 'gathering' | 'crafting';
+export type PartyMemberActivityState =
+  | 'LEADING'
+  | 'ASSISTING'
+  | 'IN_COMBAT'
+  | 'PAUSED_IN_PARTY'
+  | 'STANDBY';
+export type PartyLootPolicy = 'leader_bag' | 'shared_bank' | 'need_greed';
+export type LoadoutKind = 'combat' | 'lifeskill' | 'all' | 'crafting' | 'gathering';
 export type DungeonDifficultyId =
   | 'novice'
   | 'adept'
@@ -1109,8 +1123,26 @@ export interface PausedTaskSnapshot {
 export interface PartyMemberState {
   characterId: string;
   role: PartyRole;
+  state?: PartyMemberActivityState;
+  standby?: boolean;
   pausedSnapshot?: PausedTaskSnapshot;
+  preMirrorSnapshot?: PausedTaskSnapshot;
+  mirroredTargetId?: ContentId;
+  mirroredFallback?: boolean;
+  mirroredBlockedReason?: 'missing_tool' | 'missing_inputs' | 'inventory_full';
   contributedTicks?: number;
+}
+
+export interface PartyPreset {
+  id: string;
+  name: string;
+  mode: PartyMode;
+  leaderId: string;
+  memberIds: string[];
+  roles: Record<string, PartyRole>;
+  lootPolicy: PartyLootPolicy;
+  requireReadyCheck?: boolean;
+  autoFollowLeader?: boolean;
 }
 
 export interface PersistentPartyState {
@@ -1123,7 +1155,18 @@ export interface PersistentPartyState {
   difficulty?: DungeonDifficultyId;
   createdAtTick: TickCount;
   sharedYieldPool?: Record<ContentId, number>;
+  lootPolicy?: PartyLootPolicy;
+  requireReadyCheck?: boolean;
+  autoFollowLeader?: boolean;
   active: boolean;
+}
+
+export interface CharacterLoadoutConfig {
+  activeDomain: 'combat' | 'lifeskill';
+  combatSlotItemIds: Record<string, string | null>;
+  lifeskillSlotItemIds: Record<string, string | null>;
+  toolSlotItemIds: Record<string, string | null>;
+  lastUpdatedTick?: TickCount;
 }
 
 export interface ActiveConsumableBuff {
@@ -1324,6 +1367,7 @@ export interface CharacterState {
   dailyQuestResetDay?: number;
   dailyQuestLastEpochMs?: number;
   affixRerollCounts?: Record<string, number>;
+  loadoutConfig?: CharacterLoadoutConfig;
   prestigeCount: number;
   stats?: CharacterStats;
 }
@@ -1347,6 +1391,7 @@ export interface AccountState {
   heirloomSlots?: ItemInstance[];
   heirloomVault?: HeirloomVaultState;
   partyState?: PersistentPartyState | null;
+  partyPresets?: PartyPreset[];
   profile?: AccountProfileState;
   dungeonLockouts?: Record<ContentId, TickCount>;
   dungeonClears?: Record<ContentId, number>;
@@ -1816,7 +1861,7 @@ export type SimEvent =
       source: 'active' | 'passive';
       slotIndex?: number;
       label: string;
-      reason: 'inventory_full';
+      reason: 'inventory_full' | 'missing_inputs' | 'missing_tool' | 'PAUSED_IN_PARTY';
     }
   | {
       type: 'PASSIVE_SLOT_UNLOCKED';
@@ -1936,6 +1981,12 @@ export type SimEvent =
       loadout: LoadoutKind;
       equippedCount: number;
       slotsChanged: string[];
+      combatUpdated?: number;
+      lifeskillGearUpdated?: number;
+      toolsUpdated?: number;
+      deferredCount?: number;
+      spilledCount?: number;
+      summary?: string;
     }
   | {
       type: 'AFFIXES_REROLLED';
@@ -2121,6 +2172,8 @@ export type GameIntent =
       instanceId: string;
       quantity: number;
       fromBank?: boolean;
+      source?: 'inventory' | 'bank' | 'overflow';
+      sendProceedsToBank?: boolean;
     }
   | {
       type: 'COMPLETE_FIRST_RUN_CREATION';
@@ -2491,11 +2544,48 @@ export type GameIntent =
       targetRegionId?: ContentId;
       targetDungeonId?: ContentId;
       difficulty?: DungeonDifficultyId;
+      lootPolicy?: PartyLootPolicy;
+      requireReadyCheck?: boolean;
+      autoFollowLeader?: boolean;
     }
   | {
       type: 'SET_PARTY_MEMBER_ROLE';
       characterId: string;
       role: PartyRole;
+    }
+  | {
+      type: 'SET_PARTY_LEADER';
+      leaderId: string;
+    }
+  | {
+      type: 'SET_PARTY_MODE';
+      mode: PartyMode;
+    }
+  | {
+      type: 'SET_PARTY_MEMBER_STANDBY';
+      characterId: string;
+      standby: boolean;
+    }
+  | {
+      type: 'UPDATE_PARTY_SETTINGS';
+      patch: {
+        lootPolicy?: PartyLootPolicy;
+        requireReadyCheck?: boolean;
+        autoFollowLeader?: boolean;
+      };
+    }
+  | {
+      type: 'SAVE_PARTY_PRESET';
+      name: string;
+      presetId?: string;
+    }
+  | {
+      type: 'APPLY_PARTY_PRESET';
+      presetId: string;
+    }
+  | {
+      type: 'DELETE_PARTY_PRESET';
+      presetId: string;
     }
   | {
       type: 'LEAVE_PARTY';

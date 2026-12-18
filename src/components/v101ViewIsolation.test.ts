@@ -163,12 +163,13 @@ describe('Runewild v1.0.1 — Strict 1:1 View Isolation & Enemy Display Name Cle
     expect(trainingHtml).toContain('data-testid="skills-view-combat"');
     expect(trainingHtml).toContain('Combat (24)');
     expect(trainingHtml).toContain('Ability Loadout');
-    expect(trainingHtml).toContain('data-testid="open-party-loadout-btn"');
+    expect(trainingHtml).toContain('data-testid="combat-party-status-chip"');
     expect(trainingHtml).not.toContain('data-testid="hunting-grounds-panel"');
     expect(trainingHtml).not.toContain('data-testid="dungeons-browser-panel"');
     expect(trainingHtml).not.toContain('data-testid="raids-browser-panel"');
     expect(trainingHtml).not.toContain('data-testid="combat-infinite-dungeon-panel"');
     expect(trainingHtml).not.toContain('data-testid="party-builder-panel"');
+    expect(trainingHtml).not.toContain('data-testid="party-loadout-drawer"');
     expect(trainingHtml).not.toContain('data-testid="skills-category-filter-pills"');
 
     // 2) Hunting Grounds: ONLY Region Selector + Enemy Hunting Grid + Summary Combat Log (NO Branching Dungeons, NO Infinite launcher, NO shared tab bar, NO inline PartyBuilder)
@@ -183,7 +184,7 @@ describe('Runewild v1.0.1 — Strict 1:1 View Isolation & Enemy Display Name Cle
     expect(huntingHtml).toContain('data-testid="combat-view-hunting"');
     expect(huntingHtml).toContain('data-testid="hunting-grounds-panel"');
     expect(huntingHtml).toContain('Summary Combat Log');
-    expect(huntingHtml).toContain('data-testid="open-party-loadout-btn"');
+    expect(huntingHtml).toContain('data-testid="combat-party-status-chip"');
     expect(huntingHtml).not.toContain('Branching Dungeons');
     expect(huntingHtml).not.toContain('Endless Challenge Mode');
     expect(huntingHtml).not.toContain('Dungeons (50)');
@@ -243,27 +244,20 @@ describe('Runewild v1.0.1 — Strict 1:1 View Isolation & Enemy Display Name Cle
     expect(raidsHtml).not.toContain('data-testid="combat-infinite-dungeon-panel"');
     expect(raidsHtml).not.toContain('data-testid="party-builder-panel"');
 
-    // 6) Party & Loadout Drawer mounts PartyBuilderPanel + LoadoutAndRepairBar ONLY when opened
-    const drawerHtml = renderToStaticMarkup(
-      createElement(CombatView, {
-        saveState: state,
-        activeChar,
-        sendIntent: noop,
-        isolatedMode: 'raids',
-        initialPartyDrawerOpen: true,
-      })
-    );
-    expect(drawerHtml).toContain('data-testid="party-loadout-drawer"');
-    expect(drawerHtml).toContain('data-testid="party-builder-panel"');
-    expect(drawerHtml).toContain('Repair All');
+    // 6) Dedicated top-level Party route renders PartyView; Combat routes have NO party-loadout-drawer
+    const partyRouteHtml = renderToStaticMarkup(createElement(App, { initialRoute: 'party' }));
+    expect(partyRouteHtml).toContain('data-testid="party-view"');
+    expect(raidsHtml).toContain('data-testid="combat-party-status-chip"');
+    expect(raidsHtml).not.toContain('data-testid="party-loadout-drawer"');
 
-    // Verify App routes map 1:1 for all Combat routes
+    // Verify App routes map 1:1 for all Combat routes + Party
     const combatRoutes: [SidebarRouteId, string][] = [
       ['combat_training', 'data-testid="combat-view-training"'],
       ['hunting_grounds', 'data-testid="combat-view-hunting"'],
       ['dungeons', 'data-testid="combat-view-dungeons"'],
       ['infinite_dungeon', 'data-testid="combat-view-infinite"'],
       ['raids', 'data-testid="combat-view-raids"'],
+      ['party', 'data-testid="party-view"'],
     ];
     for (const [route, expectedTestId] of combatRoutes) {
       const routeHtml = renderToStaticMarkup(createElement(App, { initialRoute: route }));

@@ -69,6 +69,7 @@ import { getUnifiedStorage } from './persistence/nativeSaveBridge';
 import { contentRegistry } from './registry/contentRegistry';
 import { TICKS_PER_SECOND } from './sim/clock';
 import { advanceState, dispatchIntent } from './sim/engine';
+import { getLifeskillPartySummary } from './sim/lifeskillParty';
 import { BASE_INVENTORY_SLOTS } from './sim/inventoryRules';
 import { exportSaveToString, importSaveFromString } from './sim/migrations';
 import {
@@ -197,6 +198,7 @@ const PRIMARY_TABS: {
 
 export type SidebarRouteId =
   | 'character'
+  | 'party'
   | 'inventory'
   | 'bank'
   | 'shop'
@@ -229,6 +231,7 @@ const SIDEBAR_GROUPS: {
     label: 'Character',
     items: [
       { id: 'character', label: 'Character', icon: User },
+      { id: 'party', label: 'Party', icon: Users },
       { id: 'inventory', label: 'Inventory', icon: Backpack },
       { id: 'bank', label: 'Bank', icon: Landmark },
       { id: 'shop', label: 'Shop', icon: Store },
@@ -413,6 +416,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return { ...base, activeTab: 'inventory' as PrimaryTab, invSubTab: 'bank' as InventorySubTab };
       case 'shop':
         return { ...base, activeTab: 'inventory' as PrimaryTab, invSubTab: 'shop' as InventorySubTab };
+      case 'party':
       case 'stats':
       case 'achievements':
       case 'map':
@@ -658,10 +662,28 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
       for (const ev of events) {
         if (ev.type === 'INVENTORY_FULL_BLOCKED') {
           pushNotification(ev.reason, 'warn');
+        } else if (ev.type === 'TASK_PAUSED' && ev.reason !== 'PAUSED_IN_PARTY') {
+          const pausedChar = saveStateRef.current.characters[ev.characterId];
+          const charPrefix =
+            ev.characterId !== saveStateRef.current.activeCharacterId && pausedChar
+              ? `${pausedChar.name}: `
+              : '';
+          const reasonLabel =
+            ev.reason === 'missing_inputs'
+              ? 'Missing inputs'
+              : ev.reason === 'missing_tool'
+                ? 'Missing tool'
+                : 'Inventory & Bank full';
+          pushNotification(`${charPrefix}Paused ${ev.label} (${reasonLabel}).`, 'warn');
         } else if (ev.type === 'SKILL_LEVELED_UP' && curSettings.notifications.levelUp !== false) {
           const sk = contentRegistry.skills.get(ev.skillId);
+          const lvChar = saveStateRef.current.characters[ev.characterId];
+          const charPrefix =
+            ev.characterId !== saveStateRef.current.activeCharacterId && lvChar
+              ? `${lvChar.name}: `
+              : '';
           pushNotification(
-            `${sk ? contentRegistry.strings.t(sk.nameKey) : ev.skillId} reached Level ${ev.newLevel}!`,
+            `${charPrefix}${sk ? contentRegistry.strings.t(sk.nameKey) : ev.skillId} reached Level ${ev.newLevel}!`,
             'success'
           );
         } else if (ev.type === 'PASSIVE_SLOT_UNLOCKED') {
@@ -679,7 +701,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
           pushNotification(`Auto-equipped upgrades in ${ev.slotsChanged.length} slot(s).`, 'success');
         } else if (ev.type === 'LOADOUT_EQUIPPED') {
           pushNotification(
-            `Equipped ${ev.loadout} loadout (${ev.equippedCount} slot(s) updated).`,
+            ev.summary ?? `Equipped ${ev.loadout} loadout (${ev.equippedCount} slot(s) updated).`,
             'success'
           );
         } else if (ev.type === 'REPAIR_ALL_COMPLETED') {
@@ -1188,6 +1210,9 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         setOverflowRoute(null);
         setActiveTab('character');
         return;
+      case 'party':
+        setOverflowRoute('party');
+        return;
       case 'inventory':
         setOverflowRoute(null);
         setInvSubTab('bag');
@@ -1510,12 +1535,22 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                       />
                     </div>
                   )}
-                  {activeParty && activeParty.members.length > 1 && (
-                    <div className="text-[10px] font-mono-num text-cyan-300 flex items-center gap-1">
-                      <Users className="h-3 w-3 shrink-0" />
-                      Party: {activeParty.members.length}/8 ({activeParty.mode})
-                    </div>
-                  )}
+                  {activeParty && activeParty.members.length > 1 && (() => {
+                    const lsSummary = getLifeskillPartySummary(saveState, activeChar.id);
+                    return (
+                      <button
+                        type="button"
+                        data-testid="sidebar-party-live-btn"
+                        onClick={() => selectSidebarRoute('party')}
+                        className="text-[10px] font-mono-num text-cyan-300 flex items-center gap-1 hover:underline"
+                      >
+                        <Users className="h-3 w-3 shrink-0" />
+                        {lsSummary.isLifeskillMode
+                          ? `Lifeskill Party: ${lsSummary.totalActiveCount}/8${lsSummary.mirroredCount > 0 ? ` · ${lsSummary.mirroredCount} mirroring` : ''}`
+                          : `Party: ${activeParty.members.length}/8 (${activeParty.mode})`}
+                      </button>
+                    );
+                  })()}
                   {tracker.canCancel && tracker.cancelIntent && (
                     <div className="flex items-center gap-1.5 pt-0.5">
                       <button
@@ -1950,6 +1985,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 sendIntent={sendIntent}
                 initialSkillId={preferredSkillId}
                 lockedCategory={preferredSkillCategory}
+                onOpenParty={() => selectSidebarRoute('party')}
                 onOpenInCodex={handleOpenInCodex}
                 onOpenWorkshopForSkill={(skillId) => {
                   setPreferredWorkshopSkillId(skillId);
@@ -1971,6 +2007,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 initialRegionId={preferredCombatRegionId}
                 isolatedMode={preferredCombatMode}
                 initialSkillId={preferredSkillId}
+                onOpenParty={() => selectSidebarRoute('party')}
                 onOpenInCodex={handleOpenInCodex}
                 onOpenWorkshopPassives={() => {
                   setPreferredWorkshopSubTab('passives');
@@ -1987,6 +2024,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 initialSkillId={preferredWorkshopSkillId}
                 initialSubTab={preferredWorkshopSubTab}
                 onJumpToSkillAction={navigateToSkill}
+                onOpenParty={() => selectSidebarRoute('party')}
                 onOpenInCodex={handleOpenInCodex}
               />
             ) : activeTab === 'inventory' ? (
@@ -1996,6 +2034,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 sendIntent={sendIntent}
                 subTab={invSubTab}
                 onSubTabChange={setInvSubTab}
+                onOpenShop={() => selectSidebarRoute('shop')}
                 onOpenInCodex={handleOpenInCodex}
               />
             ) : (

@@ -121,7 +121,8 @@ describe('Post-MVP Mega-Batch 2 — Dynamic Portrait UI for 150 Skills & All 7 C
         sendIntent: noop,
       })
     ).replace(/<!-- -->/g, '');
-    expect(shopHtml).toContain('Oakhaven Outfitter');
+    expect(shopHtml).toContain('Shared Account Bank');
+    expect(shopHtml).toContain('Overflow Stash');
 
     const charHtml = renderToString(
       React.createElement(CharacterView, {

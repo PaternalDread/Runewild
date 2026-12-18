@@ -14,7 +14,6 @@ import {
   Users,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
-import { LoadoutAndRepairBar } from './GearShopV100Panels';
 import { V100_ACHIEVEMENTS } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -359,13 +358,6 @@ export function CharacterView({
             </div>
           ))}
         </div>
-
-        {/* 3 Loadout Auto-Equip & Repair Bar */}
-        <LoadoutAndRepairBar
-          saveState={saveState}
-          activeChar={activeChar}
-          sendIntent={sendIntent}
-        />
       </section>
 
       {/* Class Progression, Subclasses & Dynamic Respec */}

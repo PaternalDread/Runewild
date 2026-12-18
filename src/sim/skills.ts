@@ -229,22 +229,41 @@ export function computeSkillBonusesInto(
   const skillDef = registry.skills.get(skillId);
   const setSkillBonus = getSetSkillBonusesForCategory(character, skillDef?.category, registry);
 
-  // Evaluate v1.0.0 Cooperative Gathering Party Aura (+3% speed, +4% yield, +0.05 QS per extra member, max 7 extra)
+  // Evaluate v1.0.2 Cooperative Gathering & Crafting/Workshop Party Assist Aura
+  // Assisting members NEVER self-pause, NEVER double-count leader yield, and NEVER consume crafting inputs twice.
   let partySpeedPct = 0;
   let partyYieldPct = 0;
   let partyQsBonus = 0;
+  let partyFailReductionPct = 0;
   const party = account.partyState;
-  if (
-    party &&
-    party.active &&
-    party.mode === 'gathering' &&
-    party.members.length > 1 &&
-    party.members.some((m) => m.characterId === character.id)
-  ) {
-    const extra = Math.min(7, party.members.length - 1);
-    partySpeedPct = extra * 3;
-    partyYieldPct = extra * 4;
-    partyQsBonus = Number((extra * 0.05).toFixed(2));
+  if (party && party.active && party.members.length > 1) {
+    if (
+      party.mode === 'gathering' &&
+      party.members.some((m) => m.characterId === character.id && !m.standby)
+    ) {
+      let assistingCount = 0;
+      for (let i = 0; i < party.members.length; i++) {
+        const m = party.members[i];
+        if (m.characterId === character.id || m.standby) continue;
+        if (assistingCount >= 7) break;
+        assistingCount++;
+      }
+      partySpeedPct = Math.min(28, assistingCount * 3);
+      partyYieldPct = Math.min(38.5, assistingCount * 4);
+      partyQsBonus = Math.min(0.56, Number((assistingCount * 0.05).toFixed(3)));
+    } else if (party.mode === 'crafting' && party.leaderId === character.id) {
+      let assistingCount = 0;
+      for (let i = 0; i < party.members.length; i++) {
+        const m = party.members[i];
+        if (m.characterId === party.leaderId || m.standby) continue;
+        if (assistingCount >= 7) break;
+        assistingCount++;
+      }
+      partySpeedPct = Math.min(28, assistingCount * 3);
+      partyQsBonus = Math.min(0.7, Number((assistingCount * 0.06).toFixed(3)));
+      partyFailReductionPct = Math.min(17.5, assistingCount * 2);
+      partyYieldPct = Math.min(14, Number((assistingCount * 1.5).toFixed(2)));
+    }
   }
 
   // Evaluate v1.0.0 Active Consumable Buffs
@@ -275,7 +294,7 @@ export function computeSkillBonusesInto(
   speedPct += evtBonus.speedPct + setSkillBonus.speedPct + partySpeedPct + buffSpeedPct;
   yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct + setSkillBonus.yieldPct + partyYieldPct + buffYieldPct;
   xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct + setSkillBonus.xpPct + buffXpPct;
-  failReductionPct += setSkillBonus.failReductionPct;
+  failReductionPct += setSkillBonus.failReductionPct + partyFailReductionPct;
 
   out.speedPct = speedPct;
   out.yieldPct = yieldPct;
@@ -884,6 +903,7 @@ export interface SnapshotHotPlan {
   outputDefs: readonly (ItemDef | undefined)[];
   outputFastStackable: readonly boolean[];
   outputMaxRanks: readonly number[];
+  outputFixedRarity: readonly (ItemTierId | null)[];
   outputInvHint: Int32Array;
   outputTierInvHint: Int32Array;
   byproductDefs: readonly (ItemDef | undefined)[];
@@ -911,16 +931,81 @@ export interface SnapshotHotPlan {
   cachedTierWeights: Float64Array;
   cachedTierTotalWeight: number;
   cachedTierLastIdx: number;
+  cachedTierQsAlt: number;
+  cachedTierMaxRankAlt: number;
+  cachedTierWeightsAlt: Float64Array;
+  cachedTierTotalWeightAlt: number;
+  cachedTierLastIdxAlt: number;
+  tierSlotIndices: Uint8Array;
   setSkillBonus: SetSkillBonusAggregate;
   charStats: CharacterStats;
   acctStats: AccountStats;
+  partyAuraMode: 0 | 1 | 2;
+  partyAuraSkillProgs: readonly (SkillProgress | undefined)[];
+  partyAuraMemberCount: number;
+  cachedPartyAuraLvSum: number;
+  cachedPartySpeedPct: number;
+  cachedPartyYieldPct: number;
+  cachedPartyQsBonus: number;
+  cachedPartyFailRedPct: number;
+  cachedSynLvSum: number;
+  cachedSynSpeedPct: number;
+  cachedSynYieldPct: number;
+  cachedSynXpPct: number;
+  sharedEpoch?: { skillLevelVer: number };
+  cachedPartyAuraVer: number;
+  cachedSynVer: number;
+  cachedQsSkillLv: number;
+  cachedQsMasteryLv: number;
+  cachedQsToolTier: number;
+  cachedQsRacial: number;
+  cachedQsMilestoneLen: number;
+  cachedBaseQs: number;
+  isNodeQualityMech: boolean;
+  rareNodeChance: number;
+  rareYieldBonus: number;
+  rareQsBonus: number;
+  endgameCurrencyKind: 0 | 1 | 2;
+  canInlineSingleOutput: boolean;
+  cachedSteadySkillLv: number;
+  cachedSteadyMastLv: number;
+  cachedSteadyAccLv: number;
+  cachedSteadyWt: number;
+  cachedSteadyEpochVer: number;
+  cachedSteadyToolBroken: number;
+  cachedTotalSpeedPct: number;
+  cachedTotalYieldPct: number;
+  cachedTotalXpPct: number;
+  cachedTotalFailRedPct: number;
+  cachedTotalRacialQs: number;
+  cachedTotalClassQs: number;
+  cachedTotalToolTier: number;
+  cachedTierCumW: Float64Array;
+  cachedTierActiveIds: ItemTierId[];
+  cachedTierActiveSlots: Uint8Array;
+  cachedTierActiveLen: number;
+  cachedTierCumWAlt: Float64Array;
+  cachedTierActiveIdsAlt: ItemTierId[];
+  cachedTierActiveSlotsAlt: Uint8Array;
+  cachedTierActiveLenAlt: number;
+  scratchYieldPct: number;
+  scratchMechBonusYield: number;
+  scratchMechBonusQs: number;
+  scratchSkillLv: number;
+  scratchEffMastLv: number;
+  scratchToolTier: number;
+  scratchStationTier: number;
+  scratchRacialQs: number;
+  scratchClassQs: number;
 }
 
 export function buildSnapshotHotPlan(
   snapshot: ActionSnapshot,
   character: CharacterState,
   account: AccountState,
-  registry: ContentRegistry
+  registry: ContentRegistry,
+  state?: SaveState,
+  sharedEpoch?: { skillLevelVer: number }
 ): SnapshotHotPlan {
   const skillDef = registry.skills.get(snapshot.skillId);
   const masteryDef = registry.masteries.get(snapshot.masteryId);
@@ -951,11 +1036,13 @@ export function buildSnapshotHotPlan(
   const outputDefs: (ItemDef | undefined)[] = new Array(outLen);
   const outputFastStackable: boolean[] = new Array(outLen);
   const outputMaxRanks: number[] = new Array(outLen);
+  const outputFixedRarity: (ItemTierId | null)[] = new Array(outLen);
   const outputInvHint = new Int32Array(outLen);
   const outputTierInvHint = new Int32Array(outLen * 7);
   outputTierInvHint.fill(-1);
   for (let i = 0; i < outLen; i++) {
-    const outDef = registry.items.get(snapshot.outputs[i].itemId);
+    const outItemId = snapshot.outputs[i].itemId;
+    const outDef = registry.items.get(outItemId);
     outputDefs[i] = outDef;
     outputFastStackable[i] = Boolean(
       outDef && outDef.stackable && outDef.kind !== 'equipment' && outDef.kind !== 'tool'
@@ -968,7 +1055,14 @@ export function buildSnapshotHotPlan(
       : ceilingRank < epicRank
         ? ceilingRank
         : epicRank;
+    const canonProbe = getCanonicalRarityForItem(outItemId, 'common', outDef);
+    const canonProbe2 = getCanonicalRarityForItem(outItemId, 'rare', outDef);
+    outputFixedRarity[i] = canonProbe === canonProbe2 ? canonProbe : null;
     outputInvHint[i] = -1;
+  }
+  const tierSlotIndices = new Uint8Array(tiers.length);
+  for (let t = 0; t < tiers.length; t++) {
+    tierSlotIndices[t] = tierIdToSlotIndex(tiers[t].id);
   }
 
   const bypLen = snapshot.byproducts.length;
@@ -1002,6 +1096,53 @@ export function buildSnapshotHotPlan(
     ? getStationSpeedBonusPct(latestRecipeDef.stationReq.stationId, cachedStationTier, registry)
     : 0;
 
+  let partyAuraMode: 0 | 1 | 2 = 0;
+  const partyAuraSkillProgs: (SkillProgress | undefined)[] = [];
+  const party = account.partyState;
+  if (party && party.active && party.members.length > 1) {
+    if (
+      party.mode === 'gathering' &&
+      party.members.some((m) => m.characterId === character.id && !m.standby)
+    ) {
+      partyAuraMode = 1;
+      for (let i = 0; i < party.members.length && partyAuraSkillProgs.length < 7; i++) {
+        const m = party.members[i];
+        if (m.characterId === character.id || m.standby) continue;
+        const mChar = state?.characters[m.characterId];
+        if (mChar?.partyPaused) continue;
+        partyAuraSkillProgs.push(mChar ? mChar.skills[snapshot.skillId] : undefined);
+      }
+    } else if (party.mode === 'crafting' && party.leaderId === character.id) {
+      partyAuraMode = 2;
+      for (let i = 0; i < party.members.length && partyAuraSkillProgs.length < 7; i++) {
+        const m = party.members[i];
+        if (m.characterId === party.leaderId || m.standby) continue;
+        const mChar = state?.characters[m.characterId];
+        if (mChar?.partyPaused) continue;
+        partyAuraSkillProgs.push(mChar ? mChar.skills[snapshot.skillId] : undefined);
+      }
+    }
+  }
+
+  const setSkillBonus = getSetSkillBonusesForCategory(character, skillDef?.category, registry);
+  const isNodeQualityMech = snapshot.mechanicType === 'node_quality_and_tool';
+  const mp = snapshot.mechanicParams;
+  const endgameCurrencyKind: 0 | 1 | 2 =
+    snapshot.skillId === 'runecrafting'
+      ? 2
+      : snapshot.skillId === 'archaeology' || snapshot.skillId === 'spelunking'
+        ? 1
+        : 0;
+  const canInlineSingleOutput =
+    outLen === 1 &&
+    !snapshot.recipeId &&
+    snapshot.minInputTierRank === undefined &&
+    snapshot.maxInputTierRank === undefined &&
+    outputFastStackable[0] &&
+    outputFixedRarity[0] === null &&
+    smithShiftChance === 0 &&
+    setSkillBonus.doubleCraftPct === 0;
+
   return {
     skillDef,
     skillXpTable: skillDef ? getXpCurveTable(skillDef.xpCurve) : undefined,
@@ -1029,6 +1170,7 @@ export function buildSnapshotHotPlan(
     outputDefs,
     outputFastStackable,
     outputMaxRanks,
+    outputFixedRarity,
     outputInvHint,
     outputTierInvHint,
     byproductDefs,
@@ -1056,10 +1198,330 @@ export function buildSnapshotHotPlan(
     cachedTierWeights: new Float64Array(8),
     cachedTierTotalWeight: 0,
     cachedTierLastIdx: -1,
-    setSkillBonus: getSetSkillBonusesForCategory(character, skillDef?.category, registry),
+    cachedTierQsAlt: Number.NaN,
+    cachedTierMaxRankAlt: -1,
+    cachedTierWeightsAlt: new Float64Array(8),
+    cachedTierTotalWeightAlt: 0,
+    cachedTierLastIdxAlt: -1,
+    tierSlotIndices,
+    setSkillBonus,
     charStats: ensureCharacterStats(character),
     acctStats: ensureAccountStats(account),
+    partyAuraMode,
+    partyAuraSkillProgs,
+    partyAuraMemberCount: partyAuraSkillProgs.length,
+    cachedPartyAuraLvSum: -1,
+    cachedPartySpeedPct: 0,
+    cachedPartyYieldPct: 0,
+    cachedPartyQsBonus: 0,
+    cachedPartyFailRedPct: 0,
+    cachedSynLvSum: -1,
+    cachedSynSpeedPct: 0,
+    cachedSynYieldPct: 0,
+    cachedSynXpPct: 0,
+    sharedEpoch,
+    cachedPartyAuraVer: -1,
+    cachedSynVer: -1,
+    cachedQsSkillLv: -1,
+    cachedQsMasteryLv: -1,
+    cachedQsToolTier: Number.NaN,
+    cachedQsRacial: Number.NaN,
+    cachedQsMilestoneLen: -1,
+    cachedBaseQs: 0,
+    isNodeQualityMech,
+    rareNodeChance: mp?.rareNodeChance ?? 0.08,
+    rareYieldBonus: mp?.rareYieldBonus ?? 1,
+    rareQsBonus: mp?.rareQsBonus ?? 0.25,
+    endgameCurrencyKind,
+    canInlineSingleOutput,
+    cachedSteadySkillLv: -1,
+    cachedSteadyMastLv: -1,
+    cachedSteadyAccLv: -1,
+    cachedSteadyWt: -1,
+    cachedSteadyEpochVer: -1,
+    cachedSteadyToolBroken: -1,
+    cachedTotalSpeedPct: 0,
+    cachedTotalYieldPct: 0,
+    cachedTotalXpPct: 0,
+    cachedTotalFailRedPct: 0,
+    cachedTotalRacialQs: 0,
+    cachedTotalClassQs: 0,
+    cachedTotalToolTier: 0,
+    cachedTierCumW: new Float64Array(8),
+    cachedTierActiveIds: new Array<ItemTierId>(8),
+    cachedTierActiveSlots: new Uint8Array(8),
+    cachedTierActiveLen: 0,
+    cachedTierCumWAlt: new Float64Array(8),
+    cachedTierActiveIdsAlt: new Array<ItemTierId>(8),
+    cachedTierActiveSlotsAlt: new Uint8Array(8),
+    cachedTierActiveLenAlt: 0,
+    scratchYieldPct: 0,
+    scratchMechBonusYield: 0,
+    scratchMechBonusQs: 0,
+    scratchSkillLv: 1,
+    scratchEffMastLv: 0,
+    scratchToolTier: 0,
+    scratchStationTier: 0,
+    scratchRacialQs: 0,
+    scratchClassQs: 0,
   };
+}
+
+function resolveSingleOutputInlineFast(
+  snapshot: ActionSnapshot,
+  character: CharacterState,
+  account: AccountState,
+  state: SaveState,
+  rng: RngStateTuple,
+  registry: ContentRegistry,
+  events: SimEvent[],
+  plan: SnapshotHotPlan
+): void {
+  const out = snapshot.outputs[0];
+  if (out.chance >= 1 || nextFloatInPlace(rng) < out.chance) {
+    let qty =
+      out.minQty === out.maxQty ? out.minQty : nextIntInPlace(rng, out.minQty, out.maxQty);
+    const mechBonusYield = plan.scratchMechBonusYield;
+    if (mechBonusYield > 0) qty += mechBonusYield;
+    const yieldPct = plan.scratchYieldPct;
+    if (yieldPct > 0 && nextFloatInPlace(rng) < (yieldPct >= 100 ? 1 : yieldPct / 100)) {
+      qty += 1;
+    }
+    let outputTier: ItemTierId = 'common';
+    let outputTierSlot = 1;
+    if (snapshot.tierRollWeights) {
+      const skillLevelNow = plan.scratchSkillLv;
+      const effectiveMasteryLevel = plan.scratchEffMastLv;
+      const resolvedToolTier = plan.scratchToolTier;
+      const racialQsBonus = plan.scratchRacialQs;
+      const msLen = account.unlockedMilestoneIds.length;
+      if (
+        skillLevelNow !== plan.cachedQsSkillLv ||
+        effectiveMasteryLevel !== plan.cachedQsMasteryLv ||
+        resolvedToolTier !== plan.cachedQsToolTier ||
+        racialQsBonus !== plan.cachedQsRacial ||
+        msLen !== plan.cachedQsMilestoneLen
+      ) {
+        if (msLen !== plan.cachedMilestoneLen) {
+          plan.cachedMilestoneLen = msLen;
+          plan.cachedMilestoneQsBonus = getMilestoneQsBonus(account, registry);
+        }
+        plan.cachedQsSkillLv = skillLevelNow;
+        plan.cachedQsMasteryLv = effectiveMasteryLevel;
+        plan.cachedQsToolTier = resolvedToolTier;
+        plan.cachedQsRacial = racialQsBonus;
+        plan.cachedQsMilestoneLen = msLen;
+        plan.cachedBaseQs = computeQualityScoreFast(
+          skillLevelNow,
+          snapshot.levelReq ?? 1,
+          effectiveMasteryLevel,
+          resolvedToolTier,
+          plan.scratchStationTier,
+          racialQsBonus,
+          plan.scratchClassQs,
+          plan.raceLuck,
+          plan.cachedMilestoneQsBonus,
+          snapshot.avgInputTierRank ?? 1
+        );
+      }
+      const mechBonusQs = plan.scratchMechBonusQs;
+      const qs = plan.cachedBaseQs + mechBonusQs;
+      const maxAllowedRank = plan.outputMaxRanks[0];
+      let cumW: Float64Array;
+      let ids: ItemTierId[];
+      let slots: Uint8Array;
+      let activeLen: number;
+      let totalW: number;
+      if (mechBonusQs === 0) {
+        if (qs !== plan.cachedTierQs || maxAllowedRank !== plan.cachedTierMaxRank) {
+          plan.cachedTierQs = qs;
+          plan.cachedTierMaxRank = maxAllowedRank;
+          const tiers = plan.tiers;
+          const tLen = tiers.length;
+          const bw = snapshot.tierRollWeights;
+          const cArr = plan.cachedTierCumW;
+          const idArr = plan.cachedTierActiveIds;
+          const slArr = plan.cachedTierActiveSlots;
+          let tw = 0;
+          let aLen = 0;
+          for (let t = 0; t < tLen; t++) {
+            const tierDef = tiers[t];
+            if (tierDef.rank > maxAllowedRank) continue;
+            const baseW = bw[tierDef.id] ?? 0;
+            if (baseW <= 0) continue;
+            const adjW = baseW * (1 + qs * tierDef.shiftCoef);
+            if (adjW > 0) {
+              tw += adjW;
+              cArr[aLen] = tw;
+              idArr[aLen] = tierDef.id;
+              slArr[aLen] = plan.tierSlotIndices[t];
+              aLen++;
+            }
+          }
+          plan.cachedTierTotalWeight = tw;
+          plan.cachedTierActiveLen = aLen;
+        }
+        cumW = plan.cachedTierCumW;
+        ids = plan.cachedTierActiveIds;
+        slots = plan.cachedTierActiveSlots;
+        activeLen = plan.cachedTierActiveLen;
+        totalW = plan.cachedTierTotalWeight;
+      } else {
+        if (qs !== plan.cachedTierQsAlt || maxAllowedRank !== plan.cachedTierMaxRankAlt) {
+          plan.cachedTierQsAlt = qs;
+          plan.cachedTierMaxRankAlt = maxAllowedRank;
+          const tiers = plan.tiers;
+          const tLen = tiers.length;
+          const bw = snapshot.tierRollWeights;
+          const cArr = plan.cachedTierCumWAlt;
+          const idArr = plan.cachedTierActiveIdsAlt;
+          const slArr = plan.cachedTierActiveSlotsAlt;
+          let tw = 0;
+          let aLen = 0;
+          for (let t = 0; t < tLen; t++) {
+            const tierDef = tiers[t];
+            if (tierDef.rank > maxAllowedRank) continue;
+            const baseW = bw[tierDef.id] ?? 0;
+            if (baseW <= 0) continue;
+            const adjW = baseW * (1 + qs * tierDef.shiftCoef);
+            if (adjW > 0) {
+              tw += adjW;
+              cArr[aLen] = tw;
+              idArr[aLen] = tierDef.id;
+              slArr[aLen] = plan.tierSlotIndices[t];
+              aLen++;
+            }
+          }
+          plan.cachedTierTotalWeightAlt = tw;
+          plan.cachedTierActiveLenAlt = aLen;
+        }
+        cumW = plan.cachedTierCumWAlt;
+        ids = plan.cachedTierActiveIdsAlt;
+        slots = plan.cachedTierActiveSlotsAlt;
+        activeLen = plan.cachedTierActiveLenAlt;
+        totalW = plan.cachedTierTotalWeightAlt;
+      }
+      if (activeLen === 0 || totalW <= 0) {
+        const tiers = plan.tiers;
+        const fallbackRank = 1 < maxAllowedRank ? 1 : maxAllowedRank;
+        outputTier = tiers[0]?.id ?? 'common';
+        outputTierSlot = plan.tierSlotIndices[0] ?? 1;
+        for (let t = 0; t < tiers.length; t++) {
+          if (tiers[t].rank === fallbackRank) {
+            outputTier = tiers[t].id;
+            outputTierSlot = plan.tierSlotIndices[t];
+            break;
+          }
+        }
+      } else {
+        const roll = nextFloatInPlace(rng) * totalW;
+        let picked = activeLen - 1;
+        for (let t = 0; t < activeLen; t++) {
+          if (roll <= cumW[t]) {
+            picked = t;
+            break;
+          }
+        }
+        outputTier = ids[picked];
+        outputTierSlot = slots[picked];
+      }
+    }
+    if (qty > 0) {
+      plan.charStats.itemsGathered += qty;
+      plan.acctStats.totalItemsGathered += qty;
+    }
+    const inv = character.inventory;
+    let fastMerged = false;
+    const hint = plan.outputTierInvHint[outputTierSlot];
+    if (hint >= 0 && hint < inv.length) {
+      const hinted = inv[hint];
+      if (
+        hinted.itemId === out.itemId &&
+        hinted.tier === outputTier &&
+        !hinted.locked &&
+        hinted.quantity + qty <= STACKABLE_MAX_STACK
+      ) {
+        hinted.quantity += qty;
+        fastMerged = true;
+      }
+    }
+    if (!fastMerged) {
+      for (let k = inv.length - 1; k >= 0; k--) {
+        const slotItem = inv[k];
+        if (
+          slotItem.itemId === out.itemId &&
+          slotItem.tier === outputTier &&
+          !slotItem.locked &&
+          slotItem.quantity + qty <= STACKABLE_MAX_STACK
+        ) {
+          slotItem.quantity += qty;
+          plan.outputTierInvHint[outputTierSlot] = k;
+          fastMerged = true;
+          break;
+        }
+      }
+    }
+    if (!fastMerged) {
+      routeItemWithSpillover({
+        state,
+        character,
+        spec: { itemId: out.itemId, tier: outputTier, quantity: qty },
+        source: 'skill',
+        registry,
+        events,
+        emitDetailed: false,
+      });
+    }
+  }
+  const byps = snapshot.byproducts;
+  for (let i = 0; i < byps.length; i++) {
+    const byp = byps[i];
+    if (nextFloatInPlace(rng) >= byp.chance) continue;
+    let bypMerged = false;
+    if (plan.byproductFastStackable[i]) {
+      const inv = character.inventory;
+      const hint = plan.byproductInvHint[i];
+      if (hint >= 0 && hint < inv.length) {
+        const hinted = inv[hint];
+        if (
+          hinted.itemId === byp.itemId &&
+          hinted.tier === 'common' &&
+          !hinted.locked &&
+          hinted.quantity + byp.quantity <= STACKABLE_MAX_STACK
+        ) {
+          hinted.quantity += byp.quantity;
+          bypMerged = true;
+        }
+      }
+      if (!bypMerged) {
+        for (let k = inv.length - 1; k >= 0; k--) {
+          const slotItem = inv[k];
+          if (
+            slotItem.itemId === byp.itemId &&
+            slotItem.tier === 'common' &&
+            !slotItem.locked &&
+            slotItem.quantity + byp.quantity <= STACKABLE_MAX_STACK
+          ) {
+            slotItem.quantity += byp.quantity;
+            plan.byproductInvHint[i] = k;
+            bypMerged = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!bypMerged) {
+      routeItemWithSpillover({
+        state,
+        character,
+        spec: { itemId: byp.itemId, tier: 'common', quantity: byp.quantity },
+        source: 'skill',
+        registry,
+        events,
+        emitDetailed: false,
+      });
+    }
+  }
 }
 
 function resolveCycleOutputsCold(
@@ -1137,6 +1599,7 @@ function resolveCycleOutputsCold(
 
     const outDef = plan ? plan.outputDefs[i] : registry.items.get(out.itemId);
     let outputTier: ItemTierId = 'common';
+    let outputTierSlot = 1;
     if (snapshot.tierRollWeights) {
       let maxAllowedRank: number;
       if (plan) {
@@ -1144,55 +1607,102 @@ function resolveCycleOutputsCold(
         if (snapshot.minInputTierRank === undefined && snapshot.maxInputTierRank === undefined) {
           const tiers = plan.tiers;
           const tLen = tiers.length;
-          if (qs !== plan.cachedTierQs || maxAllowedRank !== plan.cachedTierMaxRank) {
-            plan.cachedTierQs = qs;
-            plan.cachedTierMaxRank = maxAllowedRank;
-            let totalWeight = 0;
-            let lastEligibleIdx = -1;
-            const bw = snapshot.tierRollWeights;
-            const cw = plan.cachedTierWeights;
-            for (let t = 0; t < tLen; t++) {
-              const tierDef = tiers[t];
-              if (tierDef.rank > maxAllowedRank) {
-                cw[t] = 0;
-                continue;
+          const useAltSlot = mechBonusQs !== 0;
+          let cw: Float64Array;
+          let totalW: number;
+          let lastIdx: number;
+          if (!useAltSlot) {
+            if (qs !== plan.cachedTierQs || maxAllowedRank !== plan.cachedTierMaxRank) {
+              plan.cachedTierQs = qs;
+              plan.cachedTierMaxRank = maxAllowedRank;
+              let tw = 0;
+              let li = -1;
+              const bw = snapshot.tierRollWeights;
+              const wArr = plan.cachedTierWeights;
+              for (let t = 0; t < tLen; t++) {
+                const tierDef = tiers[t];
+                if (tierDef.rank > maxAllowedRank) {
+                  wArr[t] = 0;
+                  continue;
+                }
+                const baseW = bw[tierDef.id] ?? 0;
+                if (baseW <= 0) {
+                  wArr[t] = 0;
+                  continue;
+                }
+                const adjW = baseW * (1 + qs * tierDef.shiftCoef);
+                if (adjW > 0) {
+                  wArr[t] = adjW;
+                  tw += adjW;
+                  li = t;
+                } else {
+                  wArr[t] = 0;
+                }
               }
-              const baseW = bw[tierDef.id] ?? 0;
-              if (baseW <= 0) {
-                cw[t] = 0;
-                continue;
-              }
-              const adjW = baseW * (1 + qs * tierDef.shiftCoef);
-              if (adjW > 0) {
-                cw[t] = adjW;
-                totalWeight += adjW;
-                lastEligibleIdx = t;
-              } else {
-                cw[t] = 0;
-              }
+              plan.cachedTierTotalWeight = tw;
+              plan.cachedTierLastIdx = li;
             }
-            plan.cachedTierTotalWeight = totalWeight;
-            plan.cachedTierLastIdx = lastEligibleIdx;
+            cw = plan.cachedTierWeights;
+            totalW = plan.cachedTierTotalWeight;
+            lastIdx = plan.cachedTierLastIdx;
+          } else {
+            if (qs !== plan.cachedTierQsAlt || maxAllowedRank !== plan.cachedTierMaxRankAlt) {
+              plan.cachedTierQsAlt = qs;
+              plan.cachedTierMaxRankAlt = maxAllowedRank;
+              let tw = 0;
+              let li = -1;
+              const bw = snapshot.tierRollWeights;
+              const wArr = plan.cachedTierWeightsAlt;
+              for (let t = 0; t < tLen; t++) {
+                const tierDef = tiers[t];
+                if (tierDef.rank > maxAllowedRank) {
+                  wArr[t] = 0;
+                  continue;
+                }
+                const baseW = bw[tierDef.id] ?? 0;
+                if (baseW <= 0) {
+                  wArr[t] = 0;
+                  continue;
+                }
+                const adjW = baseW * (1 + qs * tierDef.shiftCoef);
+                if (adjW > 0) {
+                  wArr[t] = adjW;
+                  tw += adjW;
+                  li = t;
+                } else {
+                  wArr[t] = 0;
+                }
+              }
+              plan.cachedTierTotalWeightAlt = tw;
+              plan.cachedTierLastIdxAlt = li;
+            }
+            cw = plan.cachedTierWeightsAlt;
+            totalW = plan.cachedTierTotalWeightAlt;
+            lastIdx = plan.cachedTierLastIdxAlt;
           }
-          if (plan.cachedTierLastIdx === -1 || plan.cachedTierTotalWeight <= 0) {
+
+          if (lastIdx === -1 || totalW <= 0) {
             const fallbackRank = 1 < maxAllowedRank ? 1 : maxAllowedRank;
             outputTier = tiers[0]?.id ?? 'common';
+            outputTierSlot = plan.tierSlotIndices[0] ?? 1;
             for (let t = 0; t < tLen; t++) {
               if (tiers[t].rank === fallbackRank) {
                 outputTier = tiers[t].id;
+                outputTierSlot = plan.tierSlotIndices[t];
                 break;
               }
             }
           } else {
-            let roll = nextFloatInPlace(rng) * plan.cachedTierTotalWeight;
-            outputTier = tiers[plan.cachedTierLastIdx].id;
-            const cw = plan.cachedTierWeights;
+            let roll = nextFloatInPlace(rng) * totalW;
+            outputTier = tiers[lastIdx].id;
+            outputTierSlot = plan.tierSlotIndices[lastIdx];
             for (let t = 0; t < tLen; t++) {
               const w = cw[t];
               if (w > 0) {
                 roll -= w;
                 if (roll <= 0) {
                   outputTier = tiers[t].id;
+                  outputTierSlot = plan.tierSlotIndices[t];
                   break;
                 }
               }
@@ -1208,6 +1718,7 @@ function resolveCycleOutputsCold(
             snapshot.minInputTierRank,
             snapshot.maxInputTierRank
           );
+          outputTierSlot = tierIdToSlotIndex(outputTier);
         }
       } else {
         const matDef = outDef?.materialId ? registry.materials.get(outDef.materialId) : undefined;
@@ -1248,6 +1759,7 @@ function resolveCycleOutputsCold(
           const candidateTier = tierOrder[curIdx + 1];
           if (getTierRank(candidateTier, registry) <= maxAllowedRank) {
             outputTier = candidateTier;
+            outputTierSlot = curIdx + 1;
           }
         }
       }
@@ -1255,14 +1767,24 @@ function resolveCycleOutputsCold(
 
     if (state?.settings.devCheats?.forceTranscendent) {
       outputTier = 'transcendent';
+      outputTierSlot = 6;
     }
 
     // v1.0.0: Poor rarity (0.80x) is NEVER craftable on recipes
     if (snapshot.recipeId && outputTier === 'poor') {
       outputTier = 'common';
+      outputTierSlot = 1;
     }
     // v1.0.0: Unique fixed-rarity items (e.g. Class Change Rune) strictly lock to canonical rarity
-    outputTier = getCanonicalRarityForItem(out.itemId, outputTier, outDef);
+    if (plan) {
+      const fixed = plan.outputFixedRarity[i];
+      if (fixed !== null) {
+        outputTier = fixed;
+        outputTierSlot = tierIdToSlotIndex(fixed);
+      }
+    } else {
+      outputTier = getCanonicalRarityForItem(out.itemId, outputTier, outDef);
+    }
 
     // 11pc Skill Category Hybrid Set double-output chance
     const doubleCraftPct = plan ? plan.setSkillBonus.doubleCraftPct : 0;
@@ -1297,7 +1819,7 @@ function resolveCycleOutputsCold(
           );
       if (canFastDiscardCheck && isFastStackable) {
         const inv = character.inventory;
-        const tierHintIdx = plan ? i * 7 + tierIdToSlotIndex(outputTier) : -1;
+        const tierHintIdx = plan ? i * 7 + outputTierSlot : -1;
         if (plan) {
           const hint = plan.outputTierInvHint[tierHintIdx];
           if (hint >= 0 && hint < inv.length) {
@@ -1690,148 +2212,249 @@ export function resolveSnapshotCycleFast(
 
   if (plan) {
     const rawMasteryLevel = plan.masteryProg.level;
-    if (skillLevelNow !== plan.cachedSkillLv || rawMasteryLevel !== plan.cachedRawMasteryLv) {
-      plan.cachedSkillLv = skillLevelNow;
-      plan.cachedRawMasteryLv = rawMasteryLevel;
-      const effLv = getEffectiveMasteryLevel(rawMasteryLevel, skillLevelNow);
-      plan.cachedEffectiveMasteryLv = effLv;
-      const mDef = plan.masteryDef;
-      if (mDef) {
-        let sp = effLv * mDef.bonusesPerLevel.speedPct;
-        const yp = effLv * mDef.bonusesPerLevel.yieldPct;
-        const xp = effLv * mDef.bonusesPerLevel.xpPct;
-        const fp = effLv * mDef.bonusesPerLevel.failReductionPct;
-        if (effLv > 0) {
-          const cps = mDef.checkpoints;
-          for (let i = 0; i < cps.length; i++) {
-            const cp = cps[i];
-            if (effLv >= cp.level) {
-              const mods = cp.modifiers;
-              for (let j = 0; j < mods.length; j++) {
-                const mod = mods[j];
-                if (mod.stat === 'actionSpeedPct' && mod.op === 'add') {
-                  sp += mod.value;
+    const accLvNow = account.accountLevel ?? 1;
+    const wtNow = account.activeWorldTier ?? 1;
+    const epochVer = plan.sharedEpoch ? plan.sharedEpoch.skillLevelVer : -2;
+    const activeBuffs = character.activeConsumables;
+    const hasActiveBuffs = activeBuffs !== undefined && activeBuffs.length > 0;
+    const curToolInst = snapshot.toolType ? (character.toolBelt[snapshot.toolType] ?? null) : null;
+    const curToolBroken = curToolInst !== null && (curToolInst.durability ?? 0) <= 0 ? 1 : 0;
+
+    if (
+      !hasActiveBuffs &&
+      epochVer >= 0 &&
+      skillLevelNow === plan.cachedSteadySkillLv &&
+      rawMasteryLevel === plan.cachedSteadyMastLv &&
+      accLvNow === plan.cachedSteadyAccLv &&
+      wtNow === plan.cachedSteadyWt &&
+      epochVer === plan.cachedSteadyEpochVer &&
+      (!snapshot.toolType ||
+        (curToolInst === plan.cachedToolInst && curToolBroken === plan.cachedSteadyToolBroken))
+    ) {
+      effectiveMasteryLevel = plan.cachedEffectiveMasteryLv;
+      toolTier = plan.cachedTotalToolTier;
+      speedPct = plan.cachedTotalSpeedPct;
+      yieldPct = plan.cachedTotalYieldPct;
+      xpPct = plan.cachedTotalXpPct;
+      failReductionPct = plan.cachedTotalFailRedPct;
+      racialQsBonus = plan.cachedTotalRacialQs;
+      classQsBonus = plan.cachedTotalClassQs;
+    } else {
+      if (skillLevelNow !== plan.cachedSkillLv || rawMasteryLevel !== plan.cachedRawMasteryLv) {
+        plan.cachedSkillLv = skillLevelNow;
+        plan.cachedRawMasteryLv = rawMasteryLevel;
+        const effLv = getEffectiveMasteryLevel(rawMasteryLevel, skillLevelNow);
+        plan.cachedEffectiveMasteryLv = effLv;
+        const mDef = plan.masteryDef;
+        if (mDef) {
+          let sp = effLv * mDef.bonusesPerLevel.speedPct;
+          const yp = effLv * mDef.bonusesPerLevel.yieldPct;
+          const xp = effLv * mDef.bonusesPerLevel.xpPct;
+          const fp = effLv * mDef.bonusesPerLevel.failReductionPct;
+          if (effLv > 0) {
+            const cps = mDef.checkpoints;
+            for (let i = 0; i < cps.length; i++) {
+              const cp = cps[i];
+              if (effLv >= cp.level) {
+                const mods = cp.modifiers;
+                for (let j = 0; j < mods.length; j++) {
+                  const mod = mods[j];
+                  if (mod.stat === 'actionSpeedPct' && mod.op === 'add') {
+                    sp += mod.value;
+                  }
                 }
               }
             }
           }
-        }
-        plan.cachedMstSpeedPct = sp;
-        plan.cachedMstYieldPct = yp;
-        plan.cachedMstXpPct = xp;
-        plan.cachedMstFailRedPct = fp;
-      } else {
-        plan.cachedMstSpeedPct = 0;
-        plan.cachedMstYieldPct = 0;
-        plan.cachedMstXpPct = 0;
-        plan.cachedMstFailRedPct = 0;
-      }
-    }
-    effectiveMasteryLevel = plan.cachedEffectiveMasteryLv;
-    speedPct = plan.cachedMstSpeedPct;
-    yieldPct = plan.cachedMstYieldPct;
-    xpPct = plan.cachedMstXpPct;
-    failReductionPct = plan.cachedMstFailRedPct;
-
-    toolTier = 0;
-    if (snapshot.toolType) {
-      const curToolInst = character.toolBelt[snapshot.toolType] ?? null;
-      if (curToolInst !== plan.cachedToolInst) {
-        plan.cachedToolInst = curToolInst;
-        const toolDef = curToolInst ? findEquippedToolDef(character, snapshot.toolType, registry) : null;
-        if (toolDef) {
-          plan.cachedToolTier = toolDef.tier;
-          plan.cachedToolSpeedPct = toolDef.speedBonusPct;
-          plan.cachedToolFailRedPct = toolDef.failReductionPct;
+          plan.cachedMstSpeedPct = sp;
+          plan.cachedMstYieldPct = yp;
+          plan.cachedMstXpPct = xp;
+          plan.cachedMstFailRedPct = fp;
         } else {
-          plan.cachedToolTier = 0;
-          plan.cachedToolSpeedPct = 0;
-          plan.cachedToolFailRedPct = 0;
+          plan.cachedMstSpeedPct = 0;
+          plan.cachedMstYieldPct = 0;
+          plan.cachedMstXpPct = 0;
+          plan.cachedMstFailRedPct = 0;
         }
       }
-      const durMult = curToolInst && (curToolInst.durability ?? 0) <= 0 ? 0.01 : 1;
-      toolTier = plan.cachedToolTier * durMult;
-      speedPct += plan.cachedToolSpeedPct * durMult;
-      failReductionPct += plan.cachedToolFailRedPct * durMult;
-    }
+      effectiveMasteryLevel = plan.cachedEffectiveMasteryLv;
+      speedPct = plan.cachedMstSpeedPct;
+      yieldPct = plan.cachedMstYieldPct;
+      xpPct = plan.cachedMstXpPct;
+      failReductionPct = plan.cachedMstFailRedPct;
 
-    const incoming = plan.incomingSynergies;
-    const synProgs = plan.synergyProgs;
-    for (let i = 0; i < incoming.length; i++) {
-      const edge = incoming[i];
-      const sourceLevel = synProgs[i]?.level ?? 1;
-      if (sourceLevel < edge.perLevels) continue;
-      const bonus = ((sourceLevel / edge.perLevels) | 0) * edge.value;
-      if (edge.statKind === 0) {
-        yieldPct += bonus;
-      } else if (edge.statKind === 1) {
-        speedPct += bonus;
-      } else {
-        xpPct += bonus;
+      toolTier = 0;
+      if (snapshot.toolType) {
+        if (curToolInst !== plan.cachedToolInst) {
+          plan.cachedToolInst = curToolInst;
+          const toolDef = curToolInst ? findEquippedToolDef(character, snapshot.toolType, registry) : null;
+          if (toolDef) {
+            plan.cachedToolTier = toolDef.tier;
+            plan.cachedToolSpeedPct = toolDef.speedBonusPct;
+            plan.cachedToolFailRedPct = toolDef.failReductionPct;
+          } else {
+            plan.cachedToolTier = 0;
+            plan.cachedToolSpeedPct = 0;
+            plan.cachedToolFailRedPct = 0;
+          }
+        }
+        const durMult = curToolBroken === 1 ? 0.01 : 1;
+        toolTier = plan.cachedToolTier * durMult;
+        speedPct += plan.cachedToolSpeedPct * durMult;
+        failReductionPct += plan.cachedToolFailRedPct * durMult;
       }
-    }
 
-    const rcb = plan.raceClassBonus;
-    const accLvNow = account.accountLevel ?? 1;
-    const wtNow = account.activeWorldTier ?? 1;
-    if (accLvNow !== plan.cachedAccountLevel || wtNow !== plan.cachedWorldTier) {
-      plan.cachedAccountLevel = accLvNow;
-      plan.cachedWorldTier = wtNow;
-      const accB = getAccountLevelBonuses(accLvNow);
-      const legB = getLegacyUpgradeBonuses(account);
-      const wtB = getWorldTierDef(wtNow);
-      const evtB = computeActiveEventBonuses(account, registry);
-      plan.cachedMetaSpeedPct = evtB.speedPct;
-      plan.cachedMetaYieldPct = accB.yieldPct + legB.yieldPct + evtB.yieldPct;
-      plan.cachedMetaXpPct = accB.xpPct + legB.xpPct + (wtB.xpMult - 1) * 100 + evtB.xpPct;
-      plan.cachedMetaQsBonus = accB.qsBonus + legB.qsBonus + evtB.qsBonus;
-    }
-    const setB = plan.setSkillBonus;
-    let partySpeedPct = 0;
-    let partyYieldPct = 0;
-    let partyQsBonus = 0;
-    const party = account.partyState;
-    if (
-      party &&
-      party.active &&
-      party.mode === 'gathering' &&
-      party.members.length > 1 &&
-      party.members.some((m) => m.characterId === character.id)
-    ) {
-      const extra = Math.min(7, party.members.length - 1);
-      partySpeedPct = extra * 3;
-      partyYieldPct = extra * 4;
-      partyQsBonus = Number((extra * 0.05).toFixed(2));
-    }
-    let buffSpeedPct = 0;
-    let buffYieldPct = 0;
-    let buffXpPct = 0;
-    let buffQsBonus = 0;
-    const activeBuffs = character.activeConsumables;
-    if (activeBuffs && activeBuffs.length > 0) {
-      for (let i = 0; i < activeBuffs.length; i++) {
-        const b = activeBuffs[i];
-        if (b.remainingTicks <= 0) continue;
-        for (let m = 0; m < b.modifiers.length; m++) {
-          const mod = b.modifiers[m];
-          if (mod.stat === 'speedPct' || mod.stat === 'gatheringSpeedPct' || mod.stat === 'craftingSpeedPct') {
-            buffSpeedPct += mod.value;
-          } else if (mod.stat === 'yieldPct') {
-            buffYieldPct += mod.value;
-          } else if (mod.stat === 'xpPct' || mod.stat === 'allXpPct') {
-            buffXpPct += mod.value;
-          } else if (mod.stat === 'qsBonus' || mod.stat === 'craftingQs') {
-            buffQsBonus += mod.value;
+      const incoming = plan.incomingSynergies;
+      const incLen = incoming.length;
+      if (incLen > 0) {
+        if (epochVer < 0 || plan.cachedSynVer !== epochVer) {
+          if (epochVer >= 0) plan.cachedSynVer = epochVer;
+          const synProgs = plan.synergyProgs;
+          let synLvSum = 0;
+          for (let i = 0; i < incLen; i++) {
+            synLvSum += synProgs[i]?.level ?? 1;
+          }
+          if (synLvSum !== plan.cachedSynLvSum) {
+            plan.cachedSynLvSum = synLvSum;
+            let ss = 0;
+            let sy = 0;
+            let sx = 0;
+            for (let i = 0; i < incLen; i++) {
+              const edge = incoming[i];
+              const sourceLevel = synProgs[i]?.level ?? 1;
+              if (sourceLevel < edge.perLevels) continue;
+              const bonus = ((sourceLevel / edge.perLevels) | 0) * edge.value;
+              if (edge.statKind === 0) {
+                sy += bonus;
+              } else if (edge.statKind === 1) {
+                ss += bonus;
+              } else {
+                sx += bonus;
+              }
+            }
+            plan.cachedSynSpeedPct = ss;
+            plan.cachedSynYieldPct = sy;
+            plan.cachedSynXpPct = sx;
+          }
+        }
+        speedPct += plan.cachedSynSpeedPct;
+        yieldPct += plan.cachedSynYieldPct;
+        xpPct += plan.cachedSynXpPct;
+      }
+
+      const rcb = plan.raceClassBonus;
+      if (accLvNow !== plan.cachedAccountLevel || wtNow !== plan.cachedWorldTier) {
+        plan.cachedAccountLevel = accLvNow;
+        plan.cachedWorldTier = wtNow;
+        const accB = getAccountLevelBonuses(accLvNow);
+        const legB = getLegacyUpgradeBonuses(account);
+        const wtB = getWorldTierDef(wtNow);
+        const evtB = computeActiveEventBonuses(account, registry);
+        plan.cachedMetaSpeedPct = evtB.speedPct;
+        plan.cachedMetaYieldPct = accB.yieldPct + legB.yieldPct + evtB.yieldPct;
+        plan.cachedMetaXpPct = accB.xpPct + legB.xpPct + (wtB.xpMult - 1) * 100 + evtB.xpPct;
+        plan.cachedMetaQsBonus = accB.qsBonus + legB.qsBonus + evtB.qsBonus;
+      }
+      const setB = plan.setSkillBonus;
+      let partySpeedPct = 0;
+      let partyYieldPct = 0;
+      let partyQsBonus = 0;
+      let partyFailReductionPct = 0;
+      const pAuraMode = plan.partyAuraMode;
+      if (pAuraMode !== 0 && plan.partyAuraMemberCount > 0) {
+        if (epochVer < 0 || plan.cachedPartyAuraVer !== epochVer) {
+          if (epochVer >= 0) plan.cachedPartyAuraVer = epochVer;
+          const progs = plan.partyAuraSkillProgs;
+          const pLen = plan.partyAuraMemberCount;
+          let clampedSum = 0;
+          for (let i = 0; i < pLen; i++) {
+            const lv = progs[i]?.level ?? 1;
+            clampedSum += lv > 101 ? 101 : lv;
+          }
+          if (clampedSum !== plan.cachedPartyAuraLvSum) {
+            plan.cachedPartyAuraLvSum = clampedSum;
+            let ps = 0;
+            let py = 0;
+            let pq = 0;
+            let pf = 0;
+            if (pAuraMode === 1) {
+              for (let i = 0; i < pLen; i++) {
+                const lv = progs[i]?.level ?? 1;
+                const lvScale = Math.min(1, Math.max(0, (lv - 1) / 100));
+                ps += 3 + lvScale * 1;
+                py += 4 + lvScale * 1.5;
+                pq += 0.05 + lvScale * 0.03;
+              }
+              plan.cachedPartySpeedPct = Math.min(28, ps);
+              plan.cachedPartyYieldPct = Math.min(38.5, py);
+              plan.cachedPartyQsBonus = Math.min(0.56, Number(pq.toFixed(3)));
+              plan.cachedPartyFailRedPct = 0;
+            } else {
+              for (let i = 0; i < pLen; i++) {
+                const lv = progs[i]?.level ?? 1;
+                const lvScale = Math.min(1, Math.max(0, (lv - 1) / 100));
+                ps += 3 + lvScale * 1;
+                pq += 0.06 + lvScale * 0.04;
+                pf += 2 + lvScale * 0.5;
+                py += 1.5 + lvScale * 0.5;
+              }
+              plan.cachedPartySpeedPct = Math.min(28, ps);
+              plan.cachedPartyQsBonus = Math.min(0.7, Number(pq.toFixed(3)));
+              plan.cachedPartyFailRedPct = Math.min(17.5, pf);
+              plan.cachedPartyYieldPct = Math.min(14, py);
+            }
+          }
+        }
+        partySpeedPct = plan.cachedPartySpeedPct;
+        partyYieldPct = plan.cachedPartyYieldPct;
+        partyQsBonus = plan.cachedPartyQsBonus;
+        partyFailReductionPct = plan.cachedPartyFailRedPct;
+      }
+      let buffSpeedPct = 0;
+      let buffYieldPct = 0;
+      let buffXpPct = 0;
+      let buffQsBonus = 0;
+      if (hasActiveBuffs) {
+        for (let i = 0; i < activeBuffs.length; i++) {
+          const b = activeBuffs[i];
+          if (b.remainingTicks <= 0) continue;
+          for (let m = 0; m < b.modifiers.length; m++) {
+            const mod = b.modifiers[m];
+            if (mod.stat === 'speedPct' || mod.stat === 'gatheringSpeedPct' || mod.stat === 'craftingSpeedPct') {
+              buffSpeedPct += mod.value;
+            } else if (mod.stat === 'yieldPct') {
+              buffYieldPct += mod.value;
+            } else if (mod.stat === 'xpPct' || mod.stat === 'allXpPct') {
+              buffXpPct += mod.value;
+            } else if (mod.stat === 'qsBonus' || mod.stat === 'craftingQs') {
+              buffQsBonus += mod.value;
+            }
           }
         }
       }
+      speedPct += plan.cachedMetaSpeedPct + setB.speedPct + partySpeedPct + buffSpeedPct;
+      xpPct += rcb.xpPct + plan.cachedMetaXpPct + setB.xpPct + buffXpPct;
+      yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct + setB.yieldPct + partyYieldPct + buffYieldPct;
+      failReductionPct += setB.failReductionPct + partyFailReductionPct;
+      racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus + setB.qsBonus + partyQsBonus + buffQsBonus;
+      classQsBonus = rcb.classQsBonus;
+
+      if (!hasActiveBuffs && epochVer >= 0) {
+        plan.cachedSteadySkillLv = skillLevelNow;
+        plan.cachedSteadyMastLv = rawMasteryLevel;
+        plan.cachedSteadyAccLv = accLvNow;
+        plan.cachedSteadyWt = wtNow;
+        plan.cachedSteadyEpochVer = epochVer;
+        plan.cachedSteadyToolBroken = curToolBroken;
+        plan.cachedTotalToolTier = toolTier;
+        plan.cachedTotalSpeedPct = speedPct;
+        plan.cachedTotalYieldPct = yieldPct;
+        plan.cachedTotalXpPct = xpPct;
+        plan.cachedTotalFailRedPct = failReductionPct;
+        plan.cachedTotalRacialQs = racialQsBonus;
+        plan.cachedTotalClassQs = classQsBonus;
+      }
     }
-    speedPct += plan.cachedMetaSpeedPct + setB.speedPct + partySpeedPct + buffSpeedPct;
-    xpPct += rcb.xpPct + plan.cachedMetaXpPct + setB.xpPct + buffXpPct;
-    yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct + setB.yieldPct + partyYieldPct + buffYieldPct;
-    failReductionPct += setB.failReductionPct;
-    racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus + setB.qsBonus + partyQsBonus + buffQsBonus;
-    classQsBonus = rcb.classQsBonus;
   } else {
     const bonuses = computeSkillBonusesInto(
       BONUS_SCRATCH,
@@ -1863,27 +2486,72 @@ export function resolveSnapshotCycleFast(
   const succeeded = rollValue >= effectiveFailChance;
 
   const resolvedToolTier = snapshot.toolTierSnapshot ?? toolTier;
-  const mech =
-    snapshot.mechanicType && snapshot.mechanicType !== 'combat_stat_scaling'
-      ? resolveCycleMechanicsInto(
-          CYCLE_MECHANIC_SCRATCH,
-          snapshot.mechanicType,
-          snapshot.mechanicParams,
-          cycleNumber,
-          resolvedToolTier,
-          stationTier,
-          skillLevelNow,
-          isPassive,
-          rng,
-          account
-        )
-      : null;
+  let mechBonusYield = 0;
+  let mechBonusQs = 0;
+  let mechXpMult = 1;
+  let mechSkipToolWear = false;
+  let mech: typeof CYCLE_MECHANIC_SCRATCH | null = null;
+  if (plan ? plan.isNodeQualityMech : snapshot.mechanicType === 'node_quality_and_tool') {
+    const baseChance = plan ? plan.rareNodeChance : (snapshot.mechanicParams?.rareNodeChance ?? 0.08);
+    const effectiveChance =
+      baseChance + (resolvedToolTier > 0 ? resolvedToolTier * 0.015 : 0);
+    if (nextFloatInPlace(rng) < (effectiveChance < 0.45 ? effectiveChance : 0.45)) {
+      mechBonusYield = plan ? plan.rareYieldBonus : (snapshot.mechanicParams?.rareYieldBonus ?? 1);
+      mechBonusQs = plan ? plan.rareQsBonus : (snapshot.mechanicParams?.rareQsBonus ?? 0.25);
+    }
+  } else if (snapshot.mechanicType && snapshot.mechanicType !== 'combat_stat_scaling') {
+    mech = resolveCycleMechanicsInto(
+      CYCLE_MECHANIC_SCRATCH,
+      snapshot.mechanicType,
+      snapshot.mechanicParams,
+      cycleNumber,
+      resolvedToolTier,
+      stationTier,
+      skillLevelNow,
+      isPassive,
+      rng,
+      account
+    );
+    mechBonusYield = mech.bonusYield;
+    mechBonusQs = mech.bonusQs;
+    mechXpMult = mech.xpMult;
+    mechSkipToolWear = mech.skipToolWear;
+  }
 
   let xpGained = 0;
   let masteryXpGained = 0;
 
   if (succeeded) {
-    if (snapshot.outputs.length > 0 || snapshot.byproducts.length > 0) {
+    if (
+      plan &&
+      plan.canInlineSingleOutput &&
+      state !== undefined &&
+      !emitCycleEvents &&
+      hasActiveQuestHint === false &&
+      !state.settings.autoDiscardPoorLoot &&
+      !state.settings.autoDiscardCommonLoot &&
+      !state.settings.devCheats?.forceTranscendent
+    ) {
+      plan.scratchSkillLv = skillLevelNow;
+      plan.scratchEffMastLv = effectiveMasteryLevel;
+      plan.scratchToolTier = resolvedToolTier;
+      plan.scratchStationTier = stationTier;
+      plan.scratchRacialQs = racialQsBonus;
+      plan.scratchClassQs = classQsBonus;
+      plan.scratchYieldPct = yieldPct;
+      plan.scratchMechBonusYield = mechBonusYield;
+      plan.scratchMechBonusQs = mechBonusQs;
+      resolveSingleOutputInlineFast(
+        snapshot,
+        character,
+        account,
+        state,
+        rng,
+        registry,
+        events,
+        plan
+      );
+    } else if (snapshot.outputs.length > 0 || snapshot.byproducts.length > 0) {
       craftedEquipmentOrTool = resolveCycleOutputsCold(
         snapshot,
         character,
@@ -1902,8 +2570,8 @@ export function resolveSnapshotCycleFast(
         racialQsBonus,
         classQsBonus,
         yieldPct,
-        mech ? mech.bonusYield : 0,
-        mech ? mech.bonusQs : 0
+        mechBonusYield,
+        mechBonusQs
       );
     }
 
@@ -1929,19 +2597,21 @@ export function resolveSnapshotCycleFast(
       );
     }
 
-    xpGained = Math.floor(snapshot.xp * (1 + xpPct / 100) * (mech ? mech.xpMult : 1));
+    xpGained = Math.floor(snapshot.xp * (1 + xpPct / 100) * mechXpMult);
     masteryXpGained = snapshot.masteryXp;
 
     // Deterministic endgame currency drops from Archaeology, Spelunking, and Runecrafting
-    if (
-      cycleNumber % 5 === 0 &&
-      (snapshot.skillId === 'archaeology' ||
-        snapshot.skillId === 'spelunking' ||
-        snapshot.skillId === 'runecrafting')
-    ) {
+    const egKind = plan
+      ? plan.endgameCurrencyKind
+      : snapshot.skillId === 'runecrafting'
+        ? 2
+        : snapshot.skillId === 'archaeology' || snapshot.skillId === 'spelunking'
+          ? 1
+          : 0;
+    if (egKind !== 0 && cycleNumber % 5 === 0) {
       grantEndgameCurrencyOnDraft({
         account,
-        currencyId: snapshot.skillId === 'runecrafting' ? 'resonance' : 'relic_shards',
+        currencyId: egKind === 2 ? 'resonance' : 'relic_shards',
         baseAmount: 1,
         registry,
       });
@@ -1974,8 +2644,10 @@ export function resolveSnapshotCycleFast(
   }
 
   let toolBroken = false;
-  if (snapshot.toolType && !(succeeded && mech?.skipToolWear)) {
-    toolBroken = applyToolWearCold(snapshot, character, succeeded, events, emitCycleEvents);
+  if (snapshot.toolType && !(succeeded && mechSkipToolWear)) {
+    if (!plan || (plan.cachedToolInst && (plan.cachedToolInst.durability ?? 0) > 0)) {
+      toolBroken = applyToolWearCold(snapshot, character, succeeded, events, emitCycleEvents);
+    }
   }
 
   const skillDef = plan ? plan.skillDef : registry.skills.get(snapshot.skillId);
@@ -1985,23 +2657,30 @@ export function resolveSnapshotCycleFast(
       prog = { level: 1, xp: 0 };
       character.skills[snapshot.skillId] = prog;
     }
-    const oldLevel = applyXpGainInPlaceFast(prog, xpGained, skillDef.xpCurve, plan?.skillXpTable);
-    if (oldLevel > 0) {
-      leveledUp = true;
-      const newLevel = prog.level;
-      if (snapshot.skillId === 'constitution') {
-        character.maxHp += (newLevel - oldLevel) * 5;
-      }
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId: snapshot.skillId,
-        oldLevel,
-        newLevel,
-      });
-      checkMilestonesForSkill(snapshot.skillId, newLevel, account, registry, events);
-      if (state) {
-        grantAccountXpOnDraft(state, (newLevel - oldLevel) * 10, events);
+    const sTable = plan?.skillXpTable;
+    const sLv = prog.level;
+    const sReq = sTable && sLv >= 1 && sLv < 500 ? sTable[sLv] : 0;
+    if (sReq > 0 && prog.xp >= 0 && prog.xp + xpGained < sReq) {
+      prog.xp += xpGained;
+    } else {
+      const oldLevel = applyXpGainInPlaceFast(prog, xpGained, skillDef.xpCurve, sTable);
+      if (oldLevel > 0) {
+        leveledUp = true;
+        const newLevel = prog.level;
+        if (snapshot.skillId === 'constitution') {
+          character.maxHp += (newLevel - oldLevel) * 5;
+        }
+        events.push({
+          type: 'SKILL_LEVELED_UP',
+          characterId: character.id,
+          skillId: snapshot.skillId,
+          oldLevel,
+          newLevel,
+        });
+        checkMilestonesForSkill(snapshot.skillId, newLevel, account, registry, events);
+        if (state) {
+          grantAccountXpOnDraft(state, (newLevel - oldLevel) * 10, events);
+        }
       }
     }
   }
@@ -2013,19 +2692,26 @@ export function resolveSnapshotCycleFast(
       mProg = { level: 0, xp: 0 };
       account.masteryTracks[snapshot.masteryId] = mProg;
     }
-    const oldMastLevel = applyXpGainInPlaceFast(
-      mProg,
-      masteryXpGained,
-      masteryDef.xpCurve,
-      plan?.masteryXpTable
-    );
-    if (oldMastLevel > 0) {
-      events.push({
-        type: 'MASTERY_LEVELED_UP',
-        masteryId: snapshot.masteryId,
-        oldLevel: oldMastLevel,
-        newLevel: mProg.level,
-      });
+    const mTable = plan?.masteryXpTable;
+    const mLv = mProg.level;
+    const mReq = mTable && mLv >= 1 && mLv < 500 ? mTable[mLv] : 0;
+    if (mReq > 0 && mProg.xp >= 0 && mProg.xp + masteryXpGained < mReq) {
+      mProg.xp += masteryXpGained;
+    } else {
+      const oldMastLevel = applyXpGainInPlaceFast(
+        mProg,
+        masteryXpGained,
+        masteryDef.xpCurve,
+        mTable
+      );
+      if (oldMastLevel > 0) {
+        events.push({
+          type: 'MASTERY_LEVELED_UP',
+          masteryId: snapshot.masteryId,
+          oldLevel: oldMastLevel,
+          newLevel: mProg.level,
+        });
+      }
     }
   }
 

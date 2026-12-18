@@ -27,11 +27,26 @@ import {
   triggerAbilityOnDraft,
 } from './combat';
 import {
+  applyPartyPresetOnDraft,
+  deletePartyPresetOnDraft,
   disbandPartyOnDraft,
   formPartyOnDraft,
+  getActiveCombatPartyFollowerIds,
   leavePartyOnDraft,
+  savePartyPresetOnDraft,
+  setPartyLeaderOnDraft,
   setPartyMemberRoleOnDraft,
+  setPartyMemberStandbyOnDraft,
+  setPartyModeOnDraft,
+  syncPartyMemberStatesInPlace,
+  updatePartySettingsOnDraft,
 } from './party';
+import {
+  mirrorLeaderActionToFollowersOnDraft,
+  mirrorLeaderRecipeToFollowersOnDraft,
+  stopMirroredLifeskillFollowersOnDraft,
+  syncActiveLifeskillMirrorForPartyOnDraft,
+} from './lifeskillParty';
 import {
   ensureAccountStats,
   ensureCharacterStats,
@@ -308,21 +323,35 @@ function wakePausedTasksIfSpaceAvailable(
       if (!char.activeTask.inputsConsumedForCycle) {
         const started = prepareNextActiveCycle(char, draft, registry, 0, false);
         if (!started) {
-          char.activeTask.pausedReason = undefined;
-          if (!tryStartNextQueueEntry(char, draft, registry, events)) {
-            char.activeTask = {
-              kind: 'idle',
-              progressTicks: 0,
-              durationTicks: 0,
-              cyclesCompleted: 0,
-            };
+          if (char.activeTask.mirroredFromPartyId) {
+            char.activeTask.pausedReason = 'missing_inputs';
+            const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+            if (pm) pm.mirroredBlockedReason = 'missing_inputs';
+          } else {
+            char.activeTask.pausedReason = undefined;
+            if (!tryStartNextQueueEntry(char, draft, registry, events)) {
+              char.activeTask = {
+                kind: 'idle',
+                progressTicks: 0,
+                durationTicks: 0,
+                cyclesCompleted: 0,
+              };
+            }
           }
         } else {
           char.activeTask.inputsConsumedForCycle = true;
           char.activeTask.pausedReason = undefined;
+          if (char.activeTask.mirroredFromPartyId) {
+            const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+            if (pm) pm.mirroredBlockedReason = undefined;
+          }
         }
       } else {
         char.activeTask.pausedReason = undefined;
+        if (char.activeTask.mirroredFromPartyId) {
+          const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+          if (pm) pm.mirroredBlockedReason = undefined;
+        }
       }
     }
   }
@@ -701,7 +730,33 @@ export function advanceState(
 
   const draft: SaveState = structuredClone(state);
   const events: SimEvent[] = [];
-  const charIds = Object.keys(draft.characters).sort();
+  const sortedCharIds = Object.keys(draft.characters).sort();
+  const activeParty = draft.account.partyState;
+  let charIds: string[];
+  if (activeParty && activeParty.active) {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    if (draft.characters[activeParty.leaderId]) {
+      ordered.push(activeParty.leaderId);
+      seen.add(activeParty.leaderId);
+    }
+    for (let i = 0; i < activeParty.members.length; i++) {
+      const cid = activeParty.members[i].characterId;
+      if (!seen.has(cid) && draft.characters[cid]) {
+        ordered.push(cid);
+        seen.add(cid);
+      }
+    }
+    for (let i = 0; i < sortedCharIds.length; i++) {
+      const cid = sortedCharIds[i];
+      if (!seen.has(cid)) {
+        ordered.push(cid);
+      }
+    }
+    charIds = ordered;
+  } else {
+    charIds = sortedCharIds;
+  }
 
   let remaining = ticks;
   const rng: RngStateTuple = [
@@ -753,7 +808,11 @@ export function advanceState(
   );
   // Pre-normalize slot.unlocked and check activeQuests/waiting passives once outside hot loop
   const charHasActiveQuest = new Uint8Array(charCount);
+  const charHasActivePassive = new Uint8Array(charCount);
+  let hasAnyPassive = false;
   let waitingPassiveCount = 0;
+  let waitingMirroredCount = 0;
+  const simEpoch = { skillLevelVer: 0 };
   // Direct O(1) flat slot plan caches (avoids per-cycle Map.get hashing across 250k+ 48h cycles)
   const useHotPlan = ticks >= 100;
   const activeSnapCache: (ActionSnapshot | undefined)[] = useHotPlan ? new Array(charCount) : [];
@@ -773,7 +832,7 @@ export function advanceState(
     if (activeSnapCache[cIdx] === snap) {
       return activePlanCache[cIdx];
     }
-    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry);
+    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry, draft, simEpoch);
     activeSnapCache[cIdx] = snap;
     activePlanCache[cIdx] = p;
     return p;
@@ -788,7 +847,7 @@ export function advanceState(
     if (passiveSnapCache[cIdx][sIdx] === snap) {
       return passivePlanCache[cIdx][sIdx];
     }
-    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry);
+    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry, draft, simEpoch);
     passiveSnapCache[cIdx][sIdx] = snap;
     passivePlanCache[cIdx][sIdx] = p;
     return p;
@@ -799,27 +858,53 @@ export function advanceState(
       charHasActiveQuest[c] = 1;
       break;
     }
+    if (ch.activeTask.mirroredFromPartyId && ch.activeTask.pausedReason === 'missing_inputs') {
+      waitingMirroredCount++;
+    }
     for (let s = 0; s < ch.passiveSlots.length; s++) {
       const slot = ch.passiveSlots[s];
       if (slot.unlocked === undefined) {
         slot.unlocked = isPassiveSlotUnlocked(slot.slotIndex, ch);
       }
-      if (slot.unlocked && slot.passiveId && slot.waitingForInputs) {
-        waitingPassiveCount++;
+      if (slot.unlocked && slot.passiveId) {
+        charHasActivePassive[c] = 1;
+        hasAnyPassive = true;
+        if (slot.waitingForInputs) {
+          waitingPassiveCount++;
+        }
       }
     }
   }
 
   while (remaining > 0) {
     // Wake any passive slots or paused tasks waiting on inputs/space if inventory changed
-    if (spaceDirty || (inventoryDirty && waitingPassiveCount > 0)) {
+    if (spaceDirty || (inventoryDirty && (waitingPassiveCount > 0 || waitingMirroredCount > 0))) {
       const checkSpace = spaceDirty;
+      const checkMissingMirrored = inventoryDirty && waitingMirroredCount > 0;
       inventoryDirty = false;
       spaceDirty = false;
       for (let c = 0; c < charCount; c++) {
         const char = chars[c];
         if (checkSpace) {
           wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
+        }
+        if (
+          checkMissingMirrored &&
+          char.activeTask.mirroredFromPartyId &&
+          char.activeTask.pausedReason === 'missing_inputs' &&
+          char.activeTask.actionSnapshot
+        ) {
+          if (hasCapacityForSnapshotOutputs(char, draft, char.activeTask.actionSnapshot, registry)) {
+            if (prepareNextActiveCycle(char, draft, registry, 0, false)) {
+              char.activeTask.pausedReason = undefined;
+              char.activeTask.inputsConsumedForCycle = true;
+              char.activeTask.progressTicks = 0;
+              waitingMirroredCount = Math.max(0, waitingMirroredCount - 1);
+              const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+              if (pm) pm.mirroredBlockedReason = undefined;
+              spaceDirty = true;
+            }
+          }
         }
         const slots = char.passiveSlots;
         for (let s = 0; s < slots.length; s++) {
@@ -853,8 +938,14 @@ export function advanceState(
     let minDelta = remaining;
     for (let c = 0; c < charCount; c++) {
       const char = chars[c];
-      if (!char.partyPaused && char.activeTask.kind !== 'idle' && !char.activeTask.pausedReason) {
-        if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
+      const task = char.activeTask;
+      if (!char.partyPaused && task.kind !== 'idle' && !task.pausedReason) {
+        if (task.kind === 'skill' || task.kind === 'craft') {
+          if (task.durationTicks > 0) {
+            const delta = task.durationTicks - task.progressTicks;
+            if (delta > 0 && delta < minDelta) minDelta = delta;
+          }
+        } else if (task.kind === 'combat' || task.kind === 'dungeon') {
           const cDelta = getNextCombatEventDelta(
             char,
             registry,
@@ -862,29 +953,31 @@ export function advanceState(
             draft.world.inWorldDay
           );
           if (cDelta > 0 && cDelta < minDelta) minDelta = cDelta;
-        } else if (char.activeTask.durationTicks > 0) {
-          const delta = char.activeTask.durationTicks - char.activeTask.progressTicks;
+        } else if (task.durationTicks > 0) {
+          const delta = task.durationTicks - task.progressTicks;
           if (delta > 0 && delta < minDelta) minDelta = delta;
         }
       }
-      const slots = char.passiveSlots;
-      for (let s = 0; s < slots.length; s++) {
-        const slot = slots[s];
-        if (
-          slot.unlocked &&
-          slot.passiveId &&
-          !slot.waitingForInputs &&
-          !slot.pausedReason &&
-          slot.durationTicks > 0
-        ) {
-          const delta = slot.durationTicks - slot.progressTicks;
-          if (delta > 0 && delta < minDelta) minDelta = delta;
+      if (hasAnyPassive && charHasActivePassive[c] === 1) {
+        const slots = char.passiveSlots;
+        for (let s = 0; s < slots.length; s++) {
+          const slot = slots[s];
+          if (
+            slot.unlocked &&
+            slot.passiveId &&
+            !slot.waitingForInputs &&
+            !slot.pausedReason &&
+            slot.durationTicks > 0
+          ) {
+            const delta = slot.durationTicks - slot.progressTicks;
+            if (delta > 0 && delta < minDelta) minDelta = delta;
+          }
         }
       }
     }
 
     // Advance progress by minDelta
-    const step = Math.max(1, minDelta);
+    const step = minDelta > 1 ? minDelta : 1;
     const currentTickAtStepEnd = draft.totalTicks + (ticks - remaining) + step;
     remaining -= step;
 
@@ -895,9 +988,10 @@ export function advanceState(
       }
 
       // 1. Active Task step & completion
+      const task = char.activeTask;
       if (
         !char.partyPaused &&
-        (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') &&
+        (task.kind === 'combat' || task.kind === 'dungeon') &&
         char.combatState
       ) {
         const prevKills = char.combatState.kills;
@@ -917,17 +1011,17 @@ export function advanceState(
         }
       } else if (
         !char.partyPaused &&
-        char.activeTask.kind !== 'idle' &&
-        !char.activeTask.pausedReason &&
-        char.activeTask.durationTicks > 0
+        task.kind !== 'idle' &&
+        !task.pausedReason &&
+        task.durationTicks > 0
       ) {
-        char.activeTask.progressTicks += step;
-        if (char.activeTask.progressTicks >= char.activeTask.durationTicks) {
-          char.activeTask.progressTicks = 0;
-          char.activeTask.cyclesCompleted += 1;
+        task.progressTicks += step;
+        if (task.progressTicks >= task.durationTicks) {
+          task.progressTicks = 0;
+          task.cyclesCompleted += 1;
 
-          if (char.activeTask.actionSnapshot) {
-            const snap = char.activeTask.actionSnapshot;
+          const snap = task.actionSnapshot;
+          if (snap) {
             const snapPlan = getActiveHotPlan(c, snap, char);
             const res = resolveSnapshotCycleFast(
               snap,
@@ -938,11 +1032,14 @@ export function advanceState(
               registry,
               events,
               emitCycleEvents,
-              char.activeTask.cyclesCompleted,
+              task.cyclesCompleted,
               false,
               charHasActiveQuest[c] === 1,
               snapPlan
             );
+            if (res.leveledUp) {
+              simEpoch.skillLevelVer += 1;
+            }
             if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
               inventoryDirty = true;
             }
@@ -1014,6 +1111,10 @@ export function advanceState(
               ) {
                 char.activeTask.pausedReason = 'inventory_full';
                 char.activeTask.inputsConsumedForCycle = false;
+                if (char.activeTask.mirroredFromPartyId) {
+                  const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+                  if (pm) pm.mirroredBlockedReason = 'inventory_full';
+                }
                 events.push({
                   type: 'TASK_PAUSED',
                   characterId: char.id,
@@ -1029,7 +1130,10 @@ export function advanceState(
                   snapPlan !== undefined &&
                   snapPlan.latestActionDef !== undefined &&
                   snapPlan.cachedLastSpeedPct === res.speedPct &&
-                  (!snapPlan.latestActionDef.toolReq || snapPlan.latestActionDef.toolReq.minTier < 2);
+                  (!snapPlan.latestActionDef.toolReq ||
+                    snapPlan.latestActionDef.toolReq.minTier < 2 ||
+                    (char.toolBelt[snapPlan.latestActionDef.toolReq.toolType] === snapPlan.cachedToolInst &&
+                      snapPlan.cachedToolTier >= snapPlan.latestActionDef.toolReq.minTier));
                 if (!canFastRepeat) {
                   if (
                     !prepareNextActiveCycle(
@@ -1041,12 +1145,36 @@ export function advanceState(
                       snapPlan
                     )
                   ) {
-                    char.activeTask = {
-                      kind: 'idle',
-                      progressTicks: 0,
-                      durationTicks: 0,
-                      cyclesCompleted: 0,
-                    };
+                    if (char.activeTask.mirroredFromPartyId) {
+                      const blockedReason: 'missing_inputs' | 'missing_tool' = res.toolBroken
+                        ? 'missing_tool'
+                        : 'missing_inputs';
+                      char.activeTask.pausedReason = blockedReason;
+                      char.activeTask.inputsConsumedForCycle = false;
+                      if (blockedReason === 'missing_inputs') {
+                        waitingMirroredCount++;
+                      }
+                      const pm = draft.account.partyState?.members.find(
+                        (m) => m.characterId === char.id
+                      );
+                      if (pm) pm.mirroredBlockedReason = blockedReason;
+                      if (emitCycleEvents) {
+                        events.push({
+                          type: 'TASK_PAUSED',
+                          characterId: char.id,
+                          source: 'active',
+                          label: char.activeTask.label ?? snap.actionId,
+                          reason: blockedReason,
+                        });
+                      }
+                    } else {
+                      char.activeTask = {
+                        kind: 'idle',
+                        progressTicks: 0,
+                        durationTicks: 0,
+                        cyclesCompleted: 0,
+                      };
+                    }
                   } else if (snapPlan && char.activeTask.actionSnapshot === snap) {
                     snapPlan.cachedLastSpeedPct = res.speedPct;
                   }
@@ -1071,6 +1199,7 @@ export function advanceState(
       }
 
       // 2. Passive Slots (continue running even when partyPaused)
+      if (hasAnyPassive && charHasActivePassive[c] === 1) {
       const passiveSlots = char.passiveSlots;
       for (let s = 0; s < passiveSlots.length; s++) {
         const slot = passiveSlots[s];
@@ -1186,6 +1315,7 @@ export function advanceState(
             }
           }
         }
+      }
       }
     }
 
@@ -1364,6 +1494,16 @@ export function dispatchIntent(
           snapshotInputs: snapshot.inputs.map((i) => ({ ...i })),
           actionSnapshot: snapshot,
         };
+        if (isNonCombatStart) {
+          mirrorLeaderActionToFollowersOnDraft({
+            state: draft,
+            leaderId: char.id,
+            actionDef,
+            ignoreReqs,
+            instantActs,
+            registry,
+          });
+        }
       } else {
         if (isNonCombatStart) {
           if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
@@ -1462,6 +1602,14 @@ export function dispatchIntent(
         snapshotInputs: snapshot.inputs.map((i) => ({ ...i })),
         actionSnapshot: snapshot,
       };
+      mirrorLeaderRecipeToFollowersOnDraft({
+        state: draft,
+        leaderId: char.id,
+        recipeDef,
+        ignoreReqs,
+        instantActs,
+        registry,
+      });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -1478,6 +1626,7 @@ export function dispatchIntent(
         durationTicks: 0,
         cyclesCompleted: 0,
       };
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -1716,6 +1865,7 @@ export function dispatchIntent(
         quantity: intent.quantity ?? 1,
         character: char,
         account: draft.account,
+        state: draft,
         registry,
         events,
       });
@@ -1779,6 +1929,7 @@ export function dispatchIntent(
         slot: intent.slot,
         character: char,
         account: draft.account,
+        state: draft,
         registry,
         events,
       });
@@ -1995,6 +2146,8 @@ export function dispatchIntent(
         instanceId: intent.instanceId,
         quantity: intent.quantity,
         fromBank: !!intent.fromBank,
+        source: intent.source,
+        sendProceedsToBank: intent.sendProceedsToBank,
         registry,
         events,
       });
@@ -2111,28 +2264,55 @@ export function dispatchIntent(
     }
 
     case 'START_COMBAT': {
-      const ok = startCombatOnDraft({
-        state: draft,
-        character: char,
-        regionId: intent.regionId,
-        enemyId: intent.enemyId,
-        registry,
-        events,
-      });
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
+      const followerIds = getActiveCombatPartyFollowerIds(draft, char.id);
+      const ok =
+        followerIds.length > 0
+          ? startPartyCombatOnDraft({
+              state: draft,
+              leader: char,
+              memberIds: followerIds,
+              regionId: intent.regionId,
+              enemyId: intent.enemyId,
+              registry,
+              events,
+            })
+          : startCombatOnDraft({
+              state: draft,
+              character: char,
+              regionId: intent.regionId,
+              enemyId: intent.enemyId,
+              registry,
+              events,
+            });
       if (!ok) return { state, events: [] };
+      syncPartyMemberStatesInPlace(draft);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
 
     case 'START_DUNGEON': {
-      const ok = startDungeonOnDraft({
-        state: draft,
-        character: char,
-        dungeonId: intent.dungeonId,
-        registry,
-        events,
-      });
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
+      const followerIds = getActiveCombatPartyFollowerIds(draft, char.id);
+      const ok =
+        followerIds.length > 0
+          ? startDungeonV100OnDraft({
+              state: draft,
+              character: char,
+              dungeonId: intent.dungeonId,
+              partyMemberIds: followerIds,
+              registry,
+              events,
+            })
+          : startDungeonOnDraft({
+              state: draft,
+              character: char,
+              dungeonId: intent.dungeonId,
+              registry,
+              events,
+            });
       if (!ok) return { state, events: [] };
+      syncPartyMemberStatesInPlace(draft);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -2380,20 +2560,25 @@ export function dispatchIntent(
     }
 
     case 'START_INFINITE_DUNGEON': {
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
+      const followerIds =
+        intent.partyMemberIds ?? getActiveCombatPartyFollowerIds(draft, char.id);
       const ok = startInfiniteDungeonOnDraft({
         state: draft,
         character: char,
         startFloor: intent.startFloor,
-        partyMemberIds: intent.partyMemberIds,
+        partyMemberIds: followerIds.length > 0 ? followerIds : undefined,
         registry,
         events,
       });
       if (!ok) return { state, events: [] };
+      syncPartyMemberStatesInPlace(draft);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
 
     case 'START_PARTY_COMBAT': {
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
       const ok = startPartyCombatOnDraft({
         state: draft,
         leader: char,
@@ -2405,6 +2590,7 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events: [] };
+      syncPartyMemberStatesInPlace(draft);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -3173,10 +3359,14 @@ export function dispatchIntent(
         targetRegionId: intent.targetRegionId,
         targetDungeonId: intent.targetDungeonId,
         difficulty: intent.difficulty,
+        lootPolicy: intent.lootPolicy,
+        requireReadyCheck: intent.requireReadyCheck,
+        autoFollowLeader: intent.autoFollowLeader,
         registry,
         events,
       });
       if (!party) return { state, events: [] };
+      syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -3187,6 +3377,91 @@ export function dispatchIntent(
         characterId: intent.characterId,
         role: intent.role,
         events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_PARTY_LEADER': {
+      const ok = setPartyLeaderOnDraft({
+        state: draft,
+        leaderId: intent.leaderId,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_PARTY_MODE': {
+      const ok = setPartyModeOnDraft({
+        state: draft,
+        mode: intent.mode,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_PARTY_MEMBER_STANDBY': {
+      const ok = setPartyMemberStandbyOnDraft({
+        state: draft,
+        characterId: intent.characterId,
+        standby: intent.standby,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      if (!intent.standby) {
+        syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
+      }
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'UPDATE_PARTY_SETTINGS': {
+      const ok = updatePartySettingsOnDraft({
+        state: draft,
+        patch: intent.patch,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SAVE_PARTY_PRESET': {
+      const preset = savePartyPresetOnDraft({
+        state: draft,
+        name: intent.name,
+        presetId: intent.presetId,
+      });
+      if (!preset) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'APPLY_PARTY_PRESET': {
+      const party = applyPartyPresetOnDraft({
+        state: draft,
+        presetId: intent.presetId,
+        registry,
+        events,
+      });
+      if (!party) return { state, events: [] };
+      syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DELETE_PARTY_PRESET': {
+      const ok = deletePartyPresetOnDraft({
+        state: draft,
+        presetId: intent.presetId,
       });
       if (!ok) return { state, events: [] };
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
@@ -3215,25 +3490,20 @@ export function dispatchIntent(
     }
 
     case 'START_DUNGEON_V100': {
+      stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
       const activePartyIds =
-        intent.partyMemberIds ??
-        (draft.account.partyState?.active &&
-        draft.account.partyState.mode !== 'gathering' &&
-        draft.account.partyState.leaderId === char.id
-          ? draft.account.partyState.members
-              .filter((m) => m.characterId !== char.id)
-              .map((m) => m.characterId)
-          : undefined);
+        intent.partyMemberIds ?? getActiveCombatPartyFollowerIds(draft, char.id);
       const ok = startDungeonV100OnDraft({
         state: draft,
         character: char,
         dungeonId: intent.dungeonId,
         difficulty: intent.difficulty,
-        partyMemberIds: activePartyIds,
+        partyMemberIds: activePartyIds.length > 0 ? activePartyIds : undefined,
         registry,
         events,
       });
       if (!ok) return { state, events: [] };
+      syncPartyMemberStatesInPlace(draft);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }

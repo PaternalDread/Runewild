@@ -5,6 +5,7 @@ import type {
   BulkItemCategory,
   CharacterState,
   ContentId,
+  EquipDomain,
   EquipSlotId,
   ItemAffixRoll,
   ItemDef,
@@ -192,7 +193,10 @@ export interface IncomingItemSpec {
   uniqueEffectId?: ContentId;
   upgradeLevel?: number;
   affixes?: ItemAffixRoll[];
+  affixRerollCount?: number;
   locked?: boolean;
+  isHeirloom?: boolean;
+  equipDomain?: EquipDomain;
 }
 
 function buildTemplateInstance(
@@ -224,7 +228,12 @@ function buildTemplateInstance(
     ...(spec.affixes && spec.affixes.length > 0
       ? { affixes: spec.affixes.map((a) => ({ ...a })) }
       : {}),
+    ...(spec.affixRerollCount !== undefined && spec.affixRerollCount > 0
+      ? { affixRerollCount: spec.affixRerollCount }
+      : {}),
     ...(spec.locked ? { locked: true } : {}),
+    ...(spec.isHeirloom ? { isHeirloom: true } : {}),
+    ...(spec.equipDomain ? { equipDomain: spec.equipDomain } : {}),
   };
 }
 
@@ -1033,9 +1042,10 @@ export function previewBulkSalvage(params: {
     tier: ItemTierId,
     reg: ContentRegistry
   ) => { returnedItems: { itemId: ContentId; quantity: number }[]; xpGained: number; skillId: ContentId };
+  computeXp?: (itemDef: ItemDef, tier: ItemTierId, quantity: number, reg: ContentRegistry) => number;
   registry?: ContentRegistry;
 }): BulkSalvagePreview {
-  const { items, maxSlots, filter, computeSalvage } = params;
+  const { items, maxSlots, filter, computeSalvage, computeXp } = params;
   const registry = params.registry ?? contentRegistry;
   const tierSet = new Set(filter.tiers);
   const matchedInstanceIds: string[] = [];
@@ -1062,7 +1072,9 @@ export function previewBulkSalvage(params: {
     matchedInstanceIds.push(inst.instanceId);
     matchedSet.add(inst.instanceId);
     totalItemCount += inst.quantity;
-    const lineXp = salv.xpGained * inst.quantity;
+    const lineXp = computeXp
+      ? computeXp(itemDef, inst.tier, inst.quantity, registry)
+      : salv.xpGained * inst.quantity;
     totalXp += lineXp;
     for (const r of salv.returnedItems) {
       const rKey = `${r.itemId}::${inst.tier}`;

@@ -10,6 +10,7 @@ import type {
   ItemTierId,
   RecipeDef,
   RngStateTuple,
+  SaveState,
   SimEvent,
 } from '../types/schema';
 import {
@@ -45,7 +46,7 @@ import {
 } from './skills';
 import { recordSalvageStatInPlace } from './stats';
 import { applyXpGainInPlace, getEffectiveMasteryLevel } from './xp';
-import { hasRecipeCurrencyCosts } from './endgame';
+import { grantAccountXpOnDraft, hasRecipeCurrencyCosts } from './endgame';
 
 export {
   computeQualityScore,
@@ -437,24 +438,83 @@ export function computeRepairCost(
   };
 }
 
+export const SALVAGING_SKILL_ID: ContentId = 'salvaging';
+
+const SALVAGE_RARITY_XP_MULT: Record<ItemTierId, number> = {
+  poor: 0.75,
+  common: 1,
+  uncommon: 1.15,
+  rare: 1.35,
+  epic: 1.6,
+  artifact: 2.0,
+  transcendent: 2.5,
+};
+
+function resolveEffectiveSalvageLevel(
+  itemDef: ItemDef,
+  baseRecipe: RecipeDef | undefined,
+  registry: ContentRegistry
+): number {
+  const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
+  const matLevel = mat ? mat.levelBand[0] : 1;
+  const reqLevel = itemDef.requiredSkillLevels?.reduce((max, r) => Math.max(max, r.level), 1) ?? 1;
+  const tierLevel = itemDef.tierIndex ? Math.max(1, (itemDef.tierIndex - 1) * 15 + 1) : 1;
+  const recipeLevel = baseRecipe?.levelReq ?? 1;
+  return Math.max(1, reqLevel, tierLevel, recipeLevel, matLevel);
+}
+
+export function resolveSalvageActionMasteryId(
+  itemDef: ItemDef,
+  _tierId: ItemTierId,
+  registry: ContentRegistry = contentRegistry
+): ContentId {
+  const baseRecipe = registry.recipes.forItem(itemDef.id)[0];
+  const effectiveLevel = resolveEffectiveSalvageLevel(itemDef, baseRecipe, registry);
+  const actions = [...registry.actions.bySkill(SALVAGING_SKILL_ID)].sort(
+    (a, b) => a.levelReq - b.levelReq
+  );
+  if (actions.length === 0) return 'mast_act_salvage_wagons';
+  let chosen = actions[0];
+  for (let i = 0; i < actions.length; i++) {
+    if (actions[i].levelReq <= effectiveLevel) {
+      chosen = actions[i];
+    } else {
+      break;
+    }
+  }
+  return chosen.masteryId;
+}
+
 export function computeSalvageOutputs(
   itemDef: ItemDef,
   tierId: ItemTierId,
   registry: ContentRegistry = contentRegistry
-): { returnedItems: { itemId: ContentId; quantity: number }[]; xpGained: number; skillId: ContentId } {
+): {
+  returnedItems: { itemId: ContentId; quantity: number }[];
+  xpGained: number;
+  skillId: ContentId;
+  masteryId: ContentId;
+} {
   const tierDef = registry.itemTiers.get(tierId);
   const ratio = itemDef.salvageYieldRatio ?? tierDef?.salvageYield ?? 0.5;
+  const rarityMult = SALVAGE_RARITY_XP_MULT[tierId] ?? 1;
   const craftingRecipes = registry.recipes.forItem(itemDef.id);
   const baseRecipe = craftingRecipes[0];
+  const masteryId = resolveSalvageActionMasteryId(itemDef, tierId, registry);
+  const effectiveLevel = resolveEffectiveSalvageLevel(itemDef, baseRecipe, registry);
 
   if (itemDef.salvageOutputs && itemDef.salvageOutputs.length > 0) {
+    const rawXp = baseRecipe
+      ? Math.max(6, Math.floor(baseRecipe.xp * 0.35))
+      : Math.max(6, Math.round(6 + effectiveLevel * 0.6));
     return {
       returnedItems: itemDef.salvageOutputs.map((o) => ({
         itemId: o.itemId,
         quantity: Math.max(1, Math.floor(o.quantity * (ratio / 0.5))),
       })),
-      xpGained: 6,
-      skillId: baseRecipe?.skillId ?? 'smithing',
+      xpGained: Math.max(5, Math.round(rawXp * rarityMult)),
+      skillId: SALVAGING_SKILL_ID,
+      masteryId,
     };
   }
 
@@ -466,14 +526,187 @@ export function computeSalvageOutputs(
         returnedItems.push({ itemId: inp.itemId, quantity: qty });
       }
     }
+    if (
+      returnedItems.length === 0 &&
+      (itemDef.kind === 'equipment' || itemDef.kind === 'tool') &&
+      baseRecipe.inputs.length > 0
+    ) {
+      returnedItems.push({ itemId: baseRecipe.inputs[0].itemId, quantity: 1 });
+    }
     return {
       returnedItems,
-      xpGained: Math.max(5, Math.floor(baseRecipe.xp * 0.35)),
-      skillId: baseRecipe.skillId,
+      xpGained:
+        returnedItems.length > 0
+          ? Math.max(5, Math.round(Math.max(5, Math.floor(baseRecipe.xp * 0.35)) * rarityMult))
+          : 0,
+      skillId: SALVAGING_SKILL_ID,
+      masteryId,
     };
   }
 
-  return { returnedItems: [], xpGained: 0, skillId: 'smithing' };
+  if (
+    (itemDef.kind === 'equipment' || itemDef.kind === 'tool') &&
+    itemDef.baseValue > 0 &&
+    !itemDef.noSell &&
+    registry.items.get('item_scrap_metal')
+  ) {
+    const scrapQty = Math.max(1, Math.round(Math.max(1, effectiveLevel / 15) * ratio));
+    const rawXp = Math.max(6, Math.round(8 + effectiveLevel * 0.8));
+    return {
+      returnedItems: [{ itemId: 'item_scrap_metal', quantity: scrapQty }],
+      xpGained: Math.max(5, Math.round(rawXp * rarityMult)),
+      skillId: SALVAGING_SKILL_ID,
+      masteryId,
+    };
+  }
+
+  return { returnedItems: [], xpGained: 0, skillId: SALVAGING_SKILL_ID, masteryId };
+}
+
+export interface SalvageXpPreview {
+  skillId: ContentId;
+  masteryId: ContentId;
+  baseXp: number;
+  totalXp: number;
+  masteryXp: number;
+  xpMult: number;
+}
+
+export function resolveSalvageXpPreview(params: {
+  itemDef: ItemDef;
+  tierId: ItemTierId;
+  quantity?: number;
+  character?: CharacterState;
+  account?: AccountState;
+  registry?: ContentRegistry;
+}): SalvageXpPreview {
+  const registry = params.registry ?? contentRegistry;
+  const out = computeSalvageOutputs(params.itemDef, params.tierId, registry);
+  if (out.returnedItems.length === 0 || out.xpGained <= 0) {
+    return {
+      skillId: SALVAGING_SKILL_ID,
+      masteryId: out.masteryId,
+      baseXp: 0,
+      totalXp: 0,
+      masteryXp: 0,
+      xpMult: 1,
+    };
+  }
+
+  const qty = Math.max(1, Math.floor(params.quantity ?? 1));
+  const baseXp = out.xpGained * qty;
+  let xpMult = 1;
+  if (params.character && params.account) {
+    const bonuses = computeSkillBonuses(
+      params.character,
+      params.account,
+      {
+        skillId: SALVAGING_SKILL_ID,
+        masteryId: out.masteryId,
+        toolType: 'crowbar',
+      },
+      registry
+    );
+    xpMult = Math.max(0.1, 1 + bonuses.xpPct / 100);
+  }
+
+  const totalXp = Math.max(1, Math.round(baseXp * xpMult));
+  const masteryXp = Math.max(1, Math.round(baseXp * 0.6 * xpMult));
+  return {
+    skillId: SALVAGING_SKILL_ID,
+    masteryId: out.masteryId,
+    baseXp,
+    totalXp,
+    masteryXp,
+    xpMult,
+  };
+}
+
+export function applySalvageRewardsOnDraft(params: {
+  entries: readonly { itemDef: ItemDef; tierId: ItemTierId; quantity: number }[];
+  character: CharacterState;
+  account: AccountState;
+  state?: SaveState;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): {
+  skillId: ContentId;
+  totalXp: number;
+  totalMasteryXp: number;
+  masteryXpById: Record<ContentId, number>;
+} {
+  const { entries, character, account, state, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  let totalXp = 0;
+  let totalMasteryXp = 0;
+  const masteryXpById: Record<ContentId, number> = {};
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.quantity <= 0) continue;
+    const xpPreview = resolveSalvageXpPreview({
+      itemDef: entry.itemDef,
+      tierId: entry.tierId,
+      quantity: entry.quantity,
+      character,
+      account,
+      registry,
+    });
+    if (xpPreview.totalXp <= 0) continue;
+    totalXp += xpPreview.totalXp;
+    totalMasteryXp += xpPreview.masteryXp;
+    masteryXpById[xpPreview.masteryId] =
+      (masteryXpById[xpPreview.masteryId] ?? 0) + xpPreview.masteryXp;
+  }
+
+  const skillDef = registry.skills.get(SALVAGING_SKILL_ID);
+  if (skillDef && totalXp > 0) {
+    let prog = character.skills[SALVAGING_SKILL_ID];
+    if (!prog) {
+      prog = { level: 1, xp: 0 };
+      character.skills[SALVAGING_SKILL_ID] = prog;
+    }
+    const xpRes = applyXpGainInPlace(prog, totalXp, skillDef.xpCurve);
+    if (xpRes.leveledUp) {
+      events.push({
+        type: 'SKILL_LEVELED_UP',
+        characterId: character.id,
+        skillId: SALVAGING_SKILL_ID,
+        oldLevel: xpRes.oldLevel,
+        newLevel: xpRes.newLevel,
+      });
+      checkMilestonesForSkill(SALVAGING_SKILL_ID, xpRes.newLevel, account, registry, events);
+      if (state) {
+        grantAccountXpOnDraft(state, (xpRes.newLevel - xpRes.oldLevel) * 10, events);
+      }
+    }
+  }
+
+  for (const [masteryId, mXp] of Object.entries(masteryXpById)) {
+    const masteryDef = registry.masteries.get(masteryId);
+    if (!masteryDef || mXp <= 0) continue;
+    let mProg = account.masteryTracks[masteryId];
+    if (!mProg) {
+      mProg = { level: 0, xp: 0 };
+      account.masteryTracks[masteryId] = mProg;
+    }
+    const mRes = applyXpGainInPlace(mProg, mXp, masteryDef.xpCurve);
+    if (mRes.leveledUp) {
+      events.push({
+        type: 'MASTERY_LEVELED_UP',
+        masteryId,
+        oldLevel: mRes.oldLevel,
+        newLevel: mRes.newLevel,
+      });
+    }
+  }
+
+  return {
+    skillId: SALVAGING_SKILL_ID,
+    totalXp,
+    totalMasteryXp,
+    masteryXpById,
+  };
 }
 
 export function buildOrUpgradeStationOnDraft(params: {
@@ -678,10 +911,11 @@ export function salvageItemOnDraft(params: {
   quantity: number;
   character: CharacterState;
   account: AccountState;
+  state?: SaveState;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { instanceId, character, account, registry, events } = params;
+  const { instanceId, character, account, state, registry, events } = params;
   const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
 
@@ -736,33 +970,21 @@ export function salvageItemOnDraft(params: {
 
   recordSalvageStatInPlace(account, character, qtyToSalvage);
 
-  const totalXp = preview.xpGained * qtyToSalvage;
-  const skillDef = registry.skills.get(preview.skillId);
-  if (skillDef && totalXp > 0) {
-    let prog = character.skills[preview.skillId];
-    if (!prog) {
-      prog = { level: 1, xp: 0 };
-      character.skills[preview.skillId] = prog;
-    }
-    const xpRes = applyXpGainInPlace(prog, totalXp, skillDef.xpCurve);
-    if (xpRes.leveledUp) {
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId: preview.skillId,
-        oldLevel: xpRes.oldLevel,
-        newLevel: xpRes.newLevel,
-      });
-      checkMilestonesForSkill(preview.skillId, xpRes.newLevel, account, registry, events);
-    }
-  }
+  const rewards = applySalvageRewardsOnDraft({
+    entries: [{ itemDef, tierId: inst.tier, quantity: qtyToSalvage }],
+    character,
+    account,
+    state,
+    registry,
+    events,
+  });
 
   events.push({
     type: 'ITEM_SALVAGED',
     itemId: inst.itemId,
     tier: inst.tier,
     returnedItems: totalReturned,
-    xpGained: totalXp,
+    xpGained: rewards.totalXp,
   });
   return true;
 }

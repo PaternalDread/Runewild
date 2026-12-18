@@ -4,6 +4,7 @@ import type {
   BulkActionFilter,
   CharacterState,
   ContentId,
+  EquipDomain,
   EquipSlotId,
   ItemDef,
   ItemInstance,
@@ -18,9 +19,11 @@ import type {
   SimEvent,
 } from '../types/schema';
 import {
+  applySalvageRewardsOnDraft,
   computeRepairCost,
   computeSalvageOutputs,
   getItemTierIndex,
+  resolveSalvageXpPreview,
   rollAffixesForItem,
 } from './crafting';
 import {
@@ -818,10 +821,11 @@ export function salvageEquippedItemOnDraft(params: {
   slot: EquipSlotId;
   character: CharacterState;
   account: AccountState;
+  state?: SaveState;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { slot, character, account, registry, events } = params;
+  const { slot, character, account, state, registry, events } = params;
   const inst = character.equipment[slot];
   if (!inst) return false;
   const itemDef = registry.items.get(inst.itemId);
@@ -862,32 +866,21 @@ export function salvageEquippedItemOnDraft(params: {
 
   recordSalvageStatInPlace(account, character, 1);
 
-  const skillDef = registry.skills.get(preview.skillId);
-  if (skillDef && preview.xpGained > 0) {
-    let prog = character.skills[preview.skillId];
-    if (!prog) {
-      prog = { level: 1, xp: 0 };
-      character.skills[preview.skillId] = prog;
-    }
-    const xpRes = applyXpGainInPlace(prog, preview.xpGained, skillDef.xpCurve);
-    if (xpRes.leveledUp) {
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId: preview.skillId,
-        oldLevel: xpRes.oldLevel,
-        newLevel: xpRes.newLevel,
-      });
-      checkMilestonesForSkill(preview.skillId, xpRes.newLevel, account, registry, events);
-    }
-  }
+  const rewards = applySalvageRewardsOnDraft({
+    entries: [{ itemDef, tierId: inst.tier, quantity: 1 }],
+    character,
+    account,
+    state,
+    registry,
+    events,
+  });
 
   events.push({
     type: 'ITEM_SALVAGED',
     itemId: inst.itemId,
     tier: inst.tier,
     returnedItems: totalReturned,
-    xpGained: preview.xpGained,
+    xpGained: rewards.totalXp,
   });
   return true;
 }
@@ -1414,14 +1407,33 @@ export function shopSellOnDraft(params: {
   instanceId: string;
   quantity: number;
   fromBank: boolean;
+  source?: 'inventory' | 'bank' | 'overflow';
+  sendProceedsToBank?: boolean;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, character, shopId, instanceId, quantity, fromBank, registry, events } = params;
+  const {
+    state,
+    character,
+    shopId,
+    instanceId,
+    quantity,
+    fromBank,
+    source,
+    sendProceedsToBank,
+    registry,
+    events,
+  } = params;
   const shop = registry.shops.get(shopId);
   if (!shop) return false;
 
-  const sourceList = fromBank ? state.sharedBank.items : character.inventory;
+  const resolvedSource = source ?? (fromBank ? 'bank' : 'inventory');
+  const sourceList =
+    resolvedSource === 'bank'
+      ? state.sharedBank.items
+      : resolvedSource === 'overflow'
+        ? state.overflowStash
+        : character.inventory;
   const idx = sourceList.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
 
@@ -1438,8 +1450,11 @@ export function shopSellOnDraft(params: {
   } else {
     inst.quantity -= sellQty;
   }
+  if (resolvedSource === 'overflow' && state.overflowStash.length === 0) {
+    state.account.needsOverflowResolutionModal = false;
+  }
 
-  if (fromBank) {
+  if (sendProceedsToBank || resolvedSource === 'bank') {
     state.account.currencies.gold = (state.account.currencies.gold ?? 0) + totalGold;
   } else {
     character.carriedGold += totalGold;
@@ -2117,6 +2132,15 @@ export function bulkSalvageOnDraft(params: {
     maxSlots,
     filter,
     computeSalvage: computeSalvageOutputs,
+    computeXp: (itemDef, tier, quantity, reg) =>
+      resolveSalvageXpPreview({
+        itemDef,
+        tierId: tier,
+        quantity,
+        character,
+        account: state.account,
+        registry: reg,
+      }).totalXp,
     registry,
   });
   if (preview.matchedInstanceIds.length === 0) return false;
@@ -2133,18 +2157,18 @@ export function bulkSalvageOnDraft(params: {
   }
 
   const matchedSet = new Set(preview.matchedInstanceIds);
-  const xpBySkill = new Map<ContentId, number>();
+  const salvagedEntries: { itemDef: ItemDef; tierId: ItemTierId; quantity: number }[] = [];
 
   for (let i = sourceList.length - 1; i >= 0; i--) {
     const inst = sourceList[i];
     if (!matchedSet.has(inst.instanceId)) continue;
     const itemDef = registry.items.get(inst.itemId);
     if (itemDef) {
-      const salv = computeSalvageOutputs(itemDef, inst.tier, registry);
-      xpBySkill.set(
-        salv.skillId,
-        (xpBySkill.get(salv.skillId) ?? 0) + salv.xpGained * inst.quantity
-      );
+      salvagedEntries.push({
+        itemDef,
+        tierId: inst.tier,
+        quantity: inst.quantity,
+      });
     }
     sourceList.splice(i, 1);
   }
@@ -2177,36 +2201,29 @@ export function bulkSalvageOnDraft(params: {
   }
   recordSalvageStatInPlace(state.account, character, preview.totalItemCount);
 
-  for (const [skillId, xp] of xpBySkill.entries()) {
-    const skillDef = registry.skills.get(skillId);
-    if (!skillDef || xp <= 0) continue;
-    let prog = character.skills[skillId];
-    if (!prog) {
-      prog = { level: 1, xp: 0 };
-      character.skills[skillId] = prog;
-    }
-    const xpRes = applyXpGainInPlace(prog, xp, skillDef.xpCurve);
-    if (xpRes.leveledUp) {
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId,
-        oldLevel: xpRes.oldLevel,
-        newLevel: xpRes.newLevel,
-      });
-      checkMilestonesForSkill(skillId, xpRes.newLevel, state.account, registry, events);
-    }
-  }
+  const rewards = applySalvageRewardsOnDraft({
+    entries: salvagedEntries,
+    character,
+    account: state.account,
+    state,
+    registry,
+    events,
+  });
 
   events.push({
     type: 'BULK_SALVAGED',
     source: source === 'bank' ? 'bank' : 'inventory',
     itemCount: preview.totalItemCount,
     stackCount: preview.totalStackCount,
-    xpGained: preview.totalXp,
+    xpGained: rewards.totalXp,
     returnedCount,
   });
   return true;
+}
+
+export function isMidRunGearSwapLocked(character: CharacterState): boolean {
+  const diff = character.combatState?.dungeonRun?.difficulty;
+  return Boolean(diff && !getDungeonDifficultyDef(diff).allowMidRunGearSwap);
 }
 
 export function autoEquipBestGearOnDraft(params: {
@@ -2216,6 +2233,9 @@ export function autoEquipBestGearOnDraft(params: {
   events: SimEvent[];
 }): { equippedCount: number; deferredToolCount: number; spilledCount: number; slotsChanged: string[] } {
   const { state, character, registry, events } = params;
+  if (isMidRunGearSwapLocked(character)) {
+    return { equippedCount: 0, deferredToolCount: 0, spilledCount: 0, slotsChanged: [] };
+  }
   let equippedCount = 0;
   let deferredToolCount = 0;
   let spilledCount = 0;
@@ -2741,6 +2761,23 @@ function isNonCombatArtisanItem(itemDef: ItemDef, registry: ContentRegistry): bo
   return false;
 }
 
+/**
+ * Canonical item equip domain resolver:
+ * - 'lifeskill': Pathfinder Artisan / non-combat skill-category gear and all 25 Tool Belt tools.
+ * - 'combat': Class/subclass/weapon/armor/jewelry combat gear.
+ * - 'universal': Explicitly tagged cross-domain gear (if any).
+ */
+export function getItemEquipDomain(
+  itemDef: ItemDef | undefined,
+  registry: ContentRegistry = contentRegistry
+): EquipDomain {
+  if (!itemDef) return 'combat';
+  if (itemDef.equipDomain) return itemDef.equipDomain;
+  if (itemDef.kind === 'tool') return 'lifeskill';
+  if (isNonCombatArtisanItem(itemDef, registry)) return 'lifeskill';
+  return 'combat';
+}
+
 const GATHERING_TOOL_TYPES = new Set([
   'axe',
   'pickaxe',
@@ -2756,17 +2793,27 @@ const GATHERING_TOOL_TYPES = new Set([
   'smoker',
 ]);
 
+function matchesLoadoutDomain(
+  def: ItemDef,
+  domain: 'combat' | 'lifeskill',
+  registry: ContentRegistry
+): boolean {
+  const itemDomain = getItemEquipDomain(def, registry);
+  if (itemDomain === 'universal') return true;
+  return itemDomain === domain;
+}
+
 function scoreItemForLoadout(
   inst: ItemInstance,
   def: ItemDef,
-  loadout: LoadoutKind,
+  domain: 'combat' | 'lifeskill',
+  preferenceHint: LoadoutKind,
   character: CharacterState,
   registry: ContentRegistry
 ): number {
-  const nonCombat = isNonCombatArtisanItem(def, registry);
-  if (loadout === 'combat') {
-    // Combat loadout strictly excludes non-combat Pathfinder Artisan gear (zero cross-mixing)
-    if (nonCombat) return -1;
+  if (!matchesLoadoutDomain(def, domain, registry)) return -1;
+
+  if (domain === 'combat') {
     let score = scoreEquipmentForCharacter(inst, def, character, registry);
     if (inst.affixes) {
       for (const af of inst.affixes) score += af.value * 1.2;
@@ -2777,36 +2824,85 @@ function scoreItemForLoadout(
     return score;
   }
 
-  // Crafting or Gathering loadout: strictly prefer Pathfinder Artisan / matching non-combat gear
+  // Lifeskill domain: strictly Pathfinder Artisan / non-combat gear
   const tier = getItemTierIndex(def, registry);
   const rank = getTierRank(inst.tier, registry);
-  if (nonCombat) {
-    let score = 500 + tier * 60 + rank * 35;
-    if (loadout === 'gathering' && def.skillCategoryTag === 'gathering') score += 120;
-    if (loadout === 'crafting' && def.skillCategoryTag === 'processing') score += 120;
-    if (def.archetypeTag === 'non_combat_unified') score += 150;
-    return score;
+  let score = 500 + tier * 60 + rank * 35;
+  if (preferenceHint === 'gathering' && def.skillCategoryTag === 'gathering') score += 120;
+  if (preferenceHint === 'crafting' && def.skillCategoryTag === 'processing') score += 120;
+  if (def.archetypeTag === 'non_combat_unified') score += 150;
+  if (inst.affixes) {
+    for (const af of inst.affixes) score += af.value * 0.8;
   }
-  // Combat-only gear is excluded from crafting/gathering loadouts (zero cross-mixing)
-  return -1;
+  return score;
 }
 
-/**
- * 3-Loadout Auto-Equip: 'combat' | 'crafting' | 'gathering' with zero cross-mixing.
- * - Combat: equips best combat gear across 12 slots (never equips non-combat Pathfinder Artisan gear).
- * - Crafting: equips best Pathfinder Artisan / crafting gear + processing Tool Belt tools.
- * - Gathering: equips best Pathfinder Artisan / gathering gear + gathering Tool Belt tools.
- */
-export function autoEquipLoadoutOnDraft(params: {
+function toSpilloverSpec(inst: ItemInstance): IncomingItemSpec {
+  return {
+    itemId: inst.itemId,
+    tier: inst.tier,
+    quantity: 1,
+    durability: inst.durability,
+    maxDurability: inst.maxDurability,
+    enchantmentIds: inst.enchantmentIds,
+    uniqueEffectId: inst.uniqueEffectId,
+    upgradeLevel: inst.upgradeLevel,
+    affixes: inst.affixes,
+    affixRerollCount: inst.affixRerollCount,
+    locked: inst.locked,
+    isHeirloom: inst.isHeirloom,
+    equipDomain: inst.equipDomain,
+  };
+}
+
+function planDomainSlotMap(
+  state: SaveState,
+  character: CharacterState,
+  domain: 'combat' | 'lifeskill',
+  preferenceHint: LoadoutKind,
+  registry: ContentRegistry
+): { slotMap: Record<string, string | null>; matchCount: number } {
+  const slotMap: Record<string, string | null> = {};
+  let matchCount = 0;
+
+  for (const slot of EQUIP_SLOTS) {
+    let bestScore = -1;
+    let bestItemId: string | null = null;
+
+    const consider = (inst: ItemInstance | null | undefined) => {
+      if (!inst || inst.locked) return;
+      const def = registry.items.get(inst.itemId);
+      if (!def || !itemMatchesEquipSlot(def, slot)) return;
+      if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) return;
+      if (!checkEquipEligibility(def, inst, character, registry).canEquip) return;
+      const sc = scoreItemForLoadout(inst, def, domain, preferenceHint, character, registry);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestItemId = inst.itemId;
+      }
+    };
+
+    consider(character.equipment[slot]);
+    for (let i = 0; i < character.inventory.length; i++) consider(character.inventory[i]);
+    for (let i = 0; i < state.sharedBank.items.length; i++) consider(state.sharedBank.items[i]);
+
+    slotMap[slot] = bestItemId;
+    if (bestItemId) matchCount++;
+  }
+
+  return { slotMap, matchCount };
+}
+
+function equipGearDomainInPlace(params: {
   state: SaveState;
   character: CharacterState;
-  loadout: LoadoutKind;
+  domain: 'combat' | 'lifeskill';
+  preferenceHint: LoadoutKind;
   registry: ContentRegistry;
   events: SimEvent[];
-}): { equippedCount: number; deferredToolCount: number; spilledCount: number; slotsChanged: string[] } {
-  const { state, character, loadout, registry, events } = params;
-  let equippedCount = 0;
-  let deferredToolCount = 0;
+}): { updatedCount: number; spilledCount: number; slotsChanged: string[] } {
+  const { state, character, domain, preferenceHint, registry, events } = params;
+  let updatedCount = 0;
   let spilledCount = 0;
   const slotsChanged: string[] = [];
 
@@ -2826,7 +2922,7 @@ export function autoEquipLoadoutOnDraft(params: {
         : false;
     const currentScore =
       current && currentDef && currentEligible
-        ? scoreItemForLoadout(current, currentDef, loadout, character, registry)
+        ? scoreItemForLoadout(current, currentDef, domain, preferenceHint, character, registry)
         : -1;
 
     const candidates: {
@@ -2836,6 +2932,8 @@ export function autoEquipLoadoutOnDraft(params: {
       itemDef: ItemDef;
     }[] = [];
 
+    // SAFETY RULE: Pull ONLY from active character's Carried Inventory + unequipped Shared Account Bank Vault.
+    // NEVER touch another character's equipped gear or tool belt!
     const scanList = (list: ItemInstance[], source: 'inventory' | 'bank') => {
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
@@ -2844,12 +2942,12 @@ export function autoEquipLoadoutOnDraft(params: {
         if (!def || !itemMatchesEquipSlot(def, slot)) continue;
         if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
         if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
-        const itemScore = scoreItemForLoadout(inst, def, loadout, character, registry);
+        const itemScore = scoreItemForLoadout(inst, def, domain, preferenceHint, character, registry);
         if (itemScore < 0) continue;
         const trialEquip = { ...character.equipment, [slot]: inst };
         if (slot === 'main_hand' && def.isTwoHanded) trialEquip.off_hand = null;
         const setBonusVal =
-          loadout === 'combat'
+          domain === 'combat'
             ? scoreLoadoutSetBonusValue(trialEquip, character, registry)
             : 0;
         candidates.push({ score: itemScore + setBonusVal, inst, source, itemDef: def });
@@ -2863,6 +2961,7 @@ export function autoEquipLoadoutOnDraft(params: {
     candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
     const best = candidates[0];
 
+    // If current item is from the WRONG domain (currentScore < 0), always replace with best valid domain item.
     if (currentScore >= 0 && best.score <= currentScore + 1e-6) {
       continue;
     }
@@ -2892,17 +2991,7 @@ export function autoEquipLoadoutOnDraft(params: {
       const spillOff = routeItemWithSpillover({
         state,
         character,
-        spec: {
-          itemId: oldOff.itemId,
-          tier: oldOff.tier,
-          quantity: 1,
-          durability: oldOff.durability,
-          maxDurability: oldOff.maxDurability,
-          enchantmentIds: oldOff.enchantmentIds,
-          uniqueEffectId: oldOff.uniqueEffectId,
-          upgradeLevel: oldOff.upgradeLevel,
-          locked: oldOff.locked,
-        },
+        spec: toSpilloverSpec(oldOff),
         source: 'unequip',
         registry,
         events,
@@ -2912,6 +3001,7 @@ export function autoEquipLoadoutOnDraft(params: {
 
     character.equipment[slot] = {
       ...chosen,
+      equipDomain: getItemEquipDomain(best.itemDef, registry),
       instanceId: tookWholeStack
         ? chosen.instanceId
         : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
@@ -2924,17 +3014,7 @@ export function autoEquipLoadoutOnDraft(params: {
       const spill = routeItemWithSpillover({
         state,
         character,
-        spec: {
-          itemId: current.itemId,
-          tier: current.tier,
-          quantity: 1,
-          durability: current.durability,
-          maxDurability: current.maxDurability,
-          enchantmentIds: current.enchantmentIds,
-          uniqueEffectId: current.uniqueEffectId,
-          upgradeLevel: current.upgradeLevel,
-          locked: current.locked,
-        },
+        spec: toSpilloverSpec(current),
         source: 'unequip',
         registry,
         events,
@@ -2942,7 +3022,7 @@ export function autoEquipLoadoutOnDraft(params: {
       if (spill.toBank > 0 || spill.toOverflow > 0) spilledCount += 1;
     }
 
-    equippedCount += 1;
+    updatedCount += 1;
     slotsChanged.push(slot);
     events.push({
       type: 'ITEM_EQUIPPED',
@@ -2952,114 +3032,302 @@ export function autoEquipLoadoutOnDraft(params: {
     });
   }
 
-  // Tool Belt equipping for Gathering or Crafting loadouts
-  if (loadout !== 'combat') {
-    for (const toolType of TOOL_BELT_SLOTS) {
-      const isGatheringTool = GATHERING_TOOL_TYPES.has(toolType);
-      if (loadout === 'gathering' && !isGatheringTool) continue;
-      if (loadout === 'crafting' && isGatheringTool) continue;
+  return { updatedCount, spilledCount, slotsChanged };
+}
 
-      const current = character.toolBelt[toolType];
-      const currentToolDef = current
-        ? registry.tools.all().find((t) => t.itemId === current.itemId)
-        : undefined;
-      const currentBroken = current && (current.durability ?? 0) <= 0;
-      const currentScore =
-        current && currentToolDef && !currentBroken
-          ? scoreToolInstance(current, currentToolDef, registry)
-          : -1;
+function equipToolBeltInPlace(params: {
+  state: SaveState;
+  character: CharacterState;
+  toolFilter: 'all' | 'gathering' | 'crafting';
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): { toolsUpdated: number; deferredToolCount: number; spilledCount: number; slotsChanged: string[] } {
+  const { state, character, toolFilter, registry, events } = params;
+  let toolsUpdated = 0;
+  let deferredToolCount = 0;
+  let spilledCount = 0;
+  const slotsChanged: string[] = [];
 
-      const candidates: {
-        score: number;
-        inst: ItemInstance;
-        source: 'inventory' | 'bank';
-        toolDef: NonNullable<typeof currentToolDef>;
-      }[] = [];
+  for (const toolType of TOOL_BELT_SLOTS) {
+    const isGatheringTool = GATHERING_TOOL_TYPES.has(toolType);
+    if (toolFilter === 'gathering' && !isGatheringTool) continue;
+    if (toolFilter === 'crafting' && isGatheringTool) continue;
 
-      const scanTools = (list: ItemInstance[], source: 'inventory' | 'bank') => {
-        for (let i = 0; i < list.length; i++) {
-          const inst = list[i];
-          if (inst.locked) continue;
-          const itemDef = registry.items.get(inst.itemId);
-          if (!itemDef || itemDef.kind !== 'tool') continue;
-          const tDef = registry.tools.all().find((t) => t.itemId === itemDef.id);
-          if (!tDef || tDef.toolType !== toolType) continue;
-          if ((inst.durability ?? tDef.maxDurability) <= 0) continue;
-          const score = scoreToolInstance(inst, tDef, registry);
-          candidates.push({ score, inst, source, toolDef: tDef });
-        }
-      };
+    const current = character.toolBelt[toolType];
+    const currentToolDef = current
+      ? registry.tools.all().find((t) => t.itemId === current.itemId)
+      : undefined;
+    const currentBroken = current && (current.durability ?? 0) <= 0;
+    const currentScore =
+      current && currentToolDef && !currentBroken
+        ? scoreToolInstance(current, currentToolDef, registry)
+        : -1;
 
-      scanTools(character.inventory, 'inventory');
-      scanTools(state.sharedBank.items, 'bank');
-      if (candidates.length === 0) continue;
-      candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
-      const best = candidates[0];
-      if (currentScore >= 0 && best.score <= currentScore + 1e-6) continue;
-      if (isToolTypeLockedByActiveOrPassive(character, toolType)) {
-        deferredToolCount += 1;
-        continue;
+    const candidates: {
+      score: number;
+      inst: ItemInstance;
+      source: 'inventory' | 'bank';
+      toolDef: NonNullable<typeof currentToolDef>;
+    }[] = [];
+
+    const scanTools = (list: ItemInstance[], source: 'inventory' | 'bank') => {
+      for (let i = 0; i < list.length; i++) {
+        const inst = list[i];
+        if (inst.locked) continue;
+        const itemDef = registry.items.get(inst.itemId);
+        if (!itemDef || itemDef.kind !== 'tool') continue;
+        if (getItemEquipDomain(itemDef, registry) !== 'lifeskill') continue;
+        const tDef = registry.tools.all().find((t) => t.itemId === itemDef.id);
+        if (!tDef || tDef.toolType !== toolType) continue;
+        if ((inst.durability ?? tDef.maxDurability) <= 0) continue;
+        const score = scoreToolInstance(inst, tDef, registry);
+        candidates.push({ score, inst, source, toolDef: tDef });
       }
+    };
 
-      const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
-      const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
-      if (srcIdx < 0) continue;
-      const chosen = srcList[srcIdx];
-      const tookWholeStack = chosen.quantity <= 1;
-      if (tookWholeStack) srcList.splice(srcIdx, 1);
-      else chosen.quantity -= 1;
-
-      const maxDur =
-        chosen.maxDurability ??
-        Math.max(
-          1,
-          Math.round(
-            best.toolDef.maxDurability * (registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1)
-          )
-        );
-      character.toolBelt[toolType] = {
-        ...chosen,
-        instanceId: tookWholeStack
-          ? chosen.instanceId
-          : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
-        quantity: 1,
-        maxDurability: maxDur,
-        durability: chosen.durability ?? maxDur,
-      };
-      if (current) {
-        const spill = routeItemWithSpillover({
-          state,
-          character,
-          spec: {
-            itemId: current.itemId,
-            tier: current.tier,
-            quantity: 1,
-            durability: current.durability,
-            maxDurability: current.maxDurability,
-            enchantmentIds: current.enchantmentIds,
-            uniqueEffectId: current.uniqueEffectId,
-            upgradeLevel: current.upgradeLevel,
-            locked: current.locked,
-          },
-          source: 'unequip',
-          registry,
-          events,
-        });
-        if (spill.toBank > 0 || spill.toOverflow > 0) spilledCount += 1;
-      }
-      equippedCount += 1;
-      slotsChanged.push(`tool:${toolType}`);
-      events.push({
-        type: 'TOOL_EQUIPPED',
-        toolType,
-        itemId: chosen.itemId,
-        tier: chosen.tier,
-      });
+    scanTools(character.inventory, 'inventory');
+    scanTools(state.sharedBank.items, 'bank');
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
+    const best = candidates[0];
+    if (currentScore >= 0 && best.score <= currentScore + 1e-6) continue;
+    if (isToolTypeLockedByActiveOrPassive(character, toolType)) {
+      deferredToolCount += 1;
+      continue;
     }
+
+    const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
+    const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
+    if (srcIdx < 0) continue;
+    const chosen = srcList[srcIdx];
+    const tookWholeStack = chosen.quantity <= 1;
+    if (tookWholeStack) srcList.splice(srcIdx, 1);
+    else chosen.quantity -= 1;
+
+    const maxDur =
+      chosen.maxDurability ??
+      Math.max(
+        1,
+        Math.round(
+          best.toolDef.maxDurability * (registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1)
+        )
+      );
+    character.toolBelt[toolType] = {
+      ...chosen,
+      equipDomain: 'lifeskill',
+      instanceId: tookWholeStack
+        ? chosen.instanceId
+        : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
+      quantity: 1,
+      maxDurability: maxDur,
+      durability: chosen.durability ?? maxDur,
+    };
+    if (current) {
+      const spill = routeItemWithSpillover({
+        state,
+        character,
+        spec: toSpilloverSpec(current),
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spill.toBank > 0 || spill.toOverflow > 0) spilledCount += 1;
+    }
+    toolsUpdated += 1;
+    slotsChanged.push(`tool:${toolType}`);
+    events.push({
+      type: 'TOOL_EQUIPPED',
+      toolType,
+      itemId: chosen.itemId,
+      tier: chosen.tier,
+    });
   }
 
+  return { toolsUpdated, deferredToolCount, spilledCount, slotsChanged };
+}
+
+function isCharacterDoingNonCombatTask(character: CharacterState, registry: ContentRegistry): boolean {
+  if (character.activeTask.kind === 'craft') return true;
+  if (character.activeTask.kind === 'skill' && character.activeTask.targetId) {
+    const act = registry.actions.get(character.activeTask.targetId);
+    const skill = act ? registry.skills.get(act.skillId) : undefined;
+    if (skill && skill.category !== 'combat') return true;
+  }
+  return false;
+}
+
+/**
+ * Unified Loadout Auto-Equip (v1.0.2):
+ * - 'combat': equips best combat gear across 12 canonical slots (strict equipDomain === 'combat' | 'universal').
+ * - 'lifeskill' (and legacy aliases 'crafting' | 'gathering'): equips best 10pc Pathfinder Artisan gear + Tool Belt tools.
+ * - 'all' (Auto-Equip All): applies active domain gear (strict domain purity) + all 25 Tool Belt tools + plans secondary domain cleanly.
+ *
+ * Enforces Abyssal mid-run swap lock, alt-equipment isolation, item locks, 0-durability skip, eligibility, and full spillover chain.
+ * Emits ONE concise summary on LOADOUT_EQUIPPED for the Notification Dock.
+ */
+export function autoEquipLoadoutOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  loadout: LoadoutKind;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): {
+  equippedCount: number;
+  combatUpdated: number;
+  lifeskillGearUpdated: number;
+  toolsUpdated: number;
+  deferredToolCount: number;
+  spilledCount: number;
+  slotsChanged: string[];
+  summary: string;
+} {
+  const { state, character, loadout, registry, events } = params;
+
+  if (isMidRunGearSwapLocked(character)) {
+    const summary = 'Gear swap blocked: Abyssal dungeon mid-run swap lock is active.';
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'auto_equip_loadout',
+      reason: summary,
+    });
+    return {
+      equippedCount: 0,
+      combatUpdated: 0,
+      lifeskillGearUpdated: 0,
+      toolsUpdated: 0,
+      deferredToolCount: 0,
+      spilledCount: 0,
+      slotsChanged: [],
+      summary,
+    };
+  }
+
+  let combatUpdated = 0;
+  let lifeskillGearUpdated = 0;
+  let toolsUpdated = 0;
+  let deferredToolCount = 0;
+  let spilledCount = 0;
+  const slotsChanged: string[] = [];
+  let activeDomain: 'combat' | 'lifeskill' = 'combat';
+
+  if (loadout === 'combat') {
+    activeDomain = 'combat';
+    const res = equipGearDomainInPlace({
+      state,
+      character,
+      domain: 'combat',
+      preferenceHint: 'combat',
+      registry,
+      events,
+    });
+    combatUpdated = res.updatedCount;
+    spilledCount += res.spilledCount;
+    slotsChanged.push(...res.slotsChanged);
+  } else if (loadout === 'lifeskill' || loadout === 'crafting' || loadout === 'gathering') {
+    activeDomain = 'lifeskill';
+    const gearRes = equipGearDomainInPlace({
+      state,
+      character,
+      domain: 'lifeskill',
+      preferenceHint: loadout,
+      registry,
+      events,
+    });
+    lifeskillGearUpdated = gearRes.updatedCount;
+    spilledCount += gearRes.spilledCount;
+    slotsChanged.push(...gearRes.slotsChanged);
+
+    const toolFilter =
+      loadout === 'gathering' ? 'gathering' : loadout === 'crafting' ? 'crafting' : 'all';
+    const toolRes = equipToolBeltInPlace({
+      state,
+      character,
+      toolFilter,
+      registry,
+      events,
+    });
+    toolsUpdated = toolRes.toolsUpdated;
+    deferredToolCount += toolRes.deferredToolCount;
+    spilledCount += toolRes.spilledCount;
+    slotsChanged.push(...toolRes.slotsChanged);
+  } else {
+    // 'all': Auto-Equip All — apply primary gear domain (strict domain purity) + all 25 Tool Belt tools
+    const preferLifeskill = isCharacterDoingNonCombatTask(character, registry);
+    const combatPlan = planDomainSlotMap(state, character, 'combat', 'combat', registry);
+    const lifeskillPlan = planDomainSlotMap(state, character, 'lifeskill', 'lifeskill', registry);
+    activeDomain =
+      preferLifeskill || (combatPlan.matchCount === 0 && lifeskillPlan.matchCount > 0)
+        ? 'lifeskill'
+        : 'combat';
+
+    const gearRes = equipGearDomainInPlace({
+      state,
+      character,
+      domain: activeDomain,
+      preferenceHint: activeDomain,
+      registry,
+      events,
+    });
+    if (activeDomain === 'combat') {
+      combatUpdated = gearRes.updatedCount;
+    } else {
+      lifeskillGearUpdated = gearRes.updatedCount;
+    }
+    spilledCount += gearRes.spilledCount;
+    slotsChanged.push(...gearRes.slotsChanged);
+
+    const toolRes = equipToolBeltInPlace({
+      state,
+      character,
+      toolFilter: 'all',
+      registry,
+      events,
+    });
+    toolsUpdated = toolRes.toolsUpdated;
+    deferredToolCount += toolRes.deferredToolCount;
+    spilledCount += toolRes.spilledCount;
+    slotsChanged.push(...toolRes.slotsChanged);
+  }
+
+  const equippedCount = combatUpdated + lifeskillGearUpdated + toolsUpdated;
   if (equippedCount > 0) {
     syncCharacterMaxHp(character, registry);
+  }
+
+  // Persist unified loadout config snapshot cleanly on character
+  const finalCombatPlan = planDomainSlotMap(state, character, 'combat', 'combat', registry);
+  const finalLifeskillPlan = planDomainSlotMap(state, character, 'lifeskill', 'lifeskill', registry);
+  const toolSlotItemIds: Record<string, string | null> = {};
+  for (const t of TOOL_BELT_SLOTS) {
+    toolSlotItemIds[t] = character.toolBelt[t]?.itemId ?? null;
+  }
+  character.loadoutConfig = {
+    activeDomain,
+    combatSlotItemIds: finalCombatPlan.slotMap,
+    lifeskillSlotItemIds: finalLifeskillPlan.slotMap,
+    toolSlotItemIds,
+    lastUpdatedTick: state.totalTicks,
+  };
+
+  // Build ONE concise Notification Dock summary string
+  const suffixParts: string[] = [];
+  if (deferredToolCount > 0) suffixParts.push(`${deferredToolCount} deferred`);
+  if (spilledCount > 0) suffixParts.push(`${spilledCount} stored to bank`);
+  const suffix = suffixParts.length > 0 ? `, ${suffixParts.join(', ')}` : '';
+
+  let summary: string;
+  if (loadout === 'all') {
+    summary = `Auto-Equip All: Combat ${combatUpdated} slots + Lifeskill ${lifeskillGearUpdated} gear + ${toolsUpdated} tools updated${suffix}`;
+  } else if (loadout === 'combat') {
+    summary =
+      combatUpdated > 0
+        ? `Combat Loadout: ${combatUpdated} slot(s) updated${suffix}`
+        : `Combat Loadout: already optimal (0 changes)${suffix}`;
+  } else {
+    summary =
+      lifeskillGearUpdated > 0 || toolsUpdated > 0
+        ? `Lifeskill Loadout: ${lifeskillGearUpdated} gear + ${toolsUpdated} tools updated${suffix}`
+        : `Lifeskill Loadout: already optimal (0 changes)${suffix}`;
   }
 
   events.push({
@@ -3067,6 +3335,22 @@ export function autoEquipLoadoutOnDraft(params: {
     loadout,
     equippedCount,
     slotsChanged,
+    combatUpdated,
+    lifeskillGearUpdated,
+    toolsUpdated,
+    deferredCount: deferredToolCount,
+    spilledCount,
+    summary,
   });
-  return { equippedCount, deferredToolCount, spilledCount, slotsChanged };
+
+  return {
+    equippedCount,
+    combatUpdated,
+    lifeskillGearUpdated,
+    toolsUpdated,
+    deferredToolCount,
+    spilledCount,
+    slotsChanged,
+    summary,
+  };
 }

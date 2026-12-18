@@ -4,7 +4,6 @@ import {
   ArrowLeftRight,
   BookOpen,
   Coins,
-  Heart,
   Inbox,
   Landmark,
   Lock,
@@ -13,7 +12,6 @@ import {
   Recycle,
   Search,
   Shield,
-  ShoppingBag,
   Sparkles,
   Split,
   Store,
@@ -21,7 +19,6 @@ import {
   Trash2,
   Unlock,
   Utensils,
-  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -33,14 +30,16 @@ import {
 } from './GearShopV100Panels';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
-import { computeRepairCost, computeSalvageOutputs } from '../sim/crafting';
+import {
+  computeRepairCost,
+  computeSalvageOutputs,
+  resolveSalvageXpPreview,
+} from '../sim/crafting';
 import {
   TOOL_BELT_SLOTS,
   checkEquipEligibility,
   computeCharacterDerivedStats,
   computeItemUnitValue,
-  computeShopBuyPrice,
-  computeShopSellPrice,
   countClassChangeRunes,
   getBankExpandCost,
 } from '../sim/inventory';
@@ -51,13 +50,10 @@ import {
   AUTO_EQUIP_AUTOMATION_ID,
   AUTO_EQUIP_UNLOCK_REQUIREMENTS,
   BASE_INVENTORY_SLOTS,
-  BULK_FILTER_PRESETS,
   canFitItemsInContainer,
   canUnlockAutoEquipAutomation,
-  isItemProtectedFromBulk,
   isToolTypeLockedByActiveOrPassive,
   previewBulkSalvage,
-  previewBulkSell,
 } from '../sim/inventoryRules';
 import { getRaceClassSynergy } from '../sim/raceClass';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
@@ -74,14 +70,6 @@ import type {
   ItemTierId,
   SaveState,
 } from '../types/schema';
-
-const BULK_CATEGORY_LABELS: { id: BulkItemCategory; label: string }[] = [
-  { id: 'junk', label: 'Junk / Trash' },
-  { id: 'gear', label: 'Gear' },
-  { id: 'tool', label: 'Tools' },
-  { id: 'material', label: 'Materials' },
-  { id: 'consumable', label: 'Food / Consumables' },
-];
 
 function getCarriedCapBadgeClass(count: number): string {
   if (count >= BASE_INVENTORY_SLOTS) {
@@ -158,8 +146,42 @@ interface SharedProps {
   saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
+  onOpenShop?: () => void;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
+
+const SALVAGE_CATEGORIES: { id: BulkItemCategory; label: string }[] = [
+  { id: 'gear', label: 'Gear' },
+  { id: 'tool', label: 'Tools' },
+  { id: 'material', label: 'Refined/Materials' },
+];
+
+const SALVAGE_PRESETS: {
+  id: string;
+  label: string;
+  filter: BulkActionFilter;
+}[] = [
+  {
+    id: 'poor_common_gear',
+    label: 'Poor & Common Gear',
+    filter: { categories: ['gear'], tiers: ['poor', 'common'] },
+  },
+  {
+    id: 'uncommon_gear',
+    label: 'Gear <= Uncommon',
+    filter: { categories: ['gear'], tiers: ['poor', 'common', 'uncommon'] },
+  },
+  {
+    id: 'all_unlocked_gear',
+    label: 'All Unlocked Gear',
+    filter: { categories: ['gear'], tiers: [...ALL_ITEM_TIERS] },
+  },
+  {
+    id: 'uncommon_tools',
+    label: 'Tools <= Uncommon',
+    filter: { categories: ['tool'], tiers: ['poor', 'common', 'uncommon'] },
+  },
+];
 
 export function InventoryGearView({
   saveState,
@@ -179,6 +201,66 @@ export function InventoryGearView({
     source: 'inventory' | 'bank' | 'overflow';
     inst: ItemInstance;
   } | null>(null);
+  const [bulkSalvageSource, setBulkSalvageSource] = useState<'inventory' | 'overflow'>('inventory');
+  const [bulkSalvageFilter, setBulkSalvageFilter] = useState<BulkActionFilter>({
+    categories: ['gear'],
+    tiers: ['poor', 'common', 'uncommon'],
+  });
+  const [confirmBulkSalvageOpen, setConfirmBulkSalvageOpen] = useState(false);
+
+  const effectiveBulkSalvageSource: 'inventory' | 'overflow' =
+    bulkSalvageSource === 'overflow' && saveState.overflowStash.length > 0
+      ? 'overflow'
+      : 'inventory';
+
+  const bulkSalvagePreview = useMemo(() => {
+    const items =
+      effectiveBulkSalvageSource === 'overflow'
+        ? saveState.overflowStash
+        : activeChar.inventory;
+    return previewBulkSalvage({
+      items,
+      source: effectiveBulkSalvageSource,
+      maxSlots:
+        effectiveBulkSalvageSource === 'overflow'
+          ? Number.MAX_SAFE_INTEGER
+          : BASE_INVENTORY_SLOTS,
+      filter: bulkSalvageFilter,
+      computeSalvage: computeSalvageOutputs,
+      computeXp: (itemDef, tier, quantity, reg) =>
+        resolveSalvageXpPreview({
+          itemDef,
+          tierId: tier,
+          quantity,
+          character: activeChar,
+          account: saveState.account,
+          registry: reg,
+        }).totalXp,
+      registry: contentRegistry,
+    });
+  }, [
+    effectiveBulkSalvageSource,
+    saveState.overflowStash,
+    saveState.account,
+    activeChar,
+    bulkSalvageFilter,
+  ]);
+
+  const toggleSalvageTier = (tier: ItemTierId) => {
+    setBulkSalvageFilter((prev) => {
+      const has = prev.tiers.includes(tier);
+      const next = has ? prev.tiers.filter((t) => t !== tier) : [...prev.tiers, tier];
+      return { ...prev, tiers: next };
+    });
+  };
+
+  const toggleSalvageCategory = (cat: BulkItemCategory) => {
+    setBulkSalvageFilter((prev) => {
+      const has = prev.categories.includes(cat);
+      const next = has ? prev.categories.filter((c) => c !== cat) : [...prev.categories, cat];
+      return { ...prev, categories: next };
+    });
+  };
 
   const filteredOverflowItems = useMemo(() => {
     const q = overflowSearch.trim().toLowerCase();
@@ -281,21 +363,6 @@ export function InventoryGearView({
                 Weapons (2) · Armor (4) · Jewelry (6) · Plus 25-Tool Belt below · Tier multipliers &amp; modular Set Bonuses scale power
               </p>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono-num">
-            <button
-              type="button"
-              onClick={() => sendIntent({ type: 'AUTO_EQUIP_BEST_GEAR' })}
-              className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5"
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              Auto-Equip Best Gear
-            </button>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300">
-              <Heart className="h-3.5 w-3.5" />
-              HP {derived.hp}/{derived.maxHp}
-              {foodCdTicks > 0 ? ` · CD ${(foodCdTicks / 10).toFixed(1)}s` : ''}
-            </span>
           </div>
         </div>
 
@@ -552,6 +619,20 @@ export function InventoryGearView({
                               <button
                                 type="button"
                                 aria-label={`Salvage equipped ${slot}`}
+                                title={
+                                  itemDef
+                                    ? `Salvage equipped item (+${
+                                        resolveSalvageXpPreview({
+                                          itemDef,
+                                          tierId: inst.tier,
+                                          quantity: 1,
+                                          character: activeChar,
+                                          account: saveState.account,
+                                          registry: contentRegistry,
+                                        }).totalXp
+                                      } Salvaging XP)`
+                                    : 'Salvage equipped item'
+                                }
                                 onClick={() => sendIntent({ type: 'SALVAGE_EQUIPPED_ITEM', slot })}
                                 className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] hover:border-[var(--accent-gold)]"
                               >
@@ -1515,7 +1596,18 @@ export function InventoryGearView({
                         title={
                           inst.locked
                             ? 'Locked item cannot be salvaged'
-                            : 'Salvage 1 item for materials & XP'
+                            : itemDef
+                              ? `Salvage 1 item for materials & +${
+                                  resolveSalvageXpPreview({
+                                    itemDef,
+                                    tierId: inst.tier,
+                                    quantity: 1,
+                                    character: activeChar,
+                                    account: saveState.account,
+                                    registry: contentRegistry,
+                                  }).totalXp
+                                } Salvaging XP`
+                              : 'Salvage 1 item for materials & Salvaging XP'
                         }
                         onClick={() =>
                           sendIntent({
@@ -1536,6 +1628,231 @@ export function InventoryGearView({
           </div>
         )}
       </section>
+
+      {/* Inventory Bulk Salvage Tooling */}
+      <section
+        data-testid="inventory-bulk-salvage-panel"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Recycle className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-bold">Bulk Salvage Tooling</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Dismantle unlocked surplus items into crafting materials &amp; Salvaging skill XP.
+                Equipped gear, Tool Belt tools, quest/lore items, and locked items are always protected.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {saveState.overflowStash.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  data-testid="bulk-salvage-source-inventory"
+                  onClick={() => setBulkSalvageSource('inventory')}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold ${
+                    effectiveBulkSalvageSource === 'inventory'
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  Bag ({activeChar.inventory.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="bulk-salvage-source-overflow"
+                  onClick={() => setBulkSalvageSource('overflow')}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold ${
+                    effectiveBulkSalvageSource === 'overflow'
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  Overflow ({saveState.overflowStash.length})
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Presets */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SALVAGE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setBulkSalvageFilter(preset.filter)}
+              className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Category + Tier Filters */}
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[var(--text-secondary)] font-semibold">Categories:</span>
+            {SALVAGE_CATEGORIES.map((cat) => {
+              const active = bulkSalvageFilter.categories.includes(cat.id);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => toggleSalvageCategory(cat.id)}
+                  className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-semibold ${
+                    active
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[var(--text-secondary)] font-semibold">Rarities:</span>
+            {ALL_ITEM_TIERS.map((tier) => {
+              const active = bulkSalvageFilter.tiers.includes(tier);
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => toggleSalvageTier(tier)}
+                  className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-semibold capitalize ${
+                    active
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {tier}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Live Salvage Preview */}
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            <div className="font-mono-num">
+              Matched:{' '}
+              <strong className="text-[var(--text-primary)]">
+                {bulkSalvagePreview.totalItemCount} items ({bulkSalvagePreview.totalStackCount} stacks)
+              </strong>{' '}
+              · Est.{' '}
+              <strong className="text-emerald-300">
+                +{formatCompactNumber(bulkSalvagePreview.totalXp)} Salvaging XP
+              </strong>
+              {bulkSalvagePreview.skippedProtectedCount > 0 && (
+                <span className="text-[var(--text-secondary)]">
+                  {' '}
+                  · {bulkSalvagePreview.skippedProtectedCount} protected skipped
+                </span>
+              )}
+            </div>
+            {bulkSalvagePreview.returnedTotals.length > 0 && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                Returns:{' '}
+                {bulkSalvagePreview.returnedTotals
+                  .slice(0, 6)
+                  .map(
+                    (ret) =>
+                      `${ret.quantity}× ${contentRegistry.strings.t(
+                        contentRegistry.items.get(ret.itemId)?.nameKey ?? ret.itemId
+                      )} (${ret.tier})`
+                  )
+                  .join(', ')}
+                {bulkSalvagePreview.returnedTotals.length > 6
+                  ? ` +${bulkSalvagePreview.returnedTotals.length - 6} more`
+                  : ''}
+              </div>
+            )}
+            {bulkSalvagePreview.blockedByCapacity && (
+              <div className="text-[11px] text-amber-300 font-semibold">
+                Not enough bag slots to hold returned materials — free space or deposit items first.
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="inventory-bulk-salvage-trigger-btn"
+            disabled={
+              bulkSalvagePreview.totalItemCount === 0 || bulkSalvagePreview.blockedByCapacity
+            }
+            onClick={() => setConfirmBulkSalvageOpen(true)}
+            className="min-h-[36px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Recycle className="h-3.5 w-3.5" />
+            Bulk Salvage ({bulkSalvagePreview.totalItemCount})
+          </button>
+        </div>
+      </section>
+
+      {/* Bulk Salvage Confirmation Modal */}
+      {confirmBulkSalvageOpen && bulkSalvagePreview.totalItemCount > 0 && (
+        <div
+          data-testid="inventory-bulk-salvage-confirm-modal"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Bulk Salvage"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-2.5">
+              <Recycle className="h-5 w-5 text-[var(--accent-gold)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-bold">
+                  Confirm Bulk Salvage ({bulkSalvagePreview.totalItemCount} Items)
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Dismantle{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {bulkSalvagePreview.totalItemCount} unlocked items
+                  </strong>{' '}
+                  from {effectiveBulkSalvageSource === 'overflow' ? 'Overflow Stash' : 'Carried Bag'}{' '}
+                  for{' '}
+                  <strong className="text-emerald-300">
+                    +{formatCompactNumber(bulkSalvagePreview.totalXp)} Salvaging XP
+                  </strong>{' '}
+                  and {bulkSalvagePreview.returnedTotals.reduce((s, r) => s + r.quantity, 0)}{' '}
+                  materials?
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmBulkSalvageOpen(false)}
+                className="min-h-[36px] px-3.5 rounded-lg border border-[var(--border-hairline)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="inventory-bulk-salvage-confirm-btn"
+                onClick={() => {
+                  sendIntent({
+                    type: 'BULK_SALVAGE',
+                    source: effectiveBulkSalvageSource,
+                    filter: bulkSalvageFilter,
+                  });
+                  setConfirmBulkSalvageOpen(false);
+                }}
+                className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+              >
+                Confirm Bulk Salvage
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Manual Discard Confirmation Modal */}
       {discardTarget && (
@@ -1594,7 +1911,12 @@ export function InventoryGearView({
   );
 }
 
-export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedProps) {
+export function BankAndShopView({
+  saveState,
+  activeChar,
+  sendIntent,
+  onOpenShop,
+}: SharedProps) {
   const [bankTab, setBankTab] = useState<BankTabFilter>('General');
   const [bankSearch, setBankSearch] = useState('');
   const [bankSortMode, setBankSortMode] = useState<ItemSortMode>('newest');
@@ -1605,21 +1927,12 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
     source: 'inventory' | 'bank';
     instanceId: string;
   } | null>(null);
-  const [shopMode, setShopMode] = useState<'buy' | 'sell'>('buy');
-  const [sellSource, setSellSource] = useState<'inventory' | 'bank' | 'overflow'>('inventory');
-  const [bulkFilter, setBulkFilter] = useState<BulkActionFilter>(() => ({
-    categories: [...BULK_FILTER_PRESETS.poor_junk.filter.categories],
-    tiers: [...BULK_FILTER_PRESETS.poor_junk.filter.tiers],
-  }));
-  const [sendProceedsToBank, setSendProceedsToBank] = useState(false);
-  const [bulkConfirmMode, setBulkConfirmMode] = useState<'sell' | 'salvage' | null>(null);
   const [customGoldInput, setCustomGoldInput] = useState<string>('100');
   const [customItemQtys, setCustomItemQtys] = useState<Record<string, string>>({});
 
   const bankGold = saveState.account.currencies.gold ?? 0;
   const expandCost = getBankExpandCost(saveState.sharedBank.maxSlots, 10);
   const canAffordExpand = activeChar.carriedGold + bankGold >= expandCost;
-  const shop = contentRegistry.shops.get('shop_oakhaven_outfitter') ?? contentRegistry.shops.all()[0];
   const carriedCount = activeChar.inventory.length;
   const isBagFull = carriedCount >= BASE_INVENTORY_SLOTS;
   const parsedCustomGold = Math.max(0, Math.floor(Number(customGoldInput) || 0));
@@ -1677,61 +1990,6 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
     return [...map.entries()].map(([groupKey, v]) => ({ groupKey, ...v }));
   }, [filteredBankItems, bankGroupMode]);
 
-  const sellList =
-    sellSource === 'bank'
-      ? saveState.sharedBank.items
-      : sellSource === 'overflow'
-        ? saveState.overflowStash
-        : activeChar.inventory;
-
-  const bulkSellPreview = useMemo(() => {
-    if (!shop) return null;
-    return previewBulkSell({
-      items: sellList,
-      shop,
-      character: activeChar,
-      filter: bulkFilter,
-      computeSellUnitPrice: computeShopSellPrice,
-      registry: contentRegistry,
-    });
-  }, [sellList, shop, activeChar, bulkFilter]);
-
-  const bulkSalvagePreview = useMemo(
-    () =>
-      previewBulkSalvage({
-        items: sellList,
-        source: sellSource,
-        maxSlots:
-          sellSource === 'bank'
-            ? saveState.sharedBank.maxSlots
-            : sellSource === 'overflow'
-              ? Math.max(saveState.overflowStash.length + 50, 200)
-              : BASE_INVENTORY_SLOTS,
-        filter: bulkFilter,
-        computeSalvage: computeSalvageOutputs,
-        registry: contentRegistry,
-      }),
-    [sellList, sellSource, saveState.sharedBank.maxSlots, saveState.overflowStash.length, bulkFilter]
-  );
-
-  const toggleBulkCategory = (cat: BulkItemCategory) => {
-    setBulkFilter((prev) => ({
-      ...prev,
-      categories: prev.categories.includes(cat)
-        ? prev.categories.filter((c) => c !== cat)
-        : [...prev.categories, cat],
-    }));
-  };
-
-  const toggleBulkTier = (tier: ItemTierId) => {
-    setBulkFilter((prev) => ({
-      ...prev,
-      tiers: prev.tiers.includes(tier)
-        ? prev.tiers.filter((t) => t !== tier)
-        : [...prev.tiers, tier],
-    }));
-  };
-
   return (
     <div className="space-y-6">
       {/* Shared Account Bank + Gold Vault + Drag/Transfer */}
@@ -1756,15 +2014,28 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={!canAffordExpand}
-            onClick={() => sendIntent({ type: 'EXPAND_BANK_SLOTS', packSize: 10 })}
-            className="min-h-[38px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            +10 Slots ({expandCost}g)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenShop && (
+              <button
+                type="button"
+                data-testid="bank-go-to-shop-btn"
+                onClick={onOpenShop}
+                className="min-h-[38px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)] text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Store className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
+                Go to Shop
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canAffordExpand}
+              onClick={() => sendIntent({ type: 'EXPAND_BANK_SLOTS', packSize: 10 })}
+              className="min-h-[38px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              +10 Slots ({expandCost}g)
+            </button>
+          </div>
         </div>
 
         {/* Gold Vault Bar (Custom Amount + Quick Presets — Req #19) */}
@@ -2281,579 +2552,95 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
         </div>
       </section>
 
-      {/* NPC Shop (Oakhaven Outfitter) */}
-      {shop && (
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Store className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
-              <div>
-                <h2 className="font-display text-base font-bold">
-                  {contentRegistry.strings.t(shop.nameKey)}
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  {contentRegistry.strings.t(shop.descriptionKey)}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-              <button
-                type="button"
-                onClick={() => setShopMode('buy')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 ${
-                  shopMode === 'buy'
-                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <ShoppingBag className="h-3.5 w-3.5" />
-                Buy Stock
-              </button>
-              <button
-                type="button"
-                onClick={() => setShopMode('sell')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 ${
-                  shopMode === 'sell'
-                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
-              >
-                <Coins className="h-3.5 w-3.5" />
-                Sell Items
-              </button>
+      {/* Overflow Stash Quick Access */}
+      <section
+        data-testid="bank-overflow-access"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Inbox className="h-5 w-5 text-amber-400 shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-bold">
+                Overflow Stash ({saveState.overflowStash.length} stacks)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Items spilled over from full Carried Bags or Shared Bank land here safely with full affixes preserved.
+              </p>
             </div>
           </div>
 
-          {shopMode === 'buy' ? (
-            <>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {shop.baseStock.map((entry) => {
-                  const def = contentRegistry.items.get(entry.itemId);
-                  if (!def) return null;
-                  const tierDef = contentRegistry.itemTiers.get(entry.tier);
-                  const unitPrice = computeShopBuyPrice(shop, entry, contentRegistry, activeChar);
-                  const canFit1 = canFitItemsInContainer(
-                    activeChar.inventory,
-                    [{ itemId: entry.itemId, tier: entry.tier, quantity: 1 }],
-                    BASE_INVENTORY_SLOTS,
-                    contentRegistry
-                  );
-                  const canFit5 = canFitItemsInContainer(
-                    activeChar.inventory,
-                    [{ itemId: entry.itemId, tier: entry.tier, quantity: 5 }],
-                    BASE_INVENTORY_SLOTS,
-                    contentRegistry
-                  );
-                  const canBuy1 = activeChar.carriedGold >= unitPrice && canFit1;
-                  const canBuy5 = def.stackable && activeChar.carriedGold >= unitPrice * 5 && canFit5;
-                  const lockHint =
-                    def.allowedClassIds && !def.allowedClassIds.includes(activeChar.classId)
-                      ? `Class: ${def.allowedClassIds.join('/')}`
-                      : def.allowedRaceIds && !def.allowedRaceIds.includes(activeChar.raceId)
-                        ? `Race: ${def.allowedRaceIds.join('/')}`
-                        : null;
-
-                  return (
-                    <div
-                      key={`${entry.itemId}_${entry.tier}`}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-col justify-between gap-2"
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <AssetCrest
-                          imageKey={def.imageKey}
-                          alt={contentRegistry.strings.t(def.nameKey)}
-                          sizeClass="w-9 h-9"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold truncate">
-                            {contentRegistry.strings.t(def.nameKey)}
-                          </div>
-                          <div className="text-[10px] font-mono-num flex flex-wrap gap-1.5">
-                            <span style={{ color: tierDef?.colorHex }}>
-                              {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : entry.tier}
-                            </span>
-                            <span className="text-[var(--accent-gold)]">{unitPrice}g</span>
-                            {lockHint && <span className="text-amber-300">· {lockHint}</span>}
-                          </div>
-                          <div className="text-[10px] text-[var(--text-secondary)] truncate mt-0.5">
-                            {formatItemStatsSummary(def, tierDef?.statMult ?? 1) ||
-                              contentRegistry.strings.t(def.descriptionKey)}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          disabled={!canBuy1}
-                          title={
-                            !canFit1
-                              ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
-                              : activeChar.carriedGold < unitPrice
-                                ? 'Not enough carried gold'
-                                : undefined
-                          }
-                          onClick={() =>
-                            sendIntent({
-                              type: 'SHOP_BUY',
-                              shopId: shop.id,
-                              itemId: entry.itemId,
-                              tier: entry.tier,
-                              quantity: 1,
-                            })
-                          }
-                          className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-                        >
-                          {!canFit1 ? 'Bag Full' : `Buy ×1 (${unitPrice}g)`}
-                        </button>
-                        {def.stackable && (
-                          <button
-                            type="button"
-                            disabled={!canBuy5}
-                            title={
-                              !canFit5
-                                ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
-                                : undefined
-                            }
-                            onClick={() =>
-                              sendIntent({
-                                type: 'SHOP_BUY',
-                                shopId: shop.id,
-                                itemId: entry.itemId,
-                                tier: entry.tier,
-                                quantity: 5,
-                              })
-                            }
-                            className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
-                          >
-                            ×5
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {shop.rotatingPool.length > 0 && (
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                    Guild Rotating Pool Preview:
-                  </span>
-                  {shop.rotatingPool.map((rot) => {
-                    const def = contentRegistry.items.get(rot.itemId);
-                    return (
-                      <span
-                        key={`${rot.itemId}_${rot.tier}`}
-                        className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono-num"
-                      >
-                        [{rot.tier}] {def ? contentRegistry.strings.t(def.nameKey) : rot.itemId} (
-                        {computeShopBuyPrice(shop, rot, contentRegistry, activeChar)}g)
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="space-y-4">
-              {/* Source Selector */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[var(--text-secondary)]">Source:</span>
-                  {(
-                    saveState.overflowStash.length > 0
-                      ? (['inventory', 'bank', 'overflow'] as const)
-                      : (['inventory', 'bank'] as const)
-                  ).map((src) => (
-                    <button
-                      key={src}
-                      type="button"
-                      onClick={() => setSellSource(src)}
-                      className={`px-3 py-1.5 rounded-lg font-semibold border ${
-                        sellSource === src
-                          ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
-                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {src === 'inventory'
-                        ? 'Sell from Bag'
-                        : src === 'bank'
-                          ? 'Sell from Bank'
-                          : `Sell from Overflow (${saveState.overflowStash.length})`}
-                    </button>
-                  ))}
-                </div>
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={sendProceedsToBank}
-                    onChange={(e) => setSendProceedsToBank(e.target.checked)}
-                    className="accent-[var(--accent-gold)]"
-                  />
-                  Send proceeds to Bank Vault
-                </label>
-              </div>
-
-              {/* Bulk Sell & Bulk Salvage Filter Panel */}
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-display text-sm font-bold">
-                      Bulk Sell &amp; Bulk Salvage (
-                      {sellSource === 'bank'
-                        ? 'Bank Vault'
-                        : sellSource === 'overflow'
-                          ? 'Overflow Stash'
-                          : 'Carried Bag'}
-                      )
-                    </h3>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      Equipped gear, Tool Belt, quest/lore/blueprints, locked items, and no-sell items are always protected.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(BULK_FILTER_PRESETS).map(([key, preset]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() =>
-                          setBulkFilter({
-                            categories: [...preset.filter.categories],
-                            tiers: [...preset.filter.tiers],
-                          })
-                        }
-                        className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium hover:border-[var(--accent-gold)]"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Category Filter Checkboxes */}
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                    Types:
-                  </span>
-                  {BULK_CATEGORY_LABELS.map((cat) => (
-                    <label key={cat.id} className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bulkFilter.categories.includes(cat.id)}
-                        onChange={() => toggleBulkCategory(cat.id)}
-                        className="accent-[var(--accent-gold)]"
-                      />
-                      {cat.label}
-                    </label>
-                  ))}
-                </div>
-
-                {/* Tier Multi-Select */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-semibold text-[var(--text-secondary)] mr-1">Tiers:</span>
-                  {ALL_ITEM_TIERS.map((tierId) => {
-                    const tDef = contentRegistry.itemTiers.get(tierId);
-                    const active = bulkFilter.tiers.includes(tierId);
-                    return (
-                      <button
-                        key={tierId}
-                        type="button"
-                        onClick={() => toggleBulkTier(tierId)}
-                        className={`px-2 py-0.5 rounded-md border font-mono-num capitalize ${
-                          active
-                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 font-semibold'
-                            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] opacity-60'
-                        }`}
-                        style={{ color: active ? tDef?.colorHex : undefined }}
-                      >
-                        {tDef ? contentRegistry.strings.t(tDef.nameKey) : tierId}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Preview Trigger Buttons */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-hairline)]">
-                  <div className="text-xs font-mono-num text-[var(--text-secondary)]">
-                    Matching Bulk Sell:{' '}
-                    <strong className="text-[var(--text-primary)]">
-                      {bulkSellPreview?.totalItemCount ?? 0} item(s)
-                    </strong>{' '}
-                    →{' '}
-                    <strong className="text-[var(--accent-gold)]">
-                      +{bulkSellPreview?.grandTotalGold.toLocaleString() ?? 0}g
-                    </strong>{' '}
-                    · Salvageable:{' '}
-                    <strong className="text-emerald-300">
-                      {bulkSalvagePreview.totalItemCount} item(s) (+{bulkSalvagePreview.totalXp} XP)
-                    </strong>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={(bulkSellPreview?.totalItemCount ?? 0) === 0}
-                      onClick={() => setBulkConfirmMode('sell')}
-                      className="min-h-[34px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      Preview Bulk Sell ({bulkSellPreview?.grandTotalGold ?? 0}g)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bulkSalvagePreview.totalItemCount === 0}
-                      onClick={() => setBulkConfirmMode('salvage')}
-                      className="min-h-[34px] px-3.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      Preview Bulk Salvage ({bulkSalvagePreview.totalItemCount})
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Single-Item Sell Grid */}
-              {sellList.length === 0 ? (
-                <p className="text-xs text-[var(--text-secondary)] py-3">
-                  No items available to sell in {sellSource === 'bank' ? 'Bank Vault' : 'Carried Bag'}.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {sellList.map((inst) => {
-                    const def = contentRegistry.items.get(inst.itemId);
-                    const tierDef = contentRegistry.itemTiers.get(inst.tier);
-                    const sellUnit = computeShopSellPrice(shop, inst, activeChar, contentRegistry);
-                    const isProtected = isItemProtectedFromBulk(inst, def);
-                    return (
-                      <div
-                        key={inst.instanceId}
-                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate flex items-center gap-1">
-                            {inst.locked && <Lock className="h-3 w-3 text-[var(--accent-gold)] shrink-0" />}
-                            <span
-                              title={`Exact quantity: ${formatExactNumber(inst.quantity)}`}
-                              className="truncate"
-                            >
-                              {def ? contentRegistry.strings.t(def.nameKey) : inst.itemId} ×
-                              {formatCompactNumber(inst.quantity)}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
-                            <span style={{ color: tierDef?.colorHex }}>
-                              {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
-                            </span>{' '}
-                            · Sell {sellUnit}g ea
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={isProtected}
-                            title={isProtected ? 'Protected / Locked / No-Sell item' : undefined}
-                            onClick={() =>
-                              sendIntent({
-                                type: 'SHOP_SELL',
-                                shopId: shop.id,
-                                instanceId: inst.instanceId,
-                                quantity: 1,
-                                fromBank: sellSource === 'bank',
-                              })
-                            }
-                            className="min-h-[30px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-                          >
-                            {isProtected ? 'Protected' : `Sell 1 (${sellUnit}g)`}
-                          </button>
-                          {inst.quantity > 1 && !isProtected && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                sendIntent({
-                                  type: 'SHOP_SELL',
-                                  shopId: shop.id,
-                                  instanceId: inst.instanceId,
-                                  quantity: inst.quantity,
-                                  fromBank: sellSource === 'bank',
-                                })
-                              }
-                              className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px]"
-                            >
-                              All
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+          {saveState.overflowStash.length > 0 && (
+            <button
+              type="button"
+              onClick={() => sendIntent({ type: 'CLAIM_ALL_OVERFLOW' })}
+              className="min-h-[38px] px-3.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+            >
+              Claim All to Bank
+            </button>
           )}
-        </section>
-      )}
-
-      {/* Bulk Sell / Bulk Salvage Preview Confirmation Modal */}
-      {bulkConfirmMode && shop && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label={
-            bulkConfirmMode === 'sell'
-              ? 'Bulk Sell Preview Confirmation'
-              : 'Bulk Salvage Preview Confirmation'
-          }
-        >
-          <div className="w-full max-w-xl rounded-2xl border border-[var(--accent-gold)]/50 bg-[var(--bg-surface)] shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
-            <div className="p-4 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-bold">
-                  {bulkConfirmMode === 'sell'
-                    ? `Confirm Bulk Sell (${sellSource === 'bank' ? 'Bank Vault' : 'Carried Bag'})`
-                    : `Confirm Bulk Salvage (${sellSource === 'bank' ? 'Bank Vault' : 'Carried Bag'})`}
-                </h3>
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Protected, equipped, Tool Belt, quest/blueprint/lore, and locked items are excluded.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close bulk preview"
-                onClick={() => setBulkConfirmMode(null)}
-                className="p-1.5 rounded-lg border border-[var(--border-hairline)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto space-y-3">
-              {bulkConfirmMode === 'sell' && bulkSellPreview ? (
-                <>
-                  <div className="space-y-1.5">
-                    {bulkSellPreview.lines.map((line) => {
-                      const def = contentRegistry.items.get(line.itemId);
-                      const tDef = contentRegistry.itemTiers.get(line.tier);
-                      return (
-                        <div
-                          key={`${line.itemId}_${line.tier}`}
-                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between text-xs font-mono-num"
-                        >
-                          <span className="truncate">
-                            {line.totalQty}×{' '}
-                            {def ? contentRegistry.strings.t(def.nameKey) : line.itemId}{' '}
-                            <span style={{ color: tDef?.colorHex }}>[{line.tier}]</span>
-                          </span>
-                          <span className="shrink-0">
-                            {line.unitPrice}g ea ={' '}
-                            <strong className="text-[var(--accent-gold)]">{line.lineTotal}g</strong>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 px-3.5 py-2.5 flex items-center justify-between text-xs font-mono-num">
-                    <span>
-                      Grand Total ({bulkSellPreview.totalItemCount} items →{' '}
-                      {sendProceedsToBank || sellSource === 'bank' ? 'Bank Vault' : 'Carried Bag'})
-                    </span>
-                    <strong className="text-sm text-[var(--accent-gold)]">
-                      +{bulkSellPreview.grandTotalGold.toLocaleString()}g
-                    </strong>
-                  </div>
-                </>
-              ) : (
-                <>
-                  {bulkSalvagePreview.blockedByCapacity && (
-                    <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                      Not enough free slots to hold returned salvage materials. Free space or compact stacks first.
-                    </div>
-                  )}
-                  <div className="space-y-1.5">
-                    {bulkSalvagePreview.lines.map((line) => {
-                      const def = contentRegistry.items.get(line.itemId);
-                      const tDef = contentRegistry.itemTiers.get(line.tier);
-                      return (
-                        <div
-                          key={`${line.itemId}_${line.tier}`}
-                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between text-xs font-mono-num"
-                        >
-                          <span className="truncate">
-                            {line.totalQty}×{' '}
-                            {def ? contentRegistry.strings.t(def.nameKey) : line.itemId}{' '}
-                            <span style={{ color: tDef?.colorHex }}>[{line.tier}]</span>
-                          </span>
-                          <span className="text-emerald-300 shrink-0">+{line.xpGained} XP</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs space-y-1">
-                    <div className="font-semibold text-emerald-200">
-                      Expected Material Returns (+{bulkSalvagePreview.totalXp} XP):
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 font-mono-num text-[11px]">
-                      {bulkSalvagePreview.returnedTotals.map((m) => {
-                        const tDef = contentRegistry.itemTiers.get(m.tier);
-                        return (
-                          <span
-                            key={`${m.itemId}::${m.tier}`}
-                            className="px-2 py-0.5 rounded bg-black/25 border border-emerald-500/30"
-                          >
-                            +{m.quantity}×{' '}
-                            {contentRegistry.strings.t(
-                              contentRegistry.items.get(m.itemId)?.nameKey ?? m.itemId
-                            )}{' '}
-                            <span style={{ color: tDef?.colorHex }}>[{m.tier}]</span>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="p-4 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setBulkConfirmMode(null)}
-                className="min-h-[38px] px-4 rounded-xl border border-[var(--border-hairline)] text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={bulkConfirmMode === 'salvage' && bulkSalvagePreview.blockedByCapacity}
-                onClick={() => {
-                  if (bulkConfirmMode === 'sell') {
-                    sendIntent({
-                      type: 'SHOP_SELL_BULK',
-                      shopId: shop.id,
-                      source: sellSource,
-                      filter: bulkFilter,
-                      sendProceedsToBank,
-                    });
-                  } else {
-                    sendIntent({
-                      type: 'BULK_SALVAGE',
-                      source: sellSource,
-                      filter: bulkFilter,
-                    });
-                  }
-                  setBulkConfirmMode(null);
-                }}
-                className="min-h-[38px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {bulkConfirmMode === 'sell'
-                  ? `Confirm Sell (+${bulkSellPreview?.grandTotalGold.toLocaleString() ?? 0}g)`
-                  : `Confirm Salvage (${bulkSalvagePreview.totalItemCount} items)`}
-              </button>
-            </div>
-          </div>
         </div>
-      )}
+
+        {saveState.overflowStash.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            No items currently waiting in Overflow Stash.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {saveState.overflowStash.slice(0, 6).map((inst) => {
+              const def = contentRegistry.items.get(inst.itemId);
+              const tierDef = contentRegistry.itemTiers.get(inst.tier);
+              const name = def ? contentRegistry.strings.t(def.nameKey) : inst.itemId;
+              return (
+                <div
+                  key={inst.instanceId}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div
+                      className="text-xs font-semibold truncate"
+                      style={{ color: tierDef?.colorHex ?? 'var(--text-primary)' }}
+                    >
+                      {name}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                      x{formatExactNumber(inst.quantity)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendIntent({
+                          type: 'CLAIM_OVERFLOW_ITEM',
+                          instanceId: inst.instanceId,
+                          destination: 'bank',
+                        })
+                      }
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+                    >
+                      To Bank
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendIntent({
+                          type: 'CLAIM_OVERFLOW_ITEM',
+                          instanceId: inst.instanceId,
+                          destination: 'inventory',
+                        })
+                      }
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+                    >
+                      To Bag
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -2866,88 +2653,88 @@ export function InventoryBankHubView({
   sendIntent,
   subTab,
   onSubTabChange,
+  onOpenShop,
   onOpenInCodex,
 }: SharedProps & {
   subTab: InventorySubTab;
-  onSubTabChange: (next: InventorySubTab) => void;
+  onSubTabChange?: (next: InventorySubTab) => void;
 }) {
   const carriedCount = activeChar.inventory.length;
   const bankCount = saveState.sharedBank.items.length;
   const shopCount = contentRegistry.shops.all().length;
+  const handleOpenShop = onOpenShop ?? (onSubTabChange ? () => onSubTabChange('shop') : undefined);
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-lg font-bold">Inventory, Bank &amp; Shops</h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Manage 12-slot gear, carried bag ({carriedCount}/{BASE_INVENTORY_SLOTS}), shared bank
-            ({bankCount}/{saveState.sharedBank.maxSlots}), Heirloom Vault, and {shopCount} regional shops
-          </p>
+  if (subTab === 'bag') {
+    return (
+      <div className="space-y-4" data-testid="inventory-view">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-bold flex items-center gap-2">
+              <Package className="h-5 w-5 text-[var(--accent-gold)]" />
+              Inventory &amp; Equipment
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              12-slot gear, unified combat &amp; lifeskill loadouts, carried bag ({carriedCount}/
+              {BASE_INVENTORY_SLOTS}), and Heirloom Vault
+            </p>
+          </div>
         </div>
-
-        <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => onSubTabChange('bag')}
-            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'bag'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Package className="h-4 w-4" />
-            Bag &amp; Gear ({carriedCount}/{BASE_INVENTORY_SLOTS})
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange('bank')}
-            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'bank'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Landmark className="h-4 w-4" />
-            Shared Bank ({bankCount}/{saveState.sharedBank.maxSlots})
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange('shop')}
-            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'shop'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Store className="h-4 w-4" />
-            Shops ({shopCount})
-          </button>
-        </div>
-      </div>
-
-      {subTab === 'bag' ? (
         <InventoryGearView
           saveState={saveState}
           activeChar={activeChar}
           sendIntent={sendIntent}
+          onOpenShop={handleOpenShop}
           onOpenInCodex={onOpenInCodex}
         />
-      ) : subTab === 'shop' ? (
+      </div>
+    );
+  }
+
+  if (subTab === 'shop') {
+    return (
+      <div className="space-y-4" data-testid="shop-view">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-bold flex items-center gap-2">
+              <Store className="h-5 w-5 text-[var(--accent-gold)]" />
+              Regional Shops ({shopCount})
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Buy regional gear, tools, and supplies, or sell items from Carried Bag, Shared Bank, or Overflow Stash
+            </p>
+          </div>
+        </div>
         <MultiShopBrowserPanel
           saveState={saveState}
           activeChar={activeChar}
           sendIntent={sendIntent}
         />
-      ) : (
-        <BankAndShopView
-          saveState={saveState}
-          activeChar={activeChar}
-          sendIntent={sendIntent}
-          onOpenInCodex={onOpenInCodex}
-        />
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4" data-testid="bank-view">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-display text-lg font-bold flex items-center gap-2">
+            <Landmark className="h-5 w-5 text-[var(--accent-gold)]" />
+            Shared Account Bank ({bankCount}/{saveState.sharedBank.maxSlots})
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Account-wide item vault, shared Gold Vault, slot expansion, and Overflow Stash recovery
+          </p>
+        </div>
+      </div>
+      <BankAndShopView
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+        onOpenShop={handleOpenShop}
+        onOpenInCodex={onOpenInCodex}
+      />
     </div>
   );
 }
+
 

@@ -9,12 +9,14 @@ import {
   Search,
   Sparkles,
   Square,
+  Users,
 } from 'lucide-react';
 import { ActionQueueDrawer } from './ActionQueueDrawer';
 import { AssetCrest } from './AssetCrest';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatTicksDuration } from '../sim/clock';
+import { getLifeskillPartySummary } from '../sim/lifeskillParty';
 import { formatMechanicLabel } from '../sim/mechanics';
 import {
   formatPassiveActivityRequirement,
@@ -58,6 +60,25 @@ export const SKILL_CATEGORY_SUBTITLES: Record<SkillCategory, string> = {
   support: 'Advance anatomy, alchemy medicine, triage, diagnostics, and field science',
 };
 
+export function getLifeskillActionVerb(skillId: ContentId, category?: SkillCategory): string {
+  if (category === 'gathering') {
+    if (skillId === 'woodcutting') return 'Chop';
+    if (skillId === 'mining' || skillId === 'quarrying') return 'Mine';
+    if (skillId === 'fishing' || skillId === 'diving') return 'Fish';
+    if (
+      skillId === 'farming' ||
+      skillId === 'herbalism' ||
+      skillId === 'foraging' ||
+      skillId === 'beekeeping'
+    ) {
+      return 'Harvest';
+    }
+    return 'Gather';
+  }
+  if (category === 'processing') return 'Craft';
+  return 'Train';
+}
+
 interface SkillsViewProps {
   saveState: SaveState;
   activeChar: CharacterState;
@@ -66,6 +87,7 @@ interface SkillsViewProps {
   initialCategory?: 'all' | SkillCategory;
   /** When set, strictly isolates the view to this single category and hides cross-category filter pills. */
   lockedCategory?: SkillCategory;
+  onOpenParty?: () => void;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
   onOpenWorkshopForSkill?: (skillId: ContentId, stationId?: ContentId) => void;
   onOpenWorkshopPassives?: () => void;
@@ -78,6 +100,7 @@ export function SkillsView({
   initialSkillId,
   initialCategory,
   lockedCategory,
+  onOpenParty,
   onOpenInCodex,
   onOpenWorkshopForSkill,
   onOpenWorkshopPassives,
@@ -225,6 +248,24 @@ export function SkillsView({
 
   const activeTask = activeChar.activeTask;
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
+  const lsParty = useMemo(
+    () => getLifeskillPartySummary(saveState, activeChar.id),
+    [saveState, activeChar.id]
+  );
+  const isLifeskillContext = selectedSkillDef
+    ? selectedSkillDef.category !== 'combat'
+    : lockedCategory !== 'combat';
+  const useLifeskillPartyCta =
+    isLifeskillContext &&
+    lsParty.active &&
+    lsParty.isLifeskillMode &&
+    lsParty.isLeader &&
+    lsParty.totalActiveCount > 1;
+  const leaderClassLabel = useMemo(() => {
+    if (!lsParty.leaderClassId) return null;
+    const cls = contentRegistry.classes.get(lsParty.leaderClassId);
+    return cls ? contentRegistry.strings.t(cls.nameKey) : lsParty.leaderClassId;
+  }, [lsParty.leaderClassId]);
 
   const xpCurve = selectedSkillDef?.xpCurve ?? {
     baseXp: 80,
@@ -259,6 +300,43 @@ export function SkillsView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isLifeskillContext && lsParty.active ? (
+              <button
+                type="button"
+                data-testid="lifeskill-party-status-chip"
+                onClick={() => onOpenParty?.()}
+                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  lsParty.isLifeskillMode
+                    ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:border-emerald-400'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--accent-gold)]'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {lsParty.isLifeskillMode ? 'Lifeskill Party' : `Party (${lsParty.mode})`} (
+                  {lsParty.totalActiveCount})
+                  {lsParty.leaderName
+                    ? ` · ${lsParty.leaderName}${leaderClassLabel ? ` (${leaderClassLabel})` : ''}`
+                    : ''}
+                  {lsParty.isLifeskillMode && lsParty.currentTaskLabel
+                    ? ` · ${lsParty.currentTaskLabel}`
+                    : ''}
+                </span>
+              </button>
+            ) : (
+              isLifeskillContext &&
+              onOpenParty && (
+                <button
+                  type="button"
+                  data-testid="lifeskill-open-party-btn"
+                  onClick={onOpenParty}
+                  className="min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-gold)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Users className="h-3.5 w-3.5 shrink-0" />
+                  <span>Open Party</span>
+                </button>
+              )
+            )}
             <div className="relative min-w-[180px] flex-1 sm:flex-initial">
               <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -721,28 +799,63 @@ export function SkillsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={!startOk}
-                        title={disabledReason}
-                        onClick={() =>
-                          sendIntent({
-                            type: 'START_ACTIVE_TASK',
-                            kind: 'skill',
-                            targetId: act.id,
-                          })
-                        }
-                        className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        {isRunning
-                          ? 'Training'
-                          : disabledReason
-                            ? disabledReason
-                            : !hasInputs
-                              ? 'Need Inputs'
-                              : 'Train'}
-                      </button>
+                      {(() => {
+                        const actionVerb = getLifeskillActionVerb(
+                          selectedSkillDef.id,
+                          selectedSkillDef.category
+                        );
+                        const readyLabel = useLifeskillPartyCta
+                          ? `${actionVerb} with Party (${lsParty.totalActiveCount})`
+                          : actionVerb;
+                        const activeLabel = useLifeskillPartyCta
+                          ? `Active with Party (${lsParty.totalActiveCount})`
+                          : 'Training';
+                        return (
+                          <button
+                            type="button"
+                            data-testid={`lifeskill-action-cta-${act.id}`}
+                            disabled={!startOk}
+                            title={disabledReason}
+                            onClick={() =>
+                              sendIntent({
+                                type: 'START_ACTIVE_TASK',
+                                kind: 'skill',
+                                targetId: act.id,
+                              })
+                            }
+                            className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            <Play className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {isRunning
+                                ? activeLabel
+                                : disabledReason
+                                  ? disabledReason
+                                  : !hasInputs
+                                    ? 'Need Inputs'
+                                    : readyLabel}
+                            </span>
+                          </button>
+                        );
+                      })()}
+
+                      {onOpenInCodex && (
+                        <button
+                          type="button"
+                          data-testid={`lifeskill-action-codex-${act.id}`}
+                          aria-label={`Open ${contentRegistry.strings.t(act.nameKey)} in Codex`}
+                          title="Open in Codex"
+                          onClick={() =>
+                            onOpenInCodex(
+                              act.outputs[0]?.itemId ?? selectedSkillDef.id,
+                              act.outputs[0]?.itemId ? 'materials' : 'skills'
+                            )
+                          }
+                          className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--accent-gold)] hover:border-[var(--accent-gold)] flex items-center justify-center shrink-0"
+                        >
+                          <BookOpen className="h-4 w-4" />
+                        </button>
+                      )}
 
                       {linkedPassive && (
                         <button

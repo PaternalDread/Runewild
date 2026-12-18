@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EndgameView } from './EndgameView';
 import { CombatView } from './CombatView';
+import { PartyView } from './PartyView';
 import { createInitialSaveState } from '../sim/stateFactory';
 import { dispatchIntent } from '../sim/engine';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -71,18 +72,27 @@ describe('Part 3B Endgame UI Rendering (Zero Console Errors/Warnings)', () => {
       contentRegistry
     ).state;
 
-    // Party & Loadout drawer renders PartyBuilderPanel with recruitable alts
-    const partyDrawerHtml = renderToStaticMarkup(
+    // Dedicated PartyView renders persistent party management with recruitable alts
+    const partyViewHtml = renderToStaticMarkup(
+      <PartyView
+        saveState={state}
+        activeChar={state.characters[leaderId]}
+        sendIntent={() => {}}
+      />
+    );
+    expect(partyViewHtml).toContain('Party &amp; Leader-Follow Assist');
+    expect(partyViewHtml).toContain('RangerAlly');
+
+    // CombatView renders compact Party status chip (not full party builder)
+    const combatChipHtml = renderToStaticMarkup(
       <CombatView
         saveState={state}
         activeChar={state.characters[leaderId]}
         sendIntent={() => {}}
         isolatedMode="hunting"
-        initialPartyDrawerOpen
       />
     );
-    expect(partyDrawerHtml).toContain('Persistent Party');
-    expect(partyDrawerHtml).toContain('RangerAlly');
+    expect(combatChipHtml).toContain('data-testid="combat-party-status-chip"');
 
     // Active Party Combat renders Party Members strip in Hunting Grounds
     const partyState = dispatchIntent(

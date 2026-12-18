@@ -27,6 +27,7 @@ import {
   Terminal,
   Trophy,
   Upload,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -37,6 +38,7 @@ import { DevToolsPanel } from './DevToolsPanel';
 import { EndgameView } from './EndgameView';
 import { InteractiveWorldMap } from './InteractiveWorldMap';
 import { MasterLoreCodex, type CodexNavigationTarget } from './MasterLoreCodex';
+import { PartyView } from './PartyView';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
 import { StatsView } from './StatsView';
 import { UpdatesPanel } from './UpdatesPanel';
@@ -58,6 +60,7 @@ import type {
 } from '../types/schema';
 
 export type OverflowRoute =
+  | 'party'
   | 'endgame'
   | 'quests'
   | 'lore'
@@ -80,6 +83,7 @@ const OVERFLOW_ITEMS: {
   subtitle: string;
   icon: typeof ScrollText;
 }[] = [
+  { id: 'party', label: 'Party', subtitle: '8-Member Roster & Leader-Follow Assist', icon: Users },
   { id: 'endgame', label: 'Endgame & Meta', subtitle: '3-Tier Rebirth, WT1–10 & Events', icon: Sparkles },
   { id: 'quests', label: 'Quests & NPCs', subtitle: '210+ Story, Side & Daily Quests', icon: ScrollText },
   { id: 'lore', label: 'Lore Codex', subtitle: 'Kaeldrin & The Runewild', icon: BookOpen },
@@ -135,6 +139,7 @@ export function OverflowSheetModal({
               <button
                 key={item.id}
                 type="button"
+                data-testid={`mobile-overflow-route-${item.id}`}
                 onClick={() => {
                   onSelect(item.id);
                   onClose();
@@ -1282,6 +1287,15 @@ export function OverflowScreenRenderer({
         activeChar={activeChar}
         sendIntent={sendIntent}
         onJumpToCombat={() => onJumpToCombat()}
+      />
+    );
+  }
+  if (route === 'party') {
+    return (
+      <PartyView
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
       />
     );
   }

@@ -79,7 +79,7 @@ describe('Runewild v1.0.0 — UI Architecture, Codex/Achievements Sync, Icon Uni
       createElement(CombatView, { saveState: state, activeChar, sendIntent: noop, isolatedMode: 'dungeons' })
     );
     expect(dungeonsHtml).toContain('Dungeons');
-    expect(dungeonsHtml).toContain('Party &amp; Loadout');
+    expect(dungeonsHtml).toContain('data-testid="combat-party-status-chip"');
 
     const raidsHtml = renderToStaticMarkup(
       createElement(CombatView, { saveState: state, activeChar, sendIntent: noop, isolatedMode: 'raids' })

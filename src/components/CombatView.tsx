@@ -15,15 +15,12 @@ import {
   Swords,
   Users,
   Utensils,
-  X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
 import {
   DungeonsAndRaidsBrowser,
   InfiniteDungeonPanel,
-  PartyBuilderPanel,
 } from './CombatV100Panels';
-import { LoadoutAndRepairBar } from './GearShopV100Panels';
 import { SkillsView } from './SkillsView';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -63,7 +60,7 @@ interface CombatViewProps {
   /** Strictly locks this CombatView to a single standalone sidebar route view. */
   isolatedMode?: CombatModeTab;
   initialSkillId?: ContentId;
-  initialPartyDrawerOpen?: boolean;
+  onOpenParty?: () => void;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
   onOpenWorkshopPassives?: () => void;
 }
@@ -117,7 +114,7 @@ export function CombatView({
   initialMode,
   isolatedMode,
   initialSkillId,
-  initialPartyDrawerOpen = false,
+  onOpenParty,
   onOpenInCodex,
   onOpenWorkshopPassives,
 }: CombatViewProps) {
@@ -137,16 +134,14 @@ export function CombatView({
   const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
-  const [partyDrawerOpen, setPartyDrawerOpen] = useState(initialPartyDrawerOpen);
-  const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
 
-  const togglePartyMember = (id: string) => {
-    setSelectedPartyIds((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= MAX_PARTY_SIZE - 1) return prev;
-      return [...prev, id];
-    });
-  };
+  const activeParty = saveState.account.partyState;
+  const activePartyFollowerIds = useMemo(() => {
+    if (!activeParty || !activeParty.active || activeParty.leaderId !== activeChar.id) return [];
+    return activeParty.members
+      .filter((m) => m.characterId !== activeChar.id && !m.standby)
+      .map((m) => m.characterId);
+  }, [activeParty, activeChar.id]);
 
   const selectedRegion =
     getRegionById(selectedRegionId, saveState.world, contentRegistry) ?? allRegions[0];
@@ -233,9 +228,24 @@ export function CombatView({
   const combatSkills = ['attack', 'strength', 'defense', 'constitution'] as const;
   const viewMeta = COMBAT_VIEW_META[combatMode];
   const ViewIcon = viewMeta.icon;
-  const activePartySize = saveState.account.partyState
-    ? saveState.account.partyState.members.length
-    : 1 + selectedPartyIds.length;
+  const activePartySize = activeParty && activeParty.active ? activeParty.members.length : 1;
+  const partyRoleBadge = useMemo(() => {
+    if (!activeParty || !activeParty.active || activeParty.members.length <= 1) {
+      return `Solo (1/${MAX_PARTY_SIZE})`;
+    }
+    const counts = { tank: 0, healer: 0, dps: 0, support: 0, hybrid: 0 };
+    for (const m of activeParty.members) {
+      if (m.standby) continue;
+      counts[m.role] = (counts[m.role] ?? 0) + 1;
+    }
+    const parts: string[] = [];
+    if (counts.tank) parts.push(`${counts.tank}T`);
+    if (counts.healer) parts.push(`${counts.healer}H`);
+    if (counts.dps) parts.push(`${counts.dps}D`);
+    if (counts.support) parts.push(`${counts.support}S`);
+    if (counts.hybrid) parts.push(`${counts.hybrid}Hy`);
+    return `Party ${activePartySize}/${MAX_PARTY_SIZE}${parts.length > 0 ? ` · ${parts.join(' ')}` : ''} · ${activeParty.mode}`;
+  }, [activeParty, activePartySize]);
 
   const isInfiniteCombat = Boolean(inCombat && cs?.infiniteDungeonRun);
   const isRaidCombat = Boolean(inCombat && cs?.dungeonRun && currentDungeon?.isRaid && !cs.infiniteDungeonRun);
@@ -250,7 +260,7 @@ export function CombatView({
 
   return (
     <div className="space-y-6" data-testid={`combat-view-${combatMode}`}>
-      {/* Dedicated Standalone Route Header + Party & Loadout Drawer Trigger */}
+      {/* Dedicated Standalone Route Header + Compact Party Status/Jump Chip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <ViewIcon className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
@@ -261,49 +271,15 @@ export function CombatView({
         </div>
         <button
           type="button"
-          data-testid="open-party-loadout-btn"
-          onClick={() => setPartyDrawerOpen((v) => !v)}
-          className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition-colors ${
-            partyDrawerOpen
-              ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-gold)]/60'
-          }`}
+          data-testid="combat-party-status-chip"
+          onClick={() => onOpenParty?.()}
+          className="min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-mono-num font-semibold text-[var(--text-primary)] hover:border-[var(--accent-gold)]/60 inline-flex items-center gap-1.5 transition-colors"
         >
-          <Users className="h-4 w-4 text-[var(--accent-gold)]" />
-          Party &amp; Loadout ({activePartySize}/{MAX_PARTY_SIZE})
+          <Users className="h-3.5 w-3.5 text-[var(--accent-gold)] shrink-0" />
+          <span>{partyRoleBadge}</span>
+          <span className="text-[var(--accent-gold)] font-bold">· Open Party</span>
         </button>
       </div>
-
-      {/* Dedicated Party & Loadout Modal/Drawer (only mounted when opened) */}
-      {partyDrawerOpen && (
-        <div
-          data-testid="party-loadout-drawer"
-          className="rounded-2xl border border-[var(--accent-gold)]/55 bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4 shadow-lg"
-        >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4 text-[var(--accent-gold)]" />
-              <h2 className="font-display text-sm font-bold">Party &amp; Loadout Manager</h2>
-            </div>
-            <button
-              type="button"
-              aria-label="Close Party & Loadout"
-              onClick={() => setPartyDrawerOpen(false)}
-              className="min-h-[32px] min-w-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <LoadoutAndRepairBar saveState={saveState} activeChar={activeChar} sendIntent={sendIntent} />
-          <PartyBuilderPanel
-            saveState={saveState}
-            activeChar={activeChar}
-            sendIntent={sendIntent}
-            selectedPartyIds={selectedPartyIds}
-            onTogglePartyMember={togglePartyMember}
-          />
-        </div>
-      )}
 
       {/* Combat Stats, Auto-Cast & 4-Slot Ability Loadout (shown on Combat Training & Hunting Grounds) */}
       {(combatMode === 'training' || combatMode === 'hunting') && (
@@ -1153,10 +1129,10 @@ export function CombatView({
                         <button
                           type="button"
                           onClick={() =>
-                            selectedPartyIds.length > 0
+                            activePartyFollowerIds.length > 0
                               ? sendIntent({
                                   type: 'START_PARTY_COMBAT',
-                                  memberIds: selectedPartyIds,
+                                  memberIds: activePartyFollowerIds,
                                   regionId: selectedRegion.id,
                                   enemyId: enemy.id,
                                 })
@@ -1169,8 +1145,8 @@ export function CombatView({
                           className="flex-1 min-h-[44px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5"
                         >
                           <Swords className="h-4 w-4" />
-                          {selectedPartyIds.length > 0
-                            ? `Engage with Party (${selectedPartyIds.length + 1})`
+                          {activePartyFollowerIds.length > 0
+                            ? `Engage with Party (${activePartyFollowerIds.length + 1})`
                             : 'Engage'}
                         </button>
                         {onOpenInCodex && (
@@ -1200,7 +1176,7 @@ export function CombatView({
           saveState={saveState}
           sendIntent={sendIntent}
           mode="dungeons"
-          selectedPartyIds={selectedPartyIds}
+          selectedPartyIds={activePartyFollowerIds}
         />
       )}
 
@@ -1209,7 +1185,7 @@ export function CombatView({
         <InfiniteDungeonPanel
           saveState={saveState}
           sendIntent={sendIntent}
-          selectedPartyIds={selectedPartyIds}
+          selectedPartyIds={activePartyFollowerIds}
         />
       )}
 
@@ -1219,7 +1195,7 @@ export function CombatView({
           saveState={saveState}
           sendIntent={sendIntent}
           mode="raids"
-          selectedPartyIds={selectedPartyIds}
+          selectedPartyIds={activePartyFollowerIds}
         />
       )}
 

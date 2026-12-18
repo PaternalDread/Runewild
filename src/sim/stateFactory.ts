@@ -12,7 +12,7 @@ import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '1.0.1';
+export const CURRENT_CONTENT_VERSION = '1.0.2';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -99,6 +99,12 @@ export function createInitialCharacter(params: {
     dailyQuestLastEpochMs: 0,
     affixRerollCounts: {},
     prestigeCount: 0,
+    loadoutConfig: {
+      activeDomain: 'combat',
+      combatSlotItemIds: {},
+      lifeskillSlotItemIds: {},
+      toolSlotItemIds: {},
+    },
     stats: createEmptyCharacterStats(),
   };
 }
@@ -147,6 +153,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       heirloomSlots: [],
       heirloomVault: { maxSlots: 0, items: [] },
       partyState: null,
+      partyPresets: [],
       profile: {
         username: options.characterName ?? 'Wayfarer',
         avatarId: `race_${options.raceId ?? 'valeri'}`,

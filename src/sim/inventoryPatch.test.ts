@@ -553,7 +553,8 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     expect(
       salvRes.state.characters.char_primary.inventory.some((i) => i.instanceId === 'gear_rare')
     ).toBe(true);
-    expect(salvRes.state.characters.char_primary.skills.smithing.xp).toBeGreaterThan(0);
+    expect(salvRes.state.characters.char_primary.skills.salvaging.xp).toBeGreaterThan(0);
+    expect(salvRes.state.characters.char_primary.skills.smithing.xp).toBe(0);
 
     // Lock toggle prevents single-item sell too
     const blockedSell = dispatchIntent(salvRes.state, {
