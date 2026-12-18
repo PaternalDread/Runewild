@@ -1,12 +1,12 @@
-// Modular 13-Slot Equipment & Full Set Pool Builders (v0.7.0).
+// Modular 12-Slot Equipment & Full Set Pool Builders (v0.9.0).
 // Builds via compact typed tables/loops:
 // - 40 Base Class Sets (20 classes x [1 Armor 4pc + 1 Jewelry 6pc])
 // - 20 Subclass Armor Sets (20 subclasses with subclassAbilityBoost)
 // - 12 Weapon Archetype Sets (4x 2H 1pc Mastery, 4x Dual-Wield 2pc, 4x 1H+Shield 2pc)
-// - 21 Skill Category Hybrid Sets (3 tiers x 7 categories; 4pc Armor + 6pc Jewelry + 1 Tool = 11pc Master Bonus)
+// - 1 Unified All-Around Non-Combat ("Pathfinder Artisan") Gear Family (10 pieces x T1–T12 = 120 items,
+//   2/4/6/8/10pc breakpoints + 25-tool Tool Belt Master Synergy boosting all 126 non-combat skills!)
 // - 20 Generic Filler Sets (4 bands x 5 styles, flat stats, NO set bonuses)
-// Every single equipment/tool item has a strictly acyclic crafting recipe (raw/refined inputs only)
-// AND is mapped into SET_DROP_POOLS_BY_BAND[1..5] for risk/reward combat/dungeon/Frontier drops.
+// Total active sets: 93 (zero per-category skiller armor clutter).
 
 import type {
   CombatStyle,
@@ -20,6 +20,7 @@ import type {
   StringTable,
   ToolDef,
 } from '../../types/schema';
+import { T12_LADDER_TABLES, T12_TOOL_DROP_IDS_BY_BAND } from '../ladders/t12Ladders';
 
 export const SET_STRINGS: StringTable = {};
 export const EQUIPMENT_SETS: EquipmentSetDef[] = [];
@@ -94,8 +95,8 @@ const BAND_CONFIG: Record<
     maxLevel: 410,
     craftLevel: 240,
     materialId: 'mat_starmetal',
-    ingotId: 'item_steel_ingot',
-    secondaryId: 'item_slag_cinder',
+    ingotId: 'item_starmetal_ingot',
+    secondaryId: 'item_bloodwood_plank',
     statScale: 7.2,
     durability: 520,
     valueBase: 1950,
@@ -107,8 +108,8 @@ const BAND_CONFIG: Record<
     maxLevel: 500,
     craftLevel: 380,
     materialId: 'mat_worldstone',
-    ingotId: 'item_steel_ingot',
-    secondaryId: 'item_slag_cinder',
+    ingotId: 'item_worldstone_ingot',
+    secondaryId: 'item_aetherwood_plank',
     statScale: 12.5,
     durability: 800,
     valueBase: 5200,
@@ -722,193 +723,282 @@ for (const wp of WEAPON_PAIR_SPECS) {
 }
 
 // ============================================================================
-// 4. 21 SKILL CATEGORY HYBRID SETS (3 Tiers x 7 Categories; 11pc Master Bonus!)
+// 4. UNIFIED ALL-AROUND NON-COMBAT ("PATHFINDER ARTISAN") GEAR FAMILY (T1–T12)
+// 10 Non-Combat Pieces (Head, Chest, Legs, Feet, Ring 1/2, Earring 1/2, Necklace, Belt)
+// Scalable across ALL 12 Material Tiers (Lv 1–500) & Poor -> Transcendent rarity.
+// Leaves main_hand / off_hand free for combat weapons; empowers with 25-tool Tool Belt Synergy!
 // ============================================================================
 
-const SKILL_CATEGORY_HYBRID_SPECS: readonly {
-  category: SkillCategory;
-  titlePrefix: [string, string, string];
-  matchingToolTypes: string[];
-  toolType: string;
-  toolLabel: string;
-  toolImageKey: string;
-  craftSkillId: ContentId;
+export const UNIFIED_NON_COMBAT_SET_ID: ContentId = 'set_unified_artisan_pathfinder';
+
+const PATHFINDER_TIER_NAMES: readonly string[] = [
+  'Apprentice Pathfinder',
+  'Journeyman Pathfinder',
+  'Wayfarer Pathfinder',
+  'Guildsmith Pathfinder',
+  'Silverhand Pathfinder',
+  'Gilded Artisan',
+  'Duskweaver Artisan',
+  'Starforged Artisan',
+  'Voidtouched Artisan',
+  'Aetherium Grandmaster',
+  'Celestial Sovereign',
+  'Worldstone Ascendant',
+];
+
+const UNIFIED_NON_COMBAT_SLOTS: readonly {
+  slot: EquipSlotId;
+  suffix: string;
+  label: string;
+  imageKey: string;
+  mult: number;
+  isArmor: boolean;
 }[] = [
-  { category: 'gathering', titlePrefix: ['Timberland Gatherer', 'Deepvein Harvester', 'Worldroot Sovereign'], matchingToolTypes: ['axe', 'pickaxe', 'rod', 'sickle', 'hoe', 'knife', 'net', 'chisel'], toolType: 'pickaxe', toolLabel: 'Harvester Pick', toolImageKey: 'item_tool_pick', craftSkillId: 'smithing' },
-  // Detailed Sample #4: Processing T1 Apprentice Artisan -> Master Artisan -> Grand Forge-Sovereign
-  { category: 'processing', titlePrefix: ['Artisan Hearthwork', 'Masterwork Crucible', 'Worldforge Sovereign'], matchingToolTypes: ['hammer', 'spit', 'saw', 'tongs', 'blowpipe', 'trowel', 'mortar'], toolType: 'hammer', toolLabel: 'Masterwork Hammer', toolImageKey: 'item_tool_hammer', craftSkillId: 'smithing' },
-  { category: 'magic', titlePrefix: ['Ley-Initiate', 'Astral Conduit', 'Aetherium Archon'], matchingToolTypes: ['quill', 'astrolabe', 'mortar'], toolType: 'quill', toolLabel: 'Ley-Scribe Quill', toolImageKey: 'item_wand', craftSkillId: 'enchanting' },
-  { category: 'combat', titlePrefix: ['Drillmaster', 'Warlord Regalia', 'Ascendant Champion'], matchingToolTypes: ['hammer', 'knife', 'wrench'], toolType: 'knife', toolLabel: 'Whetstone Blade', toolImageKey: 'item_weapon_blade', craftSkillId: 'smithing' },
-  { category: 'rogue', titlePrefix: ['Wayfarer Scout', 'Shadowbroker', 'Phantom Syndicate'], matchingToolTypes: ['lockpick', 'snare', 'crowbar', 'knife'], toolType: 'lockpick', toolLabel: 'Skeleton Picks', toolImageKey: 'item_tool_pick', craftSkillId: 'leatherworking' },
-  { category: 'social', titlePrefix: ['Merchant Guild', 'High Envoy', 'Crown Chancellor'], matchingToolTypes: ['loupe', 'quill'], toolType: 'loupe', toolLabel: 'Appraiser Loupe', toolImageKey: 'item_jewelry', craftSkillId: 'tailoring' },
-  { category: 'support', titlePrefix: ['Field Scholar', 'Chronicle Keeper', 'Timeless Sage'], matchingToolTypes: ['scalpel', 'astrolabe', 'wrench', 'smoker'], toolType: 'astrolabe', toolLabel: 'Chronicle Astrolabe', toolImageKey: 'item_jewelry', craftSkillId: 'carpentry' },
+  { slot: 'head', suffix: 'helm', label: 'Cowl', imageKey: 'item_helm', mult: 0.9, isArmor: true },
+  { slot: 'chest', suffix: 'chest', label: 'Apron Tunic', imageKey: 'item_armor_chest', mult: 1.3, isArmor: true },
+  { slot: 'legs', suffix: 'legs', label: 'Trousers', imageKey: 'item_armor_chest', mult: 1.1, isArmor: true },
+  { slot: 'feet', suffix: 'feet', label: 'Strider Boots', imageKey: 'item_boots', mult: 0.85, isArmor: true },
+  { slot: 'ring_1', suffix: 'ring1', label: 'Artisan Signet', imageKey: 'item_jewelry', mult: 0.85, isArmor: false },
+  { slot: 'ring_2', suffix: 'ring2', label: 'Pathfinder Band', imageKey: 'item_jewelry', mult: 0.85, isArmor: false },
+  { slot: 'earring_1', suffix: 'ear1', label: 'Focus Stud', imageKey: 'item_jewelry', mult: 0.8, isArmor: false },
+  { slot: 'earring_2', suffix: 'ear2', label: 'Precision Drop', imageKey: 'item_jewelry', mult: 0.8, isArmor: false },
+  { slot: 'necklace', suffix: 'neck', label: 'Guild Medallion', imageKey: 'item_jewelry', mult: 1.15, isArmor: false },
+  { slot: 'belt', suffix: 'belt', label: 'Utility Sash', imageKey: 'item_gloves', mult: 1.05, isArmor: false },
 ];
 
-const HYBRID_TIERS: readonly { tierIdx: 1 | 2 | 3; band: 1 | 3 | 5; toolTier: number; speedMult: number; qsMult: number }[] = [
-  { tierIdx: 1, band: 1, toolTier: 3, speedMult: 1, qsMult: 1 },
-  { tierIdx: 2, band: 3, toolTier: 7, speedMult: 2, qsMult: 2.2 },
-  { tierIdx: 3, band: 5, toolTier: 12, speedMult: 3.5, qsMult: 4.0 },
-];
+const unifiedPieceIds: ContentId[] = [];
 
-for (const cat of SKILL_CATEGORY_HYBRID_SPECS) {
-  for (const ht of HYBRID_TIERS) {
-    const setId = `set_cat_${cat.category}_t${ht.tierIdx}`;
-    const setName = cat.titlePrefix[ht.tierIdx - 1];
-    const b = BAND_CONFIG[ht.band];
-    const pieces: ContentId[] = [];
+for (const row of T12_LADDER_TABLES) {
+  const t = row.tier;
+  const tierName = PATHFINDER_TIER_NAMES[t - 1];
+  const scale = Math.round(Math.pow(1.24, t - 1) * 100) / 100;
+  const dur = Math.round(120 + t * 75);
+  const valBase = Math.round(row.valueBase * 7.5);
+  const stTier = t >= 9 ? 3 : t >= 5 ? 2 : 1;
 
-    // 4 Armor pieces
-    for (const s of ARMOR_SLOTS) {
-      const id = `item_${setId.replace(/^set_/, '')}_${s.suffix}`;
-      registerSetItemAndRecipe({
-        id,
-        name: `${setName} ${s.label}`,
-        desc: `Skill Category Hybrid Set (${cat.category}, Tier ${ht.tierIdx}). Combine 4pc Armor + 6pc Jewelry + paired Tool for the 11pc Master Bonus.`,
-        imageKey: s.imageKey,
-        kind: 'equipment',
-        band: ht.band,
-        equipSlot: s.slot,
-        setId,
-        archetypeTag: 'skill_category_hybrid',
-        skillCategoryTag: cat.category,
-        armorWeight: 'light',
-        baseStats: {
-          defense: Math.round(4 * b.statScale * s.mult),
-          luck: Math.round(5 * b.statScale * s.mult),
-          maxHp: Math.round(14 * b.statScale * s.mult),
-        },
-        craftSkillId: cat.craftSkillId,
-        tags: ['armor', 'skill_set', cat.category, `band_${ht.band}`],
-      });
-      pieces.push(id);
-    }
+  for (const s of UNIFIED_NON_COMBAT_SLOTS) {
+    const id = `item_pathfinder_t${t}_${s.suffix}`;
+    const nameKey = `item.${id.replace(/^item_/, '')}.name`;
+    const descKey = `item.${id.replace(/^item_/, '')}.desc`;
+    const itemName = `${tierName} ${s.label} (T${t})`;
+    SET_STRINGS[nameKey] = itemName;
+    SET_STRINGS[descKey] =
+      `Tier ${t} Unified Non-Combat Pathfinder gear (${s.slot}). Mix any T1–T12 pieces for 2/4/6/8/10pc bonuses across all 126 non-combat skills + Tool Belt Master Synergy.`;
 
-    // 6 Jewelry pieces
-    for (const s of JEWELRY_SLOTS) {
-      const id = `item_${setId.replace(/^set_/, '')}_${s.suffix}`;
-      registerSetItemAndRecipe({
-        id,
-        name: `${setName} ${s.label}`,
-        desc: `Jewelry piece of the ${setName} 11-piece ${cat.category} Hybrid Set.`,
-        imageKey: s.imageKey,
-        kind: 'equipment',
-        band: ht.band,
-        equipSlot: s.slot,
-        setId,
-        archetypeTag: 'skill_category_hybrid',
-        skillCategoryTag: cat.category,
-        baseStats: {
-          luck: Math.round(6 * b.statScale * s.mult),
-          maxHp: Math.round(10 * b.statScale * s.mult),
-        },
-        craftSkillId: 'jewelrycrafting',
-        tags: ['jewelry', 'skill_set', cat.category, `band_${ht.band}`],
-      });
-      pieces.push(id);
-    }
-
-    // 11th piece: Dedicated Paired Skill Tool (fits in 13th equipment `tool` slot & Tool Belt!)
-    const toolItemId = `item_${setId.replace(/^set_/, '')}_tool`;
-    registerSetItemAndRecipe({
-      id: toolItemId,
-      name: `${setName} ${cat.toolLabel}`,
-      desc: `Paired ${cat.category} tool for the ${setName} set. Equipping in the Tool slot with 4pc Armor + 6pc Jewelry unlocks the 11pc Hybrid Master Bonus!`,
-      imageKey: cat.toolImageKey,
-      kind: 'tool',
-      band: ht.band,
-      equipSlot: 'tool',
-      setId,
-      archetypeTag: 'skill_category_hybrid',
-      skillCategoryTag: cat.category,
-      baseStats: {
-        speedPct: Math.round(10 * ht.speedMult),
-        luck: Math.round(8 * b.statScale),
+    const primaryMat = s.isArmor ? row.fiberMat : row.gemMat;
+    const itemDef: ItemDef = {
+      id,
+      nameKey,
+      descriptionKey: descKey,
+      imageKey: s.imageKey,
+      kind: 'equipment',
+      materialId: primaryMat,
+      equipSlot: s.slot,
+      setId: UNIFIED_NON_COMBAT_SET_ID,
+      archetypeTag: 'non_combat_unified',
+      progressionBand: row.band,
+      armorWeight: s.isArmor ? 'light' : undefined,
+      baseStats: s.isArmor
+        ? {
+            defense: Math.round(4 * scale * s.mult),
+            luck: Math.round(6 * scale * s.mult),
+            maxHp: Math.round(16 * scale * s.mult),
+          }
+        : {
+            luck: Math.round(8 * scale * s.mult),
+            maxHp: Math.round(12 * scale * s.mult),
+          },
+      baseDurability: dur,
+      baseValue: Math.round(valBase * s.mult),
+      stackable: false,
+      salvageYieldRatio: 0.5,
+      salvageOutputs: [{ itemId: s.isArmor ? row.boltItem : row.ingotItem, quantity: Math.max(1, Math.ceil(t / 3)) }],
+      repairCost: {
+        goldPerDurability: 0.25 + t * 0.1,
+        materialItemId: s.isArmor ? row.boltItem : row.ingotItem,
+        materialQty: 1,
+        fieldFailChance: 0.12,
       },
-      craftSkillId: 'smithing',
-      tags: ['tool', 'skill_set', cat.category, `band_${ht.band}`],
-    });
-    SET_TOOLS.push({
-      id: `tool_${setId.replace(/^set_/, '')}`,
-      itemId: toolItemId,
-      toolType: cat.toolType,
-      tier: ht.toolTier,
-      speedBonusPct: Math.round(10 * ht.speedMult),
-      qsBonus: Math.round(0.35 * ht.qsMult * 100) / 100,
-      failReductionPct: Math.round(3 * ht.speedMult),
-      maxDurability: b.durability + 80,
-    });
-    pieces.push(toolItemId);
+      tags: ['non_combat_unified', s.isArmor ? 'armor' : 'jewelry', `t${t}`, `band_${row.band}`],
+    };
+    SET_ITEMS.push(itemDef);
+    SET_DROP_POOLS_BY_BAND[row.band].push(id);
+    unifiedPieceIds.push(id);
 
-    const nKey = `set.${setId}.name`;
-    const dKey = `set.${setId}.desc`;
-    SET_STRINGS[nKey] = setName;
-    SET_STRINGS[dKey] = `11-piece ${cat.category.toUpperCase()} Hybrid Set (4 Armor + 6 Jewelry + Matching Tool).`;
-
-    EQUIPMENT_SETS.push({
-      id: setId,
-      nameKey: nKey,
-      descriptionKey: dKey,
-      archetypeTag: 'skill_category_hybrid',
-      skillCategory: cat.category,
-      progressionBand: ht.band,
-      minLevel: b.minLevel,
-      maxLevel: b.maxLevel,
-      pieceItemIds: pieces,
-      matchingToolTypes: cat.matchingToolTypes,
-      bonuses: [
-        {
-          requiredPieces: 2,
-          label: '2pc Skiller Focus',
-          description: `+${Math.round(6 * ht.speedMult)}% ${cat.category} Speed, +${Math.round(8 * ht.speedMult)}% XP`,
-          modifiers: [
-            { stat: 'speedPct', op: 'add', value: Math.round(6 * ht.speedMult) },
-            { stat: 'xpPct', op: 'add', value: Math.round(8 * ht.speedMult) },
+    const recId = `rec_craft_pathfinder_t${t}_${s.suffix}`;
+    const recNameKey = `recipe.${recId.replace(/^rec_/, '')}.name`;
+    SET_STRINGS[recNameKey] = `Craft ${itemName}`;
+    SET_RECIPES.push({
+      id: recId,
+      nameKey: recNameKey,
+      skillId: s.isArmor ? 'tailoring' : 'jewelrycrafting',
+      levelReq: Math.min(500, row.craftLevelReq + (t === 12 ? 20 : 4)),
+      stationReq: {
+        stationId: s.isArmor ? 'station_loom' : 'station_jeweler_bench',
+        minTier: stTier,
+      },
+      durationTicks: row.durationTicks,
+      inputs: s.isArmor
+        ? [
+            { itemId: row.boltItem, quantity: 2 },
+            { itemId: row.leatherItem, quantity: 1 },
+          ]
+        : [
+            { itemId: row.ingotItem, quantity: 2 },
+            { itemId: row.cutGemItem, quantity: 1 },
           ],
-        },
-        {
-          requiredPieces: 4,
-          label: '4pc Artisan Rhythm',
-          description: `+${Math.round(8 * ht.speedMult)}% ${cat.category} Yield, +${(0.25 * ht.qsMult).toFixed(2)} QS`,
-          modifiers: [
-            { stat: 'yieldPct', op: 'add', value: Math.round(8 * ht.speedMult) },
-            { stat: 'qsBonus', op: 'add', value: Math.round(0.25 * ht.qsMult * 100) / 100 },
-          ],
-        },
-        {
-          requiredPieces: 6,
-          label: '6pc Guild Mastery',
-          description: `+${Math.round(12 * ht.speedMult)}% ${cat.category} Speed & XP, +${Math.round(10 * ht.speedMult)}% Mastery XP`,
-          modifiers: [
-            { stat: 'speedPct', op: 'add', value: Math.round(12 * ht.speedMult) },
-            { stat: 'xpPct', op: 'add', value: Math.round(12 * ht.speedMult) },
-            { stat: 'masteryXpPct', op: 'add', value: Math.round(10 * ht.speedMult) },
-          ],
-        },
-        {
-          requiredPieces: 10,
-          label: '10pc Grand Harmony',
-          description: `+${Math.round(15 * ht.speedMult)}% ${cat.category} Yield, +${Math.round(6 * ht.speedMult)}% Double Craft/Gather`,
-          modifiers: [
-            { stat: 'yieldPct', op: 'add', value: Math.round(15 * ht.speedMult) },
-            { stat: 'doubleCraftPct', op: 'add', value: Math.round(6 * ht.speedMult) },
-          ],
-        },
-        {
-          requiredPieces: 11,
-          requiresMatchingTool: true,
-          label: '11pc Hybrid Master Bonus (10pc + Matching Tool)',
-          description: `+${Math.round(22 * ht.speedMult)}% ${cat.category} Speed, +${Math.round(25 * ht.speedMult)}% XP, +${(0.75 * ht.qsMult).toFixed(2)} QS, +${Math.round(12 * ht.speedMult)}% Double Output`,
-          modifiers: [
-            { stat: 'speedPct', op: 'add', value: Math.round(22 * ht.speedMult) },
-            { stat: 'xpPct', op: 'add', value: Math.round(25 * ht.speedMult) },
-            { stat: 'qsBonus', op: 'add', value: Math.round(0.75 * ht.qsMult * 100) / 100 },
-            { stat: 'doubleCraftPct', op: 'add', value: Math.round(12 * ht.speedMult) },
-          ],
-        },
-      ],
+      outputs: [{ itemId: id, minQty: 1, maxQty: 1 }],
+      byproducts: [],
+      xp: Math.round(row.xp * 1.65),
+      masteryXp: Math.round(row.masteryXp * 1.4),
+      failureChance: 0.03,
+      failureRule: {
+        consumeInputs: true,
+        partialXpRatio: 0.25,
+        toolWearMult: 1,
+      },
+      tierRollWeights: row.tierWeights,
+      allowsHighTierCraft: row.allowsHighTierCraft,
+      unlockConditions: [],
+      tags: ['non_combat_unified', `t${t}`, `band_${row.band}`],
     });
   }
 }
+
+SET_STRINGS[`set.${UNIFIED_NON_COMBAT_SET_ID}.name`] = 'Pathfinder Artisan Regalia';
+SET_STRINGS[`set.${UNIFIED_NON_COMBAT_SET_ID}.desc`] =
+  'Unified 10-piece Non-Combat Gear Family (T1–T12, Lv 1–500) boosting all 126 non-combat skills. Scales dynamically with piece Tier & Rarity and unlocks Tool Belt Master Synergy with equipped Tool Belt tools (leaving Main/Off-Hand free for combat).';
+
+EQUIPMENT_SETS.push({
+  id: UNIFIED_NON_COMBAT_SET_ID,
+  nameKey: `set.${UNIFIED_NON_COMBAT_SET_ID}.name`,
+  descriptionKey: `set.${UNIFIED_NON_COMBAT_SET_ID}.desc`,
+  archetypeTag: 'non_combat_unified',
+  appliesToAllNonCombat: true,
+  progressionBand: 1,
+  minLevel: 1,
+  maxLevel: 500,
+  pieceItemIds: unifiedPieceIds,
+  bonuses: [
+    {
+      requiredPieces: 2,
+      label: '2pc Pathfinder Focus',
+      description: '+5% All Non-Combat Speed, +6% All Non-Combat XP (scales with T1–T12 & Rarity)',
+      modifiers: [
+        { stat: 'speedPct', op: 'add', value: 5 },
+        { stat: 'xpPct', op: 'add', value: 6 },
+      ],
+    },
+    {
+      requiredPieces: 4,
+      label: '4pc Artisan Rhythm',
+      description: '+6% Non-Combat Yield, +0.20 Quality Score, +3% Failure Reduction',
+      modifiers: [
+        { stat: 'yieldPct', op: 'add', value: 6 },
+        { stat: 'qsBonus', op: 'add', value: 0.2 },
+        { stat: 'failReductionPct', op: 'add', value: 3 },
+      ],
+    },
+    {
+      requiredPieces: 6,
+      label: '6pc Guild Mastery',
+      description: '+8% Non-Combat Speed, +8% Mastery XP, +6% Offline Efficiency',
+      modifiers: [
+        { stat: 'speedPct', op: 'add', value: 8 },
+        { stat: 'masteryXpPct', op: 'add', value: 8 },
+        { stat: 'offlineEfficiencyPct', op: 'add', value: 6 },
+      ],
+    },
+    {
+      requiredPieces: 8,
+      label: '8pc Grand Harmony',
+      description: '+10% Non-Combat Yield, +5% Double Craft/Gather, +0.30 Quality Score',
+      modifiers: [
+        { stat: 'yieldPct', op: 'add', value: 10 },
+        { stat: 'doubleCraftPct', op: 'add', value: 5 },
+        { stat: 'qsBonus', op: 'add', value: 0.3 },
+      ],
+    },
+    {
+      requiredPieces: 10,
+      label: '10pc Sovereign Artisan',
+      description: '+12% Non-Combat Speed & XP, +6% Double Output, +8% Offline Efficiency',
+      modifiers: [
+        { stat: 'speedPct', op: 'add', value: 12 },
+        { stat: 'xpPct', op: 'add', value: 12 },
+        { stat: 'doubleCraftPct', op: 'add', value: 6 },
+        { stat: 'offlineEfficiencyPct', op: 'add', value: 8 },
+      ],
+    },
+    {
+      requiredPieces: 10,
+      requiresToolBeltSynergy: true,
+      label: '10pc + Tool Belt Master Synergy',
+      description:
+        'Equipped Tool Belt tools complete the Master Set: +15% Speed, +15% Yield, +0.55 QS, +10% Double Output, +10% Failure Reduction, +12% Mastery XP, +12% Offline Efficiency (scales with Tool Belt Tier & Rarity)',
+      modifiers: [
+        { stat: 'speedPct', op: 'add', value: 15 },
+        { stat: 'yieldPct', op: 'add', value: 15 },
+        { stat: 'qsBonus', op: 'add', value: 0.55 },
+        { stat: 'doubleCraftPct', op: 'add', value: 10 },
+        { stat: 'failReductionPct', op: 'add', value: 10 },
+        { stat: 'masteryXpPct', op: 'add', value: 12 },
+        { stat: 'offlineEfficiencyPct', op: 'add', value: 12 },
+      ],
+    },
+  ],
+});
+
+// Lossless Migration & Append-Only Manifest Alias Map for the 21 Scrapped v0.7.0 Category Sets
+const SCRAPPED_CATEGORIES: readonly { category: SkillCategory; toolType: string }[] = [
+  { category: 'gathering', toolType: 'pickaxe' },
+  { category: 'processing', toolType: 'hammer' },
+  { category: 'magic', toolType: 'quill' },
+  { category: 'combat', toolType: 'knife' },
+  { category: 'rogue', toolType: 'lockpick' },
+  { category: 'social', toolType: 'loupe' },
+  { category: 'support', toolType: 'astrolabe' },
+];
+const SCRAPPED_TIER_TO_UNIFIED: Record<1 | 2 | 3, { gearTier: number; toolTier: 5 | 8 | 12 }> = {
+  1: { gearTier: 1, toolTier: 5 },
+  2: { gearTier: 6, toolTier: 8 },
+  3: { gearTier: 12, toolTier: 12 },
+};
+
+export const SCRAPPED_CATEGORY_SET_ALIASES: Record<string, string> = {};
+for (const sc of SCRAPPED_CATEGORIES) {
+  for (const oldTier of [1, 2, 3] as const) {
+    const oldSetId = `set_cat_${sc.category}_t${oldTier}`;
+    const slug = `cat_${sc.category}_t${oldTier}`;
+    const mapped = SCRAPPED_TIER_TO_UNIFIED[oldTier];
+
+    SCRAPPED_CATEGORY_SET_ALIASES[oldSetId] = UNIFIED_NON_COMBAT_SET_ID;
+
+    for (const s of UNIFIED_NON_COMBAT_SLOTS) {
+      const oldItemId = `item_${slug}_${s.suffix}`;
+      const newItemId = `item_pathfinder_t${mapped.gearTier}_${s.suffix}`;
+      const oldRecId = `rec_craft_${slug}_${s.suffix}`;
+      const newRecId = `rec_craft_pathfinder_t${mapped.gearTier}_${s.suffix}`;
+      SCRAPPED_CATEGORY_SET_ALIASES[oldItemId] = newItemId;
+      SCRAPPED_CATEGORY_SET_ALIASES[oldRecId] = newRecId;
+      SCRAPPED_CATEGORY_SET_ALIASES[`mast_${oldRecId}`] = `mast_${newRecId}`;
+    }
+
+    const oldToolItemId = `item_${slug}_tool`;
+    const newToolItemId = `item_t12_tool_${sc.toolType}_t${mapped.toolTier}`;
+    const oldToolRecId = `rec_craft_${slug}_tool`;
+    const newToolRecId = `rec_t12_tool_${sc.toolType}_t${mapped.toolTier}`;
+    SCRAPPED_CATEGORY_SET_ALIASES[oldToolItemId] = newToolItemId;
+    SCRAPPED_CATEGORY_SET_ALIASES[`tool_${slug}`] = `tool_t12_${sc.toolType}_t${mapped.toolTier}`;
+    SCRAPPED_CATEGORY_SET_ALIASES[oldToolRecId] = newToolRecId;
+    SCRAPPED_CATEGORY_SET_ALIASES[`mast_${oldToolRecId}`] = `mast_${newToolRecId}`;
+  }
+}
+
+// Add T5/T8/T12 Tool Belt tools to endgame drop pools
+SET_DROP_POOLS_BY_BAND[3].push(...T12_TOOL_DROP_IDS_BY_BAND[3]);
+SET_DROP_POOLS_BY_BAND[4].push(...T12_TOOL_DROP_IDS_BY_BAND[4]);
+SET_DROP_POOLS_BY_BAND[5].push(...T12_TOOL_DROP_IDS_BY_BAND[5]);
 
 // ============================================================================
 // 5. 20 GENERIC FILLER SETS (4 Bands x 5 Styles; Flat Stats, NO Set Bonuses)

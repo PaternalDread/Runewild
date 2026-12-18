@@ -104,7 +104,6 @@ const SLOT_LABELS: Record<EquipSlotId, string> = {
   earring_2: 'Earring 2',
   necklace: 'Necklace',
   belt: 'Belt',
-  tool: 'Dedicated Tool',
 };
 
 const SLOT_GROUPS: { title: string; slots: EquipSlotId[] }[] = [
@@ -114,7 +113,6 @@ const SLOT_GROUPS: { title: string; slots: EquipSlotId[] }[] = [
     title: 'Jewelry & Accessories (6)',
     slots: ['ring_1', 'ring_2', 'earring_1', 'earring_2', 'necklace', 'belt'],
   },
-  { title: 'Dedicated Tool Slot (1)', slots: ['tool'] },
 ];
 
 function matchesInvFilter(def: ItemDef | undefined, filter: InvFilterKind): boolean {
@@ -260,10 +258,10 @@ export function InventoryGearView({
             <Sword className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
             <div>
               <h2 className="font-display text-base font-bold">
-                Equipment Paperdoll (13 Slots) &amp; Active Set Bonuses
+                Equipment Paperdoll (12 Slots) &amp; Active Set Bonuses
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Weapons (2) · Armor (4) · Jewelry (6) · Tool (1) · Tier multipliers &amp; modular Set Bonuses scale power
+                Weapons (2) · Armor (4) · Jewelry (6) · Plus 25-Tool Belt below · Tier multipliers &amp; modular Set Bonuses scale power
               </p>
             </div>
           </div>
@@ -567,52 +565,65 @@ export function InventoryGearView({
               </h3>
             </div>
             <span className="text-[11px] text-[var(--text-secondary)]">
-              2pc/4pc Armor · 2pc/4pc/6pc Jewelry · 1pc 2H / 2pc Weapon · 11pc Skill Hybrid Master
+              2pc/4pc Armor · 2pc/4pc/6pc Jewelry · 1pc 2H / 2pc Weapon · 2/4/6/8/10pc Unified Non-Combat + Tool Belt Synergy
             </span>
           </div>
           {derived.activeSetBonuses.sets.length === 0 ? (
             <p className="text-xs text-[var(--text-secondary)]">
-              No set pieces equipped yet. Craft or loot Class, Subclass, Weapon, or Skill Category
-              set pieces to activate multi-piece bonuses.
+              No set pieces equipped yet. Craft or loot Class, Subclass, Weapon, or Unified
+              Pathfinder Artisan set pieces to activate multi-piece bonuses.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {derived.activeSetBonuses.sets.map((entry) => {
-                const is11PcMaster =
-                  entry.setDef.archetypeTag === 'skill_category_hybrid' &&
-                  entry.activeBonuses.some((b) => b.requiredPieces >= 11);
+                const isUnified = entry.setDef.archetypeTag === 'non_combat_unified';
+                const hasToolBeltMaster = Boolean(
+                  isUnified &&
+                    entry.matchingToolEquipped &&
+                    entry.activeBonuses.some((b) => b.requiresToolBeltSynergy)
+                );
+                const displayTotal = isUnified ? 10 : entry.totalPieces;
                 return (
                   <div
                     key={entry.setId}
                     className={`rounded-xl border p-3 space-y-1.5 ${
-                      is11PcMaster
+                      hasToolBeltMaster
                         ? 'border-emerald-400/60 bg-emerald-500/10'
                         : 'border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-display text-xs font-bold text-[var(--accent-gold)]">
                         {contentRegistry.strings.t(entry.setDef.nameKey)}
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        {is11PcMaster && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isUnified && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300">
+                            All 126 Non-Combat · x{(entry.unifiedScaleMult ?? 1).toFixed(2)}
+                          </span>
+                        )}
+                        {hasToolBeltMaster && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
-                            11pc Master Active
+                            Tool Belt Master ({entry.toolBeltSynergyCount ?? 0} tools · T
+                            {(entry.toolBeltSynergyTierAvg ?? 1).toFixed(1)})
                           </span>
                         )}
                         <span className="text-[11px] font-mono-num px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-bold">
-                          ({entry.effectivePieces}/{entry.totalPieces})
+                          ({entry.effectivePieces}/{displayTotal})
                         </span>
                       </div>
                     </div>
                     <div className="space-y-1">
                       {entry.setDef.bonuses.map((bonus) => {
                         const isActive = entry.activeBonuses.some(
-                          (b) => b.requiredPieces === bonus.requiredPieces
+                          (b) =>
+                            b.requiredPieces === bonus.requiredPieces &&
+                            Boolean(b.requiresToolBeltSynergy) ===
+                              Boolean(bonus.requiresToolBeltSynergy)
                         );
                         return (
                           <div
-                            key={`${entry.setId}-${bonus.requiredPieces}`}
+                            key={`${entry.setId}-${bonus.requiredPieces}-${bonus.requiresToolBeltSynergy ? 'tb' : 'std'}`}
                             className={`text-[11px] ${
                               isActive
                                 ? 'text-emerald-300 font-medium'
@@ -620,7 +631,7 @@ export function InventoryGearView({
                             }`}
                           >
                             <span className="font-mono-num font-bold">
-                              [{bonus.requiredPieces}pc]
+                              [{bonus.requiredPieces}pc{bonus.requiresToolBeltSynergy ? '+Belt' : ''}]
                             </span>{' '}
                             {bonus.description}
                           </div>

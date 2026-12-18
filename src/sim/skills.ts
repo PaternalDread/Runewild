@@ -1,10 +1,12 @@
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
 import type {
   AccountState,
+  AccountStats,
   ActionDef,
   ActionQueueEntry,
   ActionSnapshot,
   CharacterState,
+  CharacterStats,
   ContentId,
   ItemDef,
   ItemInstance,
@@ -13,6 +15,7 @@ import type {
   MasteryDef,
   PassiveDef,
   QueueStopCondition,
+  RecipeDef,
   RngStateTuple,
   SaveState,
   SimEvent,
@@ -31,6 +34,7 @@ import {
   findEquippedToolDef,
   getMilestoneQsBonus,
   getStationQsBonus,
+  getStationSpeedBonusPct,
   getTierRank,
   rollCraftedItemTierFast,
   rollCraftedItemTierWithMaxRank,
@@ -61,7 +65,11 @@ import {
   grantEndgameCurrencyOnDraft,
 } from './endgame';
 import { getSetSkillBonusesForCategory, type SetSkillBonusAggregate } from './equipmentSets';
-import { recordGatherOrCraftStatInPlace } from './stats';
+import {
+  ensureAccountStats,
+  ensureCharacterStats,
+  recordGatherOrCraftStatInPlace,
+} from './stats';
 
 export interface SkillBonusSummary {
   speedPct: number;
@@ -354,6 +362,57 @@ export function consumeInventoryInputsWithMeta(
   maxInputTierRank?: number;
 } {
   if (inputs.length === 0) return { ok: true, avgInputTierRank: 1 };
+
+  // Zero-allocation single-input fast path (covers 90%+ of smelting/refining/processing recipes)
+  if (inputs.length === 1) {
+    const req = inputs[0];
+    if (preferHighestTier) {
+      let bestIdx = -1;
+      let bestRank = -1;
+      for (let i = 0; i < inventory.length; i++) {
+        const inst = inventory[i];
+        if (inst.itemId === req.itemId && inst.quantity > 0) {
+          const rank = getTierRank(inst.tier, registry);
+          if (rank > bestRank) {
+            bestRank = rank;
+            bestIdx = i;
+          }
+        }
+      }
+      if (bestIdx === -1) return { ok: false, avgInputTierRank: 1 };
+      const bestInst = inventory[bestIdx];
+      if (bestInst.quantity >= req.quantity) {
+        bestInst.quantity -= req.quantity;
+        if (bestInst.quantity <= 0) {
+          inventory.splice(bestIdx, 1);
+        }
+        return {
+          ok: true,
+          avgInputTierRank: bestRank,
+          minInputTierRank: bestRank,
+          maxInputTierRank: bestRank,
+        };
+      }
+    } else {
+      for (let i = 0; i < inventory.length; i++) {
+        const inst = inventory[i];
+        if (inst.itemId === req.itemId && inst.quantity >= req.quantity) {
+          const rank = getTierRank(inst.tier, registry);
+          inst.quantity -= req.quantity;
+          if (inst.quantity <= 0) {
+            inventory.splice(i, 1);
+          }
+          return {
+            ok: true,
+            avgInputTierRank: rank,
+            minInputTierRank: rank,
+            maxInputTierRank: rank,
+          };
+        }
+      }
+    }
+  }
+
   if (!hasInventoryInputs(inventory, inputs)) return { ok: false, avgInputTierRank: 1 };
 
   let totalRankWeight = 0;
@@ -733,6 +792,27 @@ export function resolveSnapshotCycle(params: {
   );
 }
 
+function tierIdToSlotIndex(tier: ItemTierId): number {
+  switch (tier) {
+    case 'poor':
+      return 0;
+    case 'common':
+      return 1;
+    case 'uncommon':
+      return 2;
+    case 'rare':
+      return 3;
+    case 'epic':
+      return 4;
+    case 'artifact':
+      return 5;
+    case 'transcendent':
+      return 6;
+    default:
+      return 1;
+  }
+}
+
 export interface SnapshotHotPlan {
   skillDef: SkillDef | undefined;
   skillXpTable: Float64Array | undefined;
@@ -761,10 +841,18 @@ export interface SnapshotHotPlan {
   outputFastStackable: readonly boolean[];
   outputMaxRanks: readonly number[];
   outputInvHint: Int32Array;
+  outputTierInvHint: Int32Array;
   byproductDefs: readonly (ItemDef | undefined)[];
   byproductFastStackable: readonly boolean[];
   byproductInvHint: Int32Array;
+  mechBypItemId: ContentId | undefined;
+  mechBypFastStackable: boolean;
+  mechBypInvHint: number;
   latestActionDef: ActionDef | undefined;
+  latestRecipeDef: RecipeDef | undefined;
+  recipeHasCurrencyCost: boolean;
+  cachedStationTier: number;
+  cachedStationSpeedPct: number;
   cachedLastSpeedPct: number;
   cachedAccountLevel: number;
   cachedWorldTier: number;
@@ -772,7 +860,16 @@ export interface SnapshotHotPlan {
   cachedMetaYieldPct: number;
   cachedMetaXpPct: number;
   cachedMetaQsBonus: number;
+  cachedMilestoneLen: number;
+  cachedMilestoneQsBonus: number;
+  cachedTierQs: number;
+  cachedTierMaxRank: number;
+  cachedTierWeights: Float64Array;
+  cachedTierTotalWeight: number;
+  cachedTierLastIdx: number;
   setSkillBonus: SetSkillBonusAggregate;
+  charStats: CharacterStats;
+  acctStats: AccountStats;
 }
 
 export function buildSnapshotHotPlan(
@@ -811,6 +908,8 @@ export function buildSnapshotHotPlan(
   const outputFastStackable: boolean[] = new Array(outLen);
   const outputMaxRanks: number[] = new Array(outLen);
   const outputInvHint = new Int32Array(outLen);
+  const outputTierInvHint = new Int32Array(outLen * 7);
+  outputTierInvHint.fill(-1);
   for (let i = 0; i < outLen; i++) {
     const outDef = registry.items.get(snapshot.outputs[i].itemId);
     outputDefs[i] = outDef;
@@ -841,6 +940,24 @@ export function buildSnapshotHotPlan(
     byproductInvHint[i] = -1;
   }
 
+  const mechBypItemId = snapshot.mechanicParams?.rareByproductItemId;
+  const mechBypDef = mechBypItemId ? registry.items.get(mechBypItemId) : undefined;
+  const mechBypFastStackable = Boolean(
+    mechBypDef && mechBypDef.stackable && mechBypDef.kind !== 'equipment' && mechBypDef.kind !== 'tool'
+  );
+
+  const latestRecipeDef = snapshot.recipeId ? registry.recipes.get(snapshot.recipeId) : undefined;
+  const recipeHasCurrencyCost = Boolean(
+    latestRecipeDef?.currencyCosts &&
+      Object.values(latestRecipeDef.currencyCosts).some((v) => (v ?? 0) > 0)
+  );
+  const cachedStationTier = latestRecipeDef?.stationReq
+    ? (account.workshopStations[latestRecipeDef.stationReq.stationId] ?? 0)
+    : 0;
+  const cachedStationSpeedPct = latestRecipeDef?.stationReq
+    ? getStationSpeedBonusPct(latestRecipeDef.stationReq.stationId, cachedStationTier, registry)
+    : 0;
+
   return {
     skillDef,
     skillXpTable: skillDef ? getXpCurveTable(skillDef.xpCurve) : undefined,
@@ -869,10 +986,18 @@ export function buildSnapshotHotPlan(
     outputFastStackable,
     outputMaxRanks,
     outputInvHint,
+    outputTierInvHint,
     byproductDefs,
     byproductFastStackable,
     byproductInvHint,
+    mechBypItemId,
+    mechBypFastStackable,
+    mechBypInvHint: -1,
     latestActionDef: snapshot.recipeId ? undefined : registry.actions.get(snapshot.actionId),
+    latestRecipeDef,
+    recipeHasCurrencyCost,
+    cachedStationTier,
+    cachedStationSpeedPct,
     cachedLastSpeedPct: Number.NaN,
     cachedAccountLevel: -1,
     cachedWorldTier: -1,
@@ -880,7 +1005,16 @@ export function buildSnapshotHotPlan(
     cachedMetaYieldPct: 0,
     cachedMetaXpPct: 0,
     cachedMetaQsBonus: 0,
+    cachedMilestoneLen: -1,
+    cachedMilestoneQsBonus: 0,
+    cachedTierQs: Number.NaN,
+    cachedTierMaxRank: -1,
+    cachedTierWeights: new Float64Array(8),
+    cachedTierTotalWeight: 0,
+    cachedTierLastIdx: -1,
     setSkillBonus: getSetSkillBonusesForCategory(character, skillDef?.category, registry),
+    charStats: ensureCharacterStats(character),
+    acctStats: ensureAccountStats(account),
   };
 }
 
@@ -912,6 +1046,17 @@ function resolveCycleOutputsCold(
     const raceLuck = plan
       ? plan.raceLuck
       : (registry.races.get(character.raceId)?.attributeMods.luck ?? 0);
+    let msQsBonus: number;
+    if (plan) {
+      const msLen = account.unlockedMilestoneIds.length;
+      if (msLen !== plan.cachedMilestoneLen) {
+        plan.cachedMilestoneLen = msLen;
+        plan.cachedMilestoneQsBonus = getMilestoneQsBonus(account, registry);
+      }
+      msQsBonus = plan.cachedMilestoneQsBonus;
+    } else {
+      msQsBonus = getMilestoneQsBonus(account, registry);
+    }
     qs =
       computeQualityScoreFast(
         skillLevelNow,
@@ -922,7 +1067,7 @@ function resolveCycleOutputsCold(
         racialQsBonus,
         classQsBonus,
         raceLuck,
-        getMilestoneQsBonus(account, registry),
+        msQsBonus,
         snapshot.avgInputTierRank ?? 1
       ) + mechBonusQs;
   }
@@ -952,15 +1097,74 @@ function resolveCycleOutputsCold(
       let maxAllowedRank: number;
       if (plan) {
         maxAllowedRank = plan.outputMaxRanks[i];
-        outputTier = rollCraftedItemTierWithMaxRank(
-          qs,
-          snapshot.tierRollWeights,
-          maxAllowedRank,
-          rng,
-          plan.tiers,
-          snapshot.minInputTierRank,
-          snapshot.maxInputTierRank
-        );
+        if (snapshot.minInputTierRank === undefined && snapshot.maxInputTierRank === undefined) {
+          const tiers = plan.tiers;
+          const tLen = tiers.length;
+          if (qs !== plan.cachedTierQs || maxAllowedRank !== plan.cachedTierMaxRank) {
+            plan.cachedTierQs = qs;
+            plan.cachedTierMaxRank = maxAllowedRank;
+            let totalWeight = 0;
+            let lastEligibleIdx = -1;
+            const bw = snapshot.tierRollWeights;
+            const cw = plan.cachedTierWeights;
+            for (let t = 0; t < tLen; t++) {
+              const tierDef = tiers[t];
+              if (tierDef.rank > maxAllowedRank) {
+                cw[t] = 0;
+                continue;
+              }
+              const baseW = bw[tierDef.id] ?? 0;
+              if (baseW <= 0) {
+                cw[t] = 0;
+                continue;
+              }
+              const adjW = baseW * (1 + qs * tierDef.shiftCoef);
+              if (adjW > 0) {
+                cw[t] = adjW;
+                totalWeight += adjW;
+                lastEligibleIdx = t;
+              } else {
+                cw[t] = 0;
+              }
+            }
+            plan.cachedTierTotalWeight = totalWeight;
+            plan.cachedTierLastIdx = lastEligibleIdx;
+          }
+          if (plan.cachedTierLastIdx === -1 || plan.cachedTierTotalWeight <= 0) {
+            const fallbackRank = 1 < maxAllowedRank ? 1 : maxAllowedRank;
+            outputTier = tiers[0]?.id ?? 'common';
+            for (let t = 0; t < tLen; t++) {
+              if (tiers[t].rank === fallbackRank) {
+                outputTier = tiers[t].id;
+                break;
+              }
+            }
+          } else {
+            let roll = nextFloatInPlace(rng) * plan.cachedTierTotalWeight;
+            outputTier = tiers[plan.cachedTierLastIdx].id;
+            const cw = plan.cachedTierWeights;
+            for (let t = 0; t < tLen; t++) {
+              const w = cw[t];
+              if (w > 0) {
+                roll -= w;
+                if (roll <= 0) {
+                  outputTier = tiers[t].id;
+                  break;
+                }
+              }
+            }
+          }
+        } else {
+          outputTier = rollCraftedItemTierWithMaxRank(
+            qs,
+            snapshot.tierRollWeights,
+            maxAllowedRank,
+            rng,
+            plan.tiers,
+            snapshot.minInputTierRank,
+            snapshot.maxInputTierRank
+          );
+        }
       } else {
         const matDef = outDef?.materialId ? registry.materials.get(outDef.materialId) : undefined;
         const materialCeiling = matDef?.maxItemTierCeiling ?? 'common';
@@ -1019,7 +1223,19 @@ function resolveCycleOutputsCold(
       craftedEquipmentOrTool = true;
     }
 
-    recordGatherOrCraftStatInPlace(account, character, Boolean(snapshot.recipeId), qty);
+    if (plan) {
+      if (qty > 0) {
+        if (snapshot.recipeId) {
+          plan.charStats.itemsCrafted += qty;
+          plan.acctStats.totalItemsCrafted += qty;
+        } else {
+          plan.charStats.itemsGathered += qty;
+          plan.acctStats.totalItemsGathered += qty;
+        }
+      }
+    } else {
+      recordGatherOrCraftStatInPlace(account, character, Boolean(snapshot.recipeId), qty);
+    }
 
     if (state) {
       let fastMerged = false;
@@ -1030,8 +1246,9 @@ function resolveCycleOutputsCold(
           );
       if (canFastDiscardCheck && isFastStackable) {
         const inv = character.inventory;
+        const tierHintIdx = plan ? i * 7 + tierIdToSlotIndex(outputTier) : -1;
         if (plan) {
-          const hint = plan.outputInvHint[i];
+          const hint = plan.outputTierInvHint[tierHintIdx];
           if (hint >= 0 && hint < inv.length) {
             const hinted = inv[hint];
             if (
@@ -1055,8 +1272,11 @@ function resolveCycleOutputsCold(
               slotItem.quantity + qty <= STACKABLE_MAX_STACK
             ) {
               slotItem.quantity += qty;
-              if (plan && outputTier === 'common') {
-                plan.outputInvHint[i] = k;
+              if (plan) {
+                plan.outputTierInvHint[tierHintIdx] = k;
+                if (outputTier === 'common') {
+                  plan.outputInvHint[i] = k;
+                }
               }
               fastMerged = true;
               break;
@@ -1230,19 +1450,61 @@ function applyMechanicSideEffectsCold(
   state: SaveState | undefined,
   registry: ContentRegistry,
   events: SimEvent[],
-  emitCycleEvents: boolean
+  emitCycleEvents: boolean,
+  plan?: SnapshotHotPlan
 ): void {
   if (mech.bonusByproductItemId) {
     if (state) {
-      routeItemWithSpillover({
-        state,
-        character,
-        spec: { itemId: mech.bonusByproductItemId, tier: 'common', quantity: 1 },
-        source: snapshot.recipeId ? 'craft' : 'skill',
-        registry,
-        events,
-        emitDetailed: emitCycleEvents,
-      });
+      let fastMerged = false;
+      if (
+        plan &&
+        plan.mechBypFastStackable &&
+        plan.mechBypItemId === mech.bonusByproductItemId &&
+        !state.settings.autoDiscardPoorLoot &&
+        !state.settings.autoDiscardCommonLoot
+      ) {
+        const inv = character.inventory;
+        const hint = plan.mechBypInvHint;
+        if (hint >= 0 && hint < inv.length) {
+          const hinted = inv[hint];
+          if (
+            hinted.itemId === mech.bonusByproductItemId &&
+            hinted.tier === 'common' &&
+            !hinted.locked &&
+            hinted.quantity + 1 <= STACKABLE_MAX_STACK
+          ) {
+            hinted.quantity += 1;
+            fastMerged = true;
+          }
+        }
+        if (!fastMerged) {
+          for (let k = inv.length - 1; k >= 0; k--) {
+            const slotItem = inv[k];
+            if (
+              slotItem.itemId === mech.bonusByproductItemId &&
+              slotItem.tier === 'common' &&
+              !slotItem.locked &&
+              slotItem.quantity + 1 <= STACKABLE_MAX_STACK
+            ) {
+              slotItem.quantity += 1;
+              plan.mechBypInvHint = k;
+              fastMerged = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!fastMerged) {
+        routeItemWithSpillover({
+          state,
+          character,
+          spec: { itemId: mech.bonusByproductItemId, tier: 'common', quantity: 1 },
+          source: snapshot.recipeId ? 'craft' : 'skill',
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      }
     } else {
       addItemToInventory(character.inventory, mech.bonusByproductItemId, 1, registry);
     }
@@ -1436,9 +1698,10 @@ export function resolveSnapshotCycleFast(
           plan.cachedToolFailRedPct = 0;
         }
       }
-      toolTier = plan.cachedToolTier;
-      speedPct += plan.cachedToolSpeedPct;
-      failReductionPct += plan.cachedToolFailRedPct;
+      const durMult = curToolInst && (curToolInst.durability ?? 0) <= 0 ? 0.01 : 1;
+      toolTier = plan.cachedToolTier * durMult;
+      speedPct += plan.cachedToolSpeedPct * durMult;
+      failReductionPct += plan.cachedToolFailRedPct * durMult;
     }
 
     const incoming = plan.incomingSynergies;
@@ -1571,7 +1834,8 @@ export function resolveSnapshotCycleFast(
         state,
         registry,
         events,
-        emitCycleEvents
+        emitCycleEvents,
+        plan
       );
     }
 

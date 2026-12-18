@@ -192,6 +192,109 @@ const SIDEBAR_OVERFLOW_ROUTES: {
   { id: 'settings', labelKey: 'ui.nav.settings', icon: SettingsIcon },
 ];
 
+export interface ActiveTaskTrackerInfo {
+  headerLabel: string;
+  mobileTag: string;
+  detailText: string;
+  canCancel: boolean;
+  cancelLabel: string;
+  mobileCancelLabel: string;
+  cancelIntent: GameIntent | null;
+}
+
+export function getActiveTaskTrackerInfo(char: CharacterState): ActiveTaskTrackerInfo {
+  if (char.partyPaused) {
+    return {
+      headerLabel: 'Party Combat (Paused)',
+      mobileTag: 'Party',
+      detailText: 'Fighting alongside active party leader (passives running)',
+      canCancel: false,
+      cancelLabel: '',
+      mobileCancelLabel: '',
+      cancelIntent: null,
+    };
+  }
+
+  const kind = char.activeTask.kind;
+  if (kind === 'idle') {
+    return {
+      headerLabel: 'Status: Idle',
+      mobileTag: 'Idle',
+      detailText: 'Idle — choose a skill, craft, or fight',
+      canCancel: false,
+      cancelLabel: '',
+      mobileCancelLabel: '',
+      cancelIntent: null,
+    };
+  }
+
+  if (kind === 'combat' || kind === 'dungeon') {
+    const cs = char.combatState;
+    const isInf = Boolean(cs?.infiniteDungeonRun);
+    const isParty = Boolean(cs?.partyMembers && cs.partyMembers.length > 0);
+    const headerLabel =
+      kind === 'dungeon'
+        ? isInf
+          ? `Infinite Dungeon F${cs?.infiniteDungeonRun?.floor ?? 1}`
+          : 'Active Dungeon'
+        : isParty
+          ? 'Active Party Combat'
+          : 'Active Combat';
+    const detailText = cs
+      ? `${contentRegistry.strings.t(
+          contentRegistry.enemies.get(cs.enemyId)?.nameKey ?? cs.enemyId
+        )} (${cs.enemyHp}/${cs.enemyMaxHp} HP)`
+      : (char.activeTask.label ?? char.activeTask.targetId ?? 'In Combat');
+    return {
+      headerLabel,
+      mobileTag: kind === 'dungeon' ? 'Dungeon' : 'Combat',
+      detailText,
+      canCancel: true,
+      cancelLabel: kind === 'dungeon' ? 'Flee Dungeon' : 'Flee Combat',
+      mobileCancelLabel: 'Flee',
+      cancelIntent: { type: 'FLEE_COMBAT' },
+    };
+  }
+
+  if (kind === 'craft') {
+    const recDef = char.activeTask.targetId
+      ? contentRegistry.recipes.get(char.activeTask.targetId)
+      : undefined;
+    const detailText =
+      (recDef ? contentRegistry.strings.t(recDef.nameKey) : undefined) ??
+      char.activeTask.label ??
+      char.activeTask.targetId ??
+      'Crafting';
+    return {
+      headerLabel: 'Active: Craft',
+      mobileTag: 'Craft',
+      detailText,
+      canCancel: true,
+      cancelLabel: 'Stop Craft',
+      mobileCancelLabel: 'Stop',
+      cancelIntent: { type: 'STOP_ACTIVE_TASK' },
+    };
+  }
+
+  const actDef = char.activeTask.targetId
+    ? contentRegistry.actions.get(char.activeTask.targetId)
+    : undefined;
+  const detailText =
+    (actDef ? contentRegistry.strings.t(actDef.nameKey) : undefined) ??
+    char.activeTask.label ??
+    char.activeTask.targetId ??
+    'Training Skill';
+  return {
+    headerLabel: 'Active: Skill',
+    mobileTag: 'Skill',
+    detailText,
+    canCancel: true,
+    cancelLabel: 'Stop Skill',
+    mobileCancelLabel: 'Stop',
+    cancelIntent: { type: 'STOP_ACTIVE_TASK' },
+  };
+}
+
 export default function App() {
   const initialBootRef = useRef<InitialBootResult | null>(null);
   if (initialBootRef.current === null) {
@@ -960,54 +1063,40 @@ export default function App() {
               </div>
             </div>
 
-            {/* Persistent Active Task / Combat Status Tracker with Stop/Flee (8A) */}
-            <div
-              data-testid="sidebar-active-task-tracker"
-              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 text-xs space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-                  {activeChar.activeTask.kind === 'idle'
-                    ? 'Status: Idle'
-                    : activeChar.activeTask.kind === 'combat' ||
-                        activeChar.activeTask.kind === 'dungeon'
-                      ? 'Active Combat'
-                      : `Active: ${activeChar.activeTask.kind}`}
-                </span>
-                <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
-                  Passives: {activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
-                  {activeChar.unlockedPassiveSlotCount}
-                </span>
-              </div>
-              <div className="text-[11px] font-semibold truncate">
-                {activeChar.activeTask.kind === 'idle'
-                  ? 'Idle — choose a skill, craft, or fight'
-                  : activeChar.combatState
-                    ? `${contentRegistry.strings.t(
-                        contentRegistry.enemies.get(activeChar.combatState.enemyId)?.nameKey ??
-                          activeChar.combatState.enemyId
-                      )} (${activeChar.combatState.enemyHp}/${activeChar.combatState.enemyMaxHp} HP)`
-                    : (activeChar.activeTask.label ?? activeChar.activeTask.targetId ?? activeChar.activeTask.kind)}
-              </div>
-              {activeChar.activeTask.kind !== 'idle' && (
-                <div className="flex items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const inCombat =
-                        activeChar.activeTask.kind === 'combat' ||
-                        activeChar.activeTask.kind === 'dungeon' ||
-                        Boolean(activeChar.combatState);
-                      sendIntent(inCombat ? { type: 'FLEE_COMBAT' } : { type: 'STOP_ACTIVE_TASK' });
-                    }}
-                    className="flex-1 min-h-[28px] px-2 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-rose-500/25"
-                  >
-                    <Square className="h-3 w-3" />
-                    {activeChar.combatState ? 'Flee Combat' : 'Stop Task'}
-                  </button>
+            {/* Persistent Active Task / Combat Status Tracker with Context-Aware Stop/Flee */}
+            {(() => {
+              const tracker = getActiveTaskTrackerInfo(activeChar);
+              return (
+                <div
+                  data-testid="sidebar-active-task-tracker"
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                      {tracker.headerLabel}
+                    </span>
+                    <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                      Passives: {activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
+                      {activeChar.unlockedPassiveSlotCount}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-semibold truncate">{tracker.detailText}</div>
+                  {tracker.canCancel && tracker.cancelIntent && (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="sidebar-active-task-cancel-btn"
+                        onClick={() => sendIntent(tracker.cancelIntent!)}
+                        className="flex-1 min-h-[28px] px-2 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-rose-500/25"
+                      >
+                        <Square className="h-3 w-3" />
+                        {tracker.cancelLabel}
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
 
           {/* Primary Tabs */}
@@ -1206,35 +1295,33 @@ export default function App() {
               </button>
             )}
 
-            {/* Compact Mobile Persistent Active Task / Combat Strip (8A) */}
-            {activeChar.activeTask.kind !== 'idle' && (
-              <div className="lg:hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent-gold)] mr-1.5">
-                    {activeChar.combatState ? 'Combat' : activeChar.activeTask.kind}
-                  </span>
-                  <span className="font-semibold truncate">
-                    {activeChar.combatState
-                      ? `${contentRegistry.strings.t(
-                          contentRegistry.enemies.get(activeChar.combatState.enemyId)?.nameKey ??
-                            activeChar.combatState.enemyId
-                        )} (${activeChar.combatState.enemyHp}/${activeChar.combatState.enemyMaxHp} HP)`
-                      : (activeChar.activeTask.label ?? activeChar.activeTask.targetId)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    sendIntent(
-                      activeChar.combatState ? { type: 'FLEE_COMBAT' } : { type: 'STOP_ACTIVE_TASK' }
-                    )
-                  }
-                  className="min-h-[30px] px-2.5 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold shrink-0"
-                >
-                  {activeChar.combatState ? 'Flee' : 'Stop'}
-                </button>
-              </div>
-            )}
+            {/* Compact Mobile Persistent Active Task / Combat Strip */}
+            {(activeChar.activeTask.kind !== 'idle' || activeChar.partyPaused) &&
+              (() => {
+                const tracker = getActiveTaskTrackerInfo(activeChar);
+                return (
+                  <div
+                    data-testid="mobile-active-task-strip"
+                    className="lg:hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent-gold)] mr-1.5">
+                        {tracker.mobileTag}
+                      </span>
+                      <span className="font-semibold truncate">{tracker.detailText}</span>
+                    </div>
+                    {tracker.canCancel && tracker.cancelIntent && (
+                      <button
+                        type="button"
+                        onClick={() => sendIntent(tracker.cancelIntent!)}
+                        className="min-h-[30px] px-2.5 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold shrink-0"
+                      >
+                        {tracker.mobileCancelLabel}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
             {/* Compact Objective Strip */}
             {trackedQuest.quest && (

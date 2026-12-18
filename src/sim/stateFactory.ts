@@ -12,7 +12,7 @@ import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.8.0';
+export const CURRENT_CONTENT_VERSION = '0.9.0';
 
 export interface InitialSaveOptions {
   seed?: number;

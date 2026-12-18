@@ -154,7 +154,7 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     expect(failBaseSwitch.state.characters[failBaseSwitch.state.activeCharacterId].classId).toBe(cls.id);
   });
 
-  it('supports 13 canonical equipment slots, 2H weapon exclusion, dual rings/earrings, dedicated tool slot precedence, and zero-loss 0.6.0-final -> 0.7.0-final migration', () => {
+  it('supports 12 canonical equipment slots + Tool Belt, 2H weapon exclusion, dual rings/earrings, and zero-loss 0.6.0-final -> 0.9.0 migration', () => {
     expect(CANONICAL_EQUIP_SLOTS).toEqual([
       'main_hand',
       'off_hand',
@@ -168,7 +168,6 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
       'earring_2',
       'necklace',
       'belt',
-      'tool',
     ]);
 
     // Build a synthetic 0.6.0-final legacy save with old 10-slot keys (weapon, offhand, hands, ring, amulet, talisman)
@@ -252,14 +251,10 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     expect(state.characters[state.activeCharacterId].equipment.ring_1?.instanceId).toBe('leg_r');
     expect(state.characters[state.activeCharacterId].equipment.ring_2?.instanceId).toBe(ring2Inst.instanceId);
 
-    // Dedicated `tool` slot takes precedence over `toolBelt`
+    // Tool Belt equips pickaxes cleanly without occupying combat gear slots
     const pickaxeToolDef = contentRegistry.tools
       .all()
-      .find((t) => {
-        if (t.toolType !== 'pickaxe') return false;
-        const it = contentRegistry.items.get(t.itemId);
-        return Boolean(it?.setId);
-      })!;
+      .find((t) => t.toolType === 'pickaxe' && t.tier >= 5)!;
     expect(pickaxeToolDef).toBeDefined();
     state = dispatchIntent(
       state,
@@ -271,55 +266,68 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     )!;
     state = dispatchIntent(
       state,
-      { type: 'EQUIP_ITEM', instanceId: toolInst.instanceId },
+      { type: 'EQUIP_TOOL', instanceId: toolInst.instanceId },
       contentRegistry
     ).state;
     const equippedChar = state.characters[state.activeCharacterId];
-    expect(equippedChar.equipment.tool?.instanceId).toBe(toolInst.instanceId);
+    expect(equippedChar.toolBelt.pickaxe?.instanceId).toBe(toolInst.instanceId);
     const resolvedTool = findEquippedTool(equippedChar, 'pickaxe', contentRegistry);
     expect(resolvedTool?.instance.instanceId).toBe(toolInst.instanceId);
   });
 
-  it('ships all 113 Equipment Sets with exact category counts and evaluates 1pc 2H, 2pc Paired, 2/4pc Armor, 2/4/6pc Jewelry, Subclass Ability Boosts, and 11pc Skill Hybrid Master Bonuses', () => {
+  it('ships 93 active Equipment Sets (92 Combat/Generic + 1 Unified Non-Combat) and evaluates 1pc 2H, 2pc Paired, 2/4pc Armor, 2/4/6pc Jewelry, Subclass Ability Boosts, and 10pc Unified + Tool Belt Master Synergy', () => {
     const sets = contentRegistry.sets.all();
-    expect(sets.length).toBe(113);
+    expect(sets.length).toBe(93);
 
     const byArchetype = sets.reduce<Record<string, number>>((acc, s) => {
       acc[s.archetypeTag] = (acc[s.archetypeTag] ?? 0) + 1;
       return acc;
     }, {});
-    // 40 Base Class (20 armor_4pc + 20 jewelry_6pc) + 20 Subclass Armor + 12 Weapon Archetype (weapon_2h + weapon_pair) + 21 Skill Hybrid + 20 Generic Filler = 113
+    // 40 Base Class (20 armor_4pc + 20 jewelry_6pc) + 20 Subclass Armor + 12 Weapon Archetype (weapon_2h + weapon_pair) + 1 Unified Non-Combat + 20 Generic Filler = 93
     expect((byArchetype.armor_4pc ?? 0) + (byArchetype.jewelry_6pc ?? 0)).toBe(40);
     expect(byArchetype.subclass_armor).toBe(20);
     expect((byArchetype.weapon_2h ?? 0) + (byArchetype.weapon_pair ?? 0)).toBe(12);
-    expect(byArchetype.skill_category_hybrid).toBe(21);
+    expect(byArchetype.non_combat_unified).toBe(1);
     expect(byArchetype.generic_filler).toBe(20);
 
-    // 1. Test 11pc Skill Category Hybrid Set + Matching Tool Master Bonus
-    const skillHybridSet = sets.find((s) => s.archetypeTag === 'skill_category_hybrid')!;
-    expect(skillHybridSet.matchingToolTypes?.length).toBeGreaterThan(0);
-    // pieceItemIds includes 4 armor + 6 jewelry + 1 paired tool = 11 items
-    expect(skillHybridSet.pieceItemIds.length).toBe(11);
+    // 1. Test 10pc Unified Non-Combat Pathfinder Set + Tool Belt Master Synergy
+    const unifiedSet = sets.find((s) => s.archetypeTag === 'non_combat_unified')!;
+    expect(unifiedSet.appliesToAllNonCombat).toBe(true);
+    // pieceItemIds includes 10 non-weapon slots x T1-T12 = 120 craftable/droppable items
+    expect(unifiedSet.pieceItemIds.length).toBe(120);
 
-    const spawnRes = dispatchIntent(
+    let spawnState = dispatchIntent(
       createInitialSaveState({ seed: 7004, skipFirstRunModal: true }),
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: skillHybridSet.id, tier: 'artifact', autoEquip: true },
+      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: unifiedSet.id, tier: 'artifact', autoEquip: true },
       contentRegistry
+    ).state;
+    spawnState = dispatchIntent(
+      spawnState,
+      { type: 'DEV_SPAWN_ITEM', itemId: 'item_t12_tool_pickaxe_t12', tier: 'artifact', quantity: 1 },
+      contentRegistry
+    ).state;
+    const beltTool = spawnState.characters[spawnState.activeCharacterId].inventory.find(
+      (i) => i.itemId === 'item_t12_tool_pickaxe_t12'
+    )!;
+    spawnState = dispatchIntent(
+      spawnState,
+      { type: 'EQUIP_TOOL', instanceId: beltTool.instanceId },
+      contentRegistry
+    ).state;
+    const charHybrid = spawnState.characters[spawnState.activeCharacterId];
+    const hybridSummary = calculateActiveSetBonuses(
+      charHybrid.equipment,
+      contentRegistry,
+      charHybrid.toolBelt
     );
-    const charHybrid = spawnRes.state.characters[spawnRes.state.activeCharacterId];
-    const hybridSummary = calculateActiveSetBonuses(charHybrid.equipment, contentRegistry);
-    const activeHybrid = hybridSummary.sets.find((s) => s.setId === skillHybridSet.id)!;
+    const activeHybrid = hybridSummary.sets.find((s) => s.setId === unifiedSet.id)!;
     expect(activeHybrid).toBeDefined();
     expect(activeHybrid.matchingToolEquipped).toBe(true);
-    expect(activeHybrid.effectivePieces).toBe(11);
-    expect(activeHybrid.activeBonuses.some((b) => b.requiredPieces === 11)).toBe(true);
+    expect(activeHybrid.effectivePieces).toBe(10);
+    expect(activeHybrid.activeBonuses.some((b) => b.requiresToolBeltSynergy)).toBe(true);
 
-    // Verify category skill bonus aggregates cleanly
-    const catBonus = getSetSkillBonusesForCategory(
-      charHybrid,
-      skillHybridSet.skillCategory ?? 'gathering',
-      contentRegistry
-    );
+    // Verify category skill bonus aggregates cleanly across non-combat skills
+    const catBonus = getSetSkillBonusesForCategory(charHybrid, 'gathering', contentRegistry);
     expect(catBonus.speedPct + catBonus.yieldPct + catBonus.qsBonus + catBonus.doubleCraftPct).toBeGreaterThan(0);
 
     // 2. Test Subclass Armor Set -> Subclass Ability Boost
@@ -558,24 +566,24 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     expect(state.overflowStash.length).toBe(0);
   });
 
-  it('passes Content Linter with 0 errors/0 DAG cycles, keeps id-manifest.lock.json strictly append-only with all 113 sets, and runs 48h offline catch-up < 500ms with save < 2MB', () => {
+  it('passes Content Linter with 0 errors/0 DAG cycles, keeps id-manifest.lock.json strictly append-only with all active sets, and runs 48h offline catch-up < 500ms with save < 2MB', () => {
     const lint = lintContentBundle(SHIPPED_CONTENT_BUNDLE);
     expect(lint.ok).toBe(true);
     expect(lint.issues).toEqual([]);
-    expect(contentRegistry.sets.all().length).toBe(113);
+    expect(contentRegistry.sets.all().length).toBe(93);
 
     const manifestSets = (manifestLock.shippedIds as Record<string, string[]>).equipmentSets ?? [];
-    expect(manifestSets.length).toBe(113);
+    expect(manifestSets.length).toBeGreaterThanOrEqual(114);
     for (const s of SHIPPED_CONTENT_BUNDLE.equipmentSets ?? []) {
       expect(manifestSets).toContain(s.id);
     }
 
-    // 48h offline catch-up benchmark with full 11pc Skill Hybrid Set active
+    // 48h offline catch-up benchmark with full 10pc Unified Non-Combat Pathfinder Set active
     let state = createInitialSaveState({ seed: 7009, skipFirstRunModal: true });
-    const hybridSet = contentRegistry.sets.all().find((s) => s.archetypeTag === 'skill_category_hybrid')!;
+    const unifiedSet = contentRegistry.sets.all().find((s) => s.archetypeTag === 'non_combat_unified')!;
     state = dispatchIntent(
       state,
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: hybridSet.id, tier: 'artifact', autoEquip: true },
+      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: unifiedSet.id, tier: 'artifact', autoEquip: true },
       contentRegistry
     ).state;
     state = dispatchIntent(

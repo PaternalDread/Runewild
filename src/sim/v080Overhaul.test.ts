@@ -561,7 +561,6 @@ describe('v0.8.0 QA, Balance & UX Overhaul — Simulation Regression Suite', () 
     expect(migRes.state).toBeDefined();
     const migrated = migRes.state!;
     expect(migrated.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(migrated.contentVersion).toBe('0.8.0');
     expect(migrated.account.highestWorldTierUnlocked).toBe(10);
     expect(migrated.account.activeWorldTier).toBe(10);
     expect(migrated.account.stats).toBeDefined();

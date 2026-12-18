@@ -2,6 +2,7 @@ import type { RecipeDef } from '../../types/schema';
 import { MEGA_BATCH_1_RECIPES } from './megaBatch1Recipes';
 import { MEGA_BATCH_2_RECIPES } from './megaBatch2Recipes';
 import { PART3B_RECIPES } from '../endgame';
+import { T12_RECIPES } from '../ladders/t12Ladders';
 import { SET_RECIPES } from '../sets';
 
 const BASE_TIER_WEIGHTS = {
@@ -586,5 +587,6 @@ export const RECIPES: RecipeDef[] = [
   ...MEGA_BATCH_1_RECIPES,
   ...MEGA_BATCH_2_RECIPES,
   ...PART3B_RECIPES,
+  ...T12_RECIPES,
   ...SET_RECIPES,
 ];

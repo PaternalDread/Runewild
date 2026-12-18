@@ -1,4 +1,4 @@
-// Pure, deterministic Unified 13-Slot Equipment & Set Bonus Engine (v0.7.0).
+// Pure, deterministic Unified 12-Slot Equipment, Non-Combat Gear & Tool Belt Synergy Engine (v0.9.0).
 // Zero React/DOM/window/Date/Math.random usage.
 
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
@@ -26,7 +26,15 @@ export const CANONICAL_EQUIP_SLOTS: readonly EquipSlotId[] = [
   'earring_2',
   'necklace',
   'belt',
-  'tool',
+];
+
+export const NON_COMBAT_SKILL_CATEGORIES: readonly SkillCategory[] = [
+  'gathering',
+  'processing',
+  'magic',
+  'rogue',
+  'social',
+  'support',
 ];
 
 export interface ActiveSetEntry {
@@ -36,6 +44,9 @@ export interface ActiveSetEntry {
   totalPieces: number;
   matchingToolEquipped: boolean;
   effectivePieces: number;
+  toolBeltSynergyCount: number;
+  toolBeltSynergyTierAvg: number;
+  unifiedScaleMult: number;
   activeBonuses: EquipmentSetBonusDef[];
   nextThreshold?: number;
 }
@@ -48,6 +59,7 @@ export interface SetSkillBonusAggregate {
   doubleCraftPct: number;
   failReductionPct: number;
   masteryXpPct: number;
+  offlineEfficiencyPct: number;
 }
 
 export interface SubclassAbilityBoostAggregate {
@@ -74,9 +86,20 @@ export interface ActiveSetBonusSummary {
     allDamagePct: number;
   };
   globalSkillBonus: SetSkillBonusAggregate;
+  nonCombatSkillBonus: SetSkillBonusAggregate;
   skillBonusByCategory: Partial<Record<SkillCategory, SetSkillBonusAggregate>>;
   subclassAbilityBoosts: Record<ContentId, SubclassAbilityBoostAggregate>;
 }
+
+const RARITY_SCALE_BY_TIER: Record<string, number> = {
+  poor: 0.85,
+  common: 1.0,
+  uncommon: 1.15,
+  rare: 1.32,
+  epic: 1.55,
+  artifact: 1.85,
+  transcendent: 2.25,
+};
 
 function createEmptySkillAgg(): SetSkillBonusAggregate {
   return {
@@ -87,6 +110,7 @@ function createEmptySkillAgg(): SetSkillBonusAggregate {
     doubleCraftPct: 0,
     failReductionPct: 0,
     masteryXpPct: 0,
+    offlineEfficiencyPct: 0,
   };
 }
 
@@ -120,6 +144,9 @@ function applySkillModifier(
     case 'masteryXpPct':
       agg.masteryXpPct += value;
       return true;
+    case 'offlineEfficiencyPct':
+      agg.offlineEfficiencyPct += value;
+      return true;
     default:
       return false;
   }
@@ -136,10 +163,62 @@ function isInstanceFunctional(inst: ItemInstance | null | undefined, itemDef?: I
   return true;
 }
 
+const toolByItemIdCache = new WeakMap<ContentRegistry, Map<ContentId, number>>();
+
+function getToolTierByItemId(registry: ContentRegistry, itemId: ContentId): number {
+  let map = toolByItemIdCache.get(registry);
+  if (!map) {
+    map = new Map();
+    const tools = registry.tools.all();
+    for (let i = 0; i < tools.length; i++) {
+      map.set(tools[i].itemId, tools[i].tier);
+    }
+    toolByItemIdCache.set(registry, map);
+  }
+  return map.get(itemId) ?? 1;
+}
+
 /**
- * Pure, deterministic set bonus evaluation across all 13 equipment slots (+ optional toolBelt fallback).
- * Zero hardcoded set IDs: all breakpoints (1pc 2H, 2pc Weapon Pair, 2/4pc Armor, 2/4/6pc Jewelry,
- * 2/4/6/10/11pc Skill Category Hybrid + Matching Tool) are evaluated purely from EquipmentSetDef metadata.
+ * Evaluates functional tools in the 25-tool Tool Belt for Unified Non-Combat Set Synergy.
+ * Tools act as conceptual Main/Off-Hand pieces completing/empowering the Master set bonus
+ * without occupying combat main_hand / off_hand slots.
+ */
+function evaluateToolBeltSynergy(
+  toolBelt: Record<string, ItemInstance | null> | undefined,
+  registry: ContentRegistry
+): { count: number; avgTier: number; synergyMult: number } {
+  if (!toolBelt) return { count: 0, avgTier: 0, synergyMult: 1 };
+  let count = 0;
+  let tierSum = 0;
+  let raritySum = 0;
+  const keys = Object.keys(toolBelt);
+  for (let i = 0; i < keys.length; i++) {
+    const inst = toolBelt[keys[i]];
+    if (!inst) continue;
+    const def = registry.items.get(inst.itemId);
+    if (!isInstanceFunctional(inst, def)) continue;
+    count += 1;
+    tierSum += getToolTierByItemId(registry, inst.itemId);
+    raritySum += RARITY_SCALE_BY_TIER[inst.tier] ?? 1.0;
+  }
+  if (count === 0) return { count: 0, avgTier: 0, synergyMult: 1 };
+  const avgTier = tierSum / count;
+  const avgRarity = raritySum / count;
+  // Tool Belt Synergy scaling: 1.0 + up to +0.55 from tool tier (T1..T12) + up to +0.35 from rarity + up to +0.25 from belt breadth
+  const tierFactor = ((Math.min(12, Math.max(1, avgTier)) - 1) / 11) * 0.55;
+  const rarityFactor = Math.max(0, avgRarity - 1) * 0.28;
+  const breadthFactor = Math.min(1, count / 10) * 0.25;
+  return {
+    count,
+    avgTier: Math.round(avgTier * 100) / 100,
+    synergyMult: Math.round((1 + tierFactor + rarityFactor + breadthFactor) * 1000) / 1000,
+  };
+}
+
+/**
+ * Pure, deterministic set bonus evaluation across all 12 canonical equipment slots + 25-tool Tool Belt.
+ * Zero hardcoded set IDs: evaluates 1pc 2H, 2pc Weapon Pair, 2/4pc Armor, 2/4/6pc Jewelry,
+ * Subclass Ability Boosts, and 2/4/6/8/10pc Unified All-Around Non-Combat Gear + Tool Belt Master Synergy.
  */
 export function calculateActiveSetBonuses(
   equippedGear: Partial<Record<EquipSlotId | string, ItemInstance | null>>,
@@ -164,6 +243,7 @@ export function calculateActiveSetBonuses(
       allDamagePct: 0,
     },
     globalSkillBonus: createEmptySkillAgg(),
+    nonCombatSkillBonus: createEmptySkillAgg(),
     skillBonusByCategory: {},
     subclassAbilityBoosts: {},
   };
@@ -172,21 +252,10 @@ export function calculateActiveSetBonuses(
     return summary;
   }
 
-  // Track equipped non-broken item counts per setId and distinct slots
+  // Track equipped non-broken item counts & scaling metadata per setId
   const countBySet = new Map<ContentId, number>();
-  const toolPieceEquippedBySet = new Set<ContentId>();
-  let equippedToolType: string | undefined;
-
-  const toolSlotInst = equippedGear.tool;
-  if (toolSlotInst && isInstanceFunctional(toolSlotInst, registry.items.get(toolSlotInst.itemId))) {
-    const tools = registry.tools.all();
-    for (let i = 0; i < tools.length; i++) {
-      if (tools[i].itemId === toolSlotInst.itemId) {
-        equippedToolType = tools[i].toolType;
-        break;
-      }
-    }
-  }
+  const tierScaleSumBySet = new Map<ContentId, number>();
+  const rarityScaleSumBySet = new Map<ContentId, number>();
 
   for (let i = 0; i < CANONICAL_EQUIP_SLOTS.length; i++) {
     const slot = CANONICAL_EQUIP_SLOTS[i];
@@ -196,125 +265,154 @@ export function calculateActiveSetBonuses(
     if (!itemDef || !itemDef.setId) continue;
     if (!isInstanceFunctional(inst, itemDef)) continue;
 
-    // For weapon_2h sets, ensure the 2H weapon is equipped in main_hand
     const setDef = registry.sets.get(itemDef.setId);
     if (!setDef || setDef.isGenericFiller || setDef.bonuses.length === 0) continue;
 
     if (setDef.archetypeTag === 'weapon_2h') {
       if (slot !== 'main_hand' || !itemDef.isTwoHanded) continue;
     }
-    if (slot === 'tool') {
-      toolPieceEquippedBySet.add(setDef.id);
+
+    // Unified Non-Combat Gear uses the 10 non-weapon slots (leaving main_hand/off_hand free for combat weapons)
+    if (setDef.archetypeTag === 'non_combat_unified' && (slot === 'main_hand' || slot === 'off_hand')) {
+      continue;
     }
+
     countBySet.set(setDef.id, (countBySet.get(setDef.id) ?? 0) + 1);
+    if (setDef.archetypeTag === 'non_combat_unified') {
+      const matTier = itemDef.materialId
+        ? (registry.materials.get(itemDef.materialId)?.tierIndex ?? itemDef.progressionBand ?? 1)
+        : (itemDef.progressionBand ?? 1);
+      // T1 = 1.0 -> T12 = 2.65 linear-smooth progression
+      const matScale = 1 + ((Math.min(12, Math.max(1, matTier)) - 1) / 11) * 1.65;
+      const rarScale = RARITY_SCALE_BY_TIER[inst.tier] ?? 1.0;
+      tierScaleSumBySet.set(setDef.id, (tierScaleSumBySet.get(setDef.id) ?? 0) + matScale);
+      rarityScaleSumBySet.set(setDef.id, (rarityScaleSumBySet.get(setDef.id) ?? 0) + rarScale);
+    }
   }
 
   if (countBySet.size === 0) {
     return summary;
   }
 
+  const toolBeltInfo = evaluateToolBeltSynergy(toolBelt, registry);
   const sortedSetIds = [...countBySet.keys()].sort();
+
   for (let sIdx = 0; sIdx < sortedSetIds.length; sIdx++) {
     const setId = sortedSetIds[sIdx];
     const setDef = registry.sets.get(setId);
     if (!setDef || setDef.isGenericFiller) continue;
 
     const equippedPieces = countBySet.get(setId) ?? 0;
+    const isUnifiedNonCombat =
+      setDef.archetypeTag === 'non_combat_unified' || Boolean(setDef.appliesToAllNonCombat);
 
-    // Determine whether a matching tool is equipped (either directly as part of the set in `tool` slot,
-    // or matching setDef.matchingToolTypes in `equipment.tool` or `toolBelt`)
-    let matchingToolEquipped = toolPieceEquippedBySet.has(setId);
-    if (!matchingToolEquipped && setDef.matchingToolTypes && setDef.matchingToolTypes.length > 0) {
-      if (equippedToolType && setDef.matchingToolTypes.includes(equippedToolType)) {
-        matchingToolEquipped = true;
-      } else if (toolBelt) {
-        for (let t = 0; t < setDef.matchingToolTypes.length; t++) {
-          const beltInst = toolBelt[setDef.matchingToolTypes[t]];
-          if (beltInst && isInstanceFunctional(beltInst)) {
-            matchingToolEquipped = true;
-            break;
-          }
+    // For unified non-combat gear, ANY functional tool in the 25-tool Tool Belt provides Tool Belt Synergy
+    let matchingToolEquipped = false;
+    if (isUnifiedNonCombat) {
+      matchingToolEquipped = toolBeltInfo.count > 0;
+    } else if (setDef.matchingToolTypes && setDef.matchingToolTypes.length > 0 && toolBelt) {
+      for (let t = 0; t < setDef.matchingToolTypes.length; t++) {
+        const beltInst = toolBelt[setDef.matchingToolTypes[t]];
+        if (beltInst && isInstanceFunctional(beltInst)) {
+          matchingToolEquipped = true;
+          break;
         }
       }
     }
 
-    // If a hybrid set has 10 armor+jewelry pieces and a matching tool from toolBelt (not already counted via tool slot),
-    // count it toward the 11pc Hybrid Master breakpoint.
-    const effectivePieces =
-      setDef.archetypeTag === 'skill_category_hybrid' &&
-      matchingToolEquipped &&
-      !toolPieceEquippedBySet.has(setId)
-        ? equippedPieces + 1
-        : equippedPieces;
+    const avgMatScale =
+      isUnifiedNonCombat && equippedPieces > 0
+        ? (tierScaleSumBySet.get(setId) ?? equippedPieces) / equippedPieces
+        : 1;
+    const avgRarScale =
+      isUnifiedNonCombat && equippedPieces > 0
+        ? (rarityScaleSumBySet.get(setId) ?? equippedPieces) / equippedPieces
+        : 1;
+    const unifiedScaleMult = isUnifiedNonCombat
+      ? Math.round(avgMatScale * avgRarScale * 1000) / 1000
+      : 1;
 
+    const effectivePieces = equippedPieces;
     const activeBonuses: EquipmentSetBonusDef[] = [];
     let nextThreshold: number | undefined;
 
     for (let b = 0; b < setDef.bonuses.length; b++) {
       const bonus = setDef.bonuses[b];
       const meetsCount = effectivePieces >= bonus.requiredPieces;
-      const meetsTool = !bonus.requiresMatchingTool || matchingToolEquipped;
+      const needsTool = Boolean(bonus.requiresMatchingTool || bonus.requiresToolBeltSynergy);
+      const meetsTool = !needsTool || matchingToolEquipped;
       if (meetsCount && meetsTool) {
         activeBonuses.push(bonus);
 
-        // Apply stat modifiers
+        const bonusMult = isUnifiedNonCombat
+          ? needsTool
+            ? unifiedScaleMult * toolBeltInfo.synergyMult
+            : unifiedScaleMult
+          : 1;
+
         const mods = bonus.modifiers;
         for (let m = 0; m < mods.length; m++) {
           const mod = mods[m];
           if (mod.op !== 'add') continue;
+          const scaledVal =
+            bonusMult === 1 ? mod.value : Math.round(mod.value * bonusMult * 100) / 100;
 
-          // Route skill modifiers to the set's skillCategory (if scoped) or globalSkillBonus
-          const targetSkillAgg = setDef.skillCategory
-            ? (summary.skillBonusByCategory[setDef.skillCategory] ??= createEmptySkillAgg())
-            : summary.globalSkillBonus;
-          if (applySkillModifier(targetSkillAgg, mod.stat, mod.value)) {
-            continue;
+          if (isUnifiedNonCombat) {
+            if (applySkillModifier(summary.nonCombatSkillBonus, mod.stat, scaledVal)) {
+              continue;
+            }
+          } else {
+            const targetSkillAgg = setDef.skillCategory
+              ? (summary.skillBonusByCategory[setDef.skillCategory] ??= createEmptySkillAgg())
+              : summary.globalSkillBonus;
+            if (applySkillModifier(targetSkillAgg, mod.stat, scaledVal)) {
+              continue;
+            }
           }
 
           switch (mod.stat) {
             case 'attack':
-              summary.combatStats.attack += mod.value;
+              summary.combatStats.attack += scaledVal;
               break;
             case 'strength':
-              summary.combatStats.strength += mod.value;
+              summary.combatStats.strength += scaledVal;
               break;
             case 'defense':
-              summary.combatStats.defense += mod.value;
+              summary.combatStats.defense += scaledVal;
               break;
             case 'armor':
-              summary.combatStats.armor += mod.value;
+              summary.combatStats.armor += scaledVal;
               break;
             case 'magicPower':
-              summary.combatStats.magicPower += mod.value;
+              summary.combatStats.magicPower += scaledVal;
               break;
             case 'maxHp':
-              summary.combatStats.maxHp += mod.value;
+              summary.combatStats.maxHp += scaledVal;
               break;
             case 'luck':
-              summary.combatStats.luck += mod.value;
+              summary.combatStats.luck += scaledVal;
               break;
             case 'critChancePct':
-              summary.combatStats.critChancePct += mod.value;
+              summary.combatStats.critChancePct += scaledVal;
               break;
             case 'critDamageMult':
-              summary.combatStats.critDamageMult += mod.value;
+              summary.combatStats.critDamageMult += scaledVal;
               break;
             case 'cooldownReductionPct':
-              summary.combatStats.cooldownReductionPct += mod.value;
+              summary.combatStats.cooldownReductionPct += scaledVal;
               break;
             case 'lifestealPct':
-              summary.combatStats.lifestealPct += mod.value;
+              summary.combatStats.lifestealPct += scaledVal;
               break;
             case 'blockPct':
-              summary.combatStats.blockPct += mod.value;
+              summary.combatStats.blockPct += scaledVal;
               break;
             case 'allDamagePct':
-              summary.combatStats.allDamagePct += mod.value;
+              summary.combatStats.allDamagePct += scaledVal;
               break;
           }
         }
 
-        // Apply subclass ability boost if present
         if (bonus.subclassAbilityBoost) {
           const sb = bonus.subclassAbilityBoost;
           const prev = (summary.subclassAbilityBoosts[sb.subclassId] ??= {
@@ -335,9 +433,12 @@ export function calculateActiveSetBonuses(
       setId,
       setDef,
       equippedPieces,
-      totalPieces: setDef.pieceItemIds.length,
+      totalPieces: isUnifiedNonCombat ? 10 : setDef.pieceItemIds.length,
       matchingToolEquipped,
       effectivePieces,
+      toolBeltSynergyCount: isUnifiedNonCombat ? toolBeltInfo.count : 0,
+      toolBeltSynergyTierAvg: isUnifiedNonCombat ? toolBeltInfo.avgTier : 0,
+      unifiedScaleMult,
       activeBonuses,
       nextThreshold,
     });
@@ -348,6 +449,7 @@ export function calculateActiveSetBonuses(
 
 /**
  * Helper for skills/crafting to fetch the total active set skill bonuses for a given SkillCategory.
+ * Unified Non-Combat Gear applies to ALL 6 non-combat categories (126 non-combat skills) and NOT 'combat'.
  */
 export function getSetSkillBonusesForCategory(
   character: CharacterState,
@@ -356,15 +458,18 @@ export function getSetSkillBonusesForCategory(
 ): SetSkillBonusAggregate {
   const summary = calculateActiveSetBonuses(character.equipment, registry, character.toolBelt);
   const g = summary.globalSkillBonus;
+  const nc = category && category !== 'combat' ? summary.nonCombatSkillBonus : undefined;
   const c = category ? summary.skillBonusByCategory[category] : undefined;
   return {
-    speedPct: g.speedPct + (c?.speedPct ?? 0),
-    yieldPct: g.yieldPct + (c?.yieldPct ?? 0),
-    qsBonus: g.qsBonus + (c?.qsBonus ?? 0),
-    xpPct: g.xpPct + (c?.xpPct ?? 0),
-    doubleCraftPct: g.doubleCraftPct + (c?.doubleCraftPct ?? 0),
-    failReductionPct: g.failReductionPct + (c?.failReductionPct ?? 0),
-    masteryXpPct: g.masteryXpPct + (c?.masteryXpPct ?? 0),
+    speedPct: g.speedPct + (nc?.speedPct ?? 0) + (c?.speedPct ?? 0),
+    yieldPct: g.yieldPct + (nc?.yieldPct ?? 0) + (c?.yieldPct ?? 0),
+    qsBonus: g.qsBonus + (nc?.qsBonus ?? 0) + (c?.qsBonus ?? 0),
+    xpPct: g.xpPct + (nc?.xpPct ?? 0) + (c?.xpPct ?? 0),
+    doubleCraftPct: g.doubleCraftPct + (nc?.doubleCraftPct ?? 0) + (c?.doubleCraftPct ?? 0),
+    failReductionPct: g.failReductionPct + (nc?.failReductionPct ?? 0) + (c?.failReductionPct ?? 0),
+    masteryXpPct: g.masteryXpPct + (nc?.masteryXpPct ?? 0) + (c?.masteryXpPct ?? 0),
+    offlineEfficiencyPct:
+      g.offlineEfficiencyPct + (nc?.offlineEfficiencyPct ?? 0) + (c?.offlineEfficiencyPct ?? 0),
   };
 }
 
@@ -404,7 +509,13 @@ export function scoreLoadoutSetBonusValue(
   }
 
   const g = summary.globalSkillBonus;
-  score += g.speedPct * 1.2 + g.yieldPct * 1.5 + g.qsBonus * 20 + g.xpPct * 1.0;
+  const nc = summary.nonCombatSkillBonus;
+  score +=
+    (g.speedPct + nc.speedPct) * 1.2 +
+    (g.yieldPct + nc.yieldPct) * 1.5 +
+    (g.qsBonus + nc.qsBonus) * 20 +
+    (g.xpPct + nc.xpPct) * 1.0 +
+    (g.offlineEfficiencyPct + nc.offlineEfficiencyPct) * 0.8;
   for (const catAgg of Object.values(summary.skillBonusByCategory)) {
     if (!catAgg) continue;
     score += catAgg.speedPct * 1.0 + catAgg.yieldPct * 1.2 + catAgg.qsBonus * 16 + catAgg.xpPct * 0.8;
@@ -413,16 +524,16 @@ export function scoreLoadoutSetBonusValue(
 }
 
 /**
- * Checks whether an ItemDef can be placed into a specific canonical equipment slot
- * (handles dual ring/earring slots and dedicated tool slot).
+ * Checks whether an ItemDef can be placed into a specific canonical 12-slot equipment slot
+ * (handles dual ring/earring slots; tools belong strictly in the 25-tool Tool Belt).
  */
 export function itemMatchesEquipSlot(itemDef: ItemDef, slot: EquipSlotId): boolean {
-  if (slot === 'tool') {
-    return itemDef.kind === 'tool' || itemDef.equipSlot === 'tool';
-  }
   if (itemDef.kind !== 'equipment' || !itemDef.equipSlot) return false;
   if (itemDef.equipSlot === slot) return true;
-  if ((slot === 'ring_1' || slot === 'ring_2') && (itemDef.equipSlot === 'ring_1' || itemDef.equipSlot === 'ring_2')) {
+  if (
+    (slot === 'ring_1' || slot === 'ring_2') &&
+    (itemDef.equipSlot === 'ring_1' || itemDef.equipSlot === 'ring_2')
+  ) {
     return true;
   }
   if (

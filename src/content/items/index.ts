@@ -2,6 +2,7 @@ import type { ItemDef, ToolDef } from '../../types/schema';
 import { MEGA_BATCH_1_ITEMS, MEGA_BATCH_1_TOOLS } from './megaBatch1Items';
 import { MEGA_BATCH_2_ITEMS, MEGA_BATCH_2_TOOLS } from './megaBatch2Items';
 import { PART3B_ITEMS } from '../endgame';
+import { T12_ITEMS, T12_TOOLS } from '../ladders/t12Ladders';
 import { SET_ITEMS, SET_TOOLS } from '../sets';
 
 export const ITEMS: ItemDef[] = [
@@ -62,6 +63,7 @@ export const ITEMS: ItemDef[] = [
   ...MEGA_BATCH_1_ITEMS,
   ...MEGA_BATCH_2_ITEMS,
   ...PART3B_ITEMS,
+  ...T12_ITEMS,
   ...SET_ITEMS,
 ];
 
@@ -78,5 +80,6 @@ export const TOOLS: ToolDef[] = [
   { id: 'tool_iron_spit', itemId: 'item_iron_spit', toolType: 'spit', tier: 3, speedBonusPct: 18, qsBonus: 0.45, failReductionPct: 6, maxDurability: 160 },
   ...MEGA_BATCH_1_TOOLS,
   ...MEGA_BATCH_2_TOOLS,
+  ...T12_TOOLS,
   ...SET_TOOLS,
 ];

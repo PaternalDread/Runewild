@@ -12,6 +12,7 @@ import { PART3A_STRINGS } from './part3aStrings';
 import { PART3B_STRINGS } from './part3bStrings';
 import { PART4A_STRINGS } from './part4aStrings';
 import { SET_STRINGS } from '../sets';
+import { T12_STRINGS } from '../ladders/t12Ladders';
 import { GENERATED_PASSIVE_STRINGS } from '../skills';
 import { CLASS_TRIAL_QUEST_STRINGS } from '../quests/part4aQuests';
 
@@ -504,5 +505,8 @@ export const STRINGS_EN: StringTable = {
   // v0.8.0 Generated Action Passives & Class Trial Quests
   ...GENERATED_PASSIVE_STRINGS,
   ...CLASS_TRIAL_QUEST_STRINGS,
+
+  // v0.9.0 Complete T1–T12 Gathering & Processing Ladders + Tool Belt T12
+  ...T12_STRINGS,
 };
 

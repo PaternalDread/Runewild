@@ -105,6 +105,7 @@ import {
   startDialogueOnDraft,
 } from './quests';
 import { findEquippedTool } from './itemTiers';
+import { getSetSkillBonusesForCategory } from './equipmentSets';
 import {
   getNextLockedPassiveSlotRule,
   getPassiveSlotRule,
@@ -520,11 +521,11 @@ function prepareNextActiveCycle(
   if (!snap) return false;
 
   if (snap.recipeId) {
-    const latestRecipe = registry.recipes.get(snap.recipeId);
+    const latestRecipe = plan?.latestRecipeDef ?? registry.recipes.get(snap.recipeId);
     if (!latestRecipe) {
       return consumeCombinedInputs(char.inventory, draft.sharedBank.items, snap.inputs);
     }
-    const skillLevel = char.skills[latestRecipe.skillId]?.level ?? 1;
+    const skillLevel = plan ? plan.skillProg.level : (char.skills[latestRecipe.skillId]?.level ?? 1);
     if (skillLevel < latestRecipe.levelReq) {
       return false;
     }
@@ -534,17 +535,26 @@ function prepareNextActiveCycle(
     if (latestRecipe.stationReq && nextStationTier < latestRecipe.stationReq.minTier) {
       return false;
     }
-    const equippedTool = latestRecipe.toolReq
-      ? findEquippedTool(char, latestRecipe.toolReq.toolType, registry)
-      : null;
-    const nextToolTier = equippedTool?.toolDef.tier ?? 0;
-    const effectiveToolTier = equippedTool
-      ? equippedTool.toolDef.tier * (equippedTool.isBroken ? 0.01 : 1)
-      : 0;
+    const resolvedToolType = latestRecipe.toolReq?.toolType ?? snap.toolType;
+    let nextToolTier = 0;
+    let effectiveToolTier = 0;
+    if (resolvedToolType) {
+      if (plan && snap.toolType === resolvedToolType && char.toolBelt[resolvedToolType] === plan.cachedToolInst) {
+        nextToolTier = plan.cachedToolTier;
+        const isBroken = Boolean(plan.cachedToolInst && (plan.cachedToolInst.durability ?? 0) <= 0);
+        effectiveToolTier = nextToolTier * (isBroken ? 0.01 : 1);
+      } else {
+        const equippedTool = findEquippedTool(char, resolvedToolType, registry);
+        nextToolTier = equippedTool?.toolDef.tier ?? 0;
+        effectiveToolTier = equippedTool
+          ? equippedTool.toolDef.tier * (equippedTool.isBroken ? 0.01 : 1)
+          : 0;
+      }
+    }
     if (latestRecipe.toolReq && nextToolTier < latestRecipe.toolReq.minTier) {
       return false;
     }
-    if (!hasRecipeCurrencyCosts(latestRecipe, draft.account)) {
+    if ((!plan || plan.recipeHasCurrencyCost) && !hasRecipeCurrencyCosts(latestRecipe, draft.account)) {
       return false;
     }
     const consumed = consumeCombinedInputsWithMeta(
@@ -557,10 +567,25 @@ function prepareNextActiveCycle(
     if (!consumed.ok) {
       return false;
     }
-    consumeRecipeCurrencyCosts(latestRecipe, draft.account);
-    const stationSpeedBonusPct = latestRecipe.stationReq
-      ? getStationSpeedBonusPct(latestRecipe.stationReq.stationId, nextStationTier, registry)
-      : 0;
+    if (!plan || plan.recipeHasCurrencyCost) {
+      consumeRecipeCurrencyCosts(latestRecipe, draft.account);
+    }
+    let stationSpeedBonusPct = 0;
+    if (latestRecipe.stationReq) {
+      if (plan && plan.cachedStationTier === nextStationTier) {
+        stationSpeedBonusPct = plan.cachedStationSpeedPct;
+      } else {
+        stationSpeedBonusPct = getStationSpeedBonusPct(
+          latestRecipe.stationReq.stationId,
+          nextStationTier,
+          registry
+        );
+        if (plan) {
+          plan.cachedStationTier = nextStationTier;
+          plan.cachedStationSpeedPct = stationSpeedBonusPct;
+        }
+      }
+    }
     const nextDur = computeEffectiveDurationTicks(
       latestRecipe.durationTicks,
       lastSpeedPct + stationSpeedBonusPct
@@ -672,7 +697,20 @@ export function advanceState(
   ];
   const emitCycleEvents = ticks <= 36_000;
   const isOffline = options?.isOffline ?? ticks >= 1200;
-  const offlineSpeedPct = isOffline ? getLegacyUpgradeBonuses(draft.account).offlineSpeedPct : 0;
+  let offlineSpeedPct = isOffline ? getLegacyUpgradeBonuses(draft.account).offlineSpeedPct : 0;
+  if (isOffline) {
+    const activeChar = draft.characters[draft.activeCharacterId];
+    if (activeChar && activeChar.activeTask.kind !== 'combat' && activeChar.activeTask.kind !== 'dungeon') {
+      const unifiedOfflinePct = getSetSkillBonusesForCategory(
+        activeChar,
+        'gathering',
+        registry
+      ).offlineEfficiencyPct;
+      if (unifiedOfflinePct > 0) {
+        offlineSpeedPct += unifiedOfflinePct;
+      }
+    }
+  }
   const effectiveTicks =
     offlineSpeedPct > 0 ? Math.max(ticks, Math.round(ticks * (1 + offlineSpeedPct / 100))) : ticks;
   remaining = effectiveTicks;
@@ -953,8 +991,12 @@ export function advanceState(
               }
             } else {
               // Auto-repeat standalone active task — pause cleanly if both Carried & Bank are full
-              const hasOutputs = snap.outputs.length > 0 || snap.byproducts.length > 0;
-              if (hasOutputs && !hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
+              const outCount = snap.outputs.length + snap.byproducts.length;
+              if (
+                outCount > 0 &&
+                char.inventory.length + outCount > BASE_INVENTORY_SLOTS &&
+                !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
+              ) {
                 char.activeTask.pausedReason = 'inventory_full';
                 char.activeTask.inputsConsumedForCycle = false;
                 events.push({
@@ -1088,8 +1130,10 @@ export function advanceState(
                 : 0;
             }
 
+            const passiveOutCount = snap.outputs.length + snap.byproducts.length;
             if (
-              (snap.outputs.length > 0 || snap.byproducts.length > 0) &&
+              passiveOutCount > 0 &&
+              char.inventory.length + passiveOutCount > BASE_INVENTORY_SLOTS &&
               !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
             ) {
               slot.pausedReason = 'inventory_full';
@@ -1231,6 +1275,7 @@ export function dispatchIntent(
       const actionDef = intent.targetId ? registry.actions.get(intent.targetId) : undefined;
       const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
       const instantActs = Boolean(draft.settings.devCheats?.instantActions);
+      const isNonCombatStart = intent.kind !== 'combat' && intent.kind !== 'dungeon';
       if (actionDef) {
         if (!ignoreReqs && !canStartAction(actionDef, char, draft.account, registry)) {
           return { state, events: [] };
@@ -1265,6 +1310,12 @@ export function dispatchIntent(
         if (!ignoreReqs && !consumeCombinedInputs(char.inventory, draft.sharedBank.items, snapshot.inputs)) {
           return { state, events: [] };
         }
+        if (isNonCombatStart) {
+          if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
+            fleeCombatOnDraft({ state: draft, character: char, events });
+          }
+          char.combatState = undefined;
+        }
         char.activeTask = {
           kind: intent.kind,
           targetId: actionDef.id,
@@ -1277,6 +1328,12 @@ export function dispatchIntent(
           actionSnapshot: snapshot,
         };
       } else {
+        if (isNonCombatStart) {
+          if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
+            fleeCombatOnDraft({ state: draft, character: char, events });
+          }
+          char.combatState = undefined;
+        }
         const duration = instantActs
           ? 10
           : Math.max(10, Math.round((intent.durationTicks ?? 30) / 10) * 10);
@@ -1352,6 +1409,11 @@ export function dispatchIntent(
         snapshot.durationTicks = 10;
       }
 
+      if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
+        fleeCombatOnDraft({ state: draft, character: char, events });
+      }
+      char.combatState = undefined;
+
       char.activeTask = {
         kind: 'craft',
         targetId: recipeDef.id,
@@ -1368,6 +1430,11 @@ export function dispatchIntent(
     }
 
     case 'STOP_ACTIVE_TASK': {
+      if (char.activeTask.kind === 'combat' || char.activeTask.kind === 'dungeon') {
+        fleeCombatOnDraft({ state: draft, character: char, events });
+      } else {
+        char.combatState = undefined;
+      }
       char.activeTask = {
         kind: 'idle',
         progressTicks: 0,
@@ -2666,8 +2733,20 @@ export function dispatchIntent(
       const setDef = registry.sets.get(intent.setId);
       if (!setDef) return { state, events: [] };
       const tier = intent.tier ?? 'rare';
+      let targetPieceIds: readonly string[] = setDef.pieceItemIds;
+      if (setDef.pieceItemIds.length > 12) {
+        // Multi-tier family (e.g. Unified Pathfinder T1–T12): spawn highest-tier piece per unique slot (10pc)
+        const bySlot = new Map<string, string>();
+        for (const pid of setDef.pieceItemIds) {
+          const pDef = registry.items.get(pid);
+          if (pDef?.equipSlot) {
+            bySlot.set(pDef.equipSlot, pid);
+          }
+        }
+        targetPieceIds = Array.from(bySlot.values());
+      }
       const spawnedIds: string[] = [];
-      for (const pieceId of setDef.pieceItemIds) {
+      for (const pieceId of targetPieceIds) {
         const pieceDef = registry.items.get(pieceId);
         if (!pieceDef) continue;
         routeItemWithSpillover({
@@ -2698,7 +2777,7 @@ export function dispatchIntent(
       events.push({
         type: 'DEV_CHEAT_APPLIED',
         action: 'spawn_equipment_set',
-        summary: `Spawned set ${setDef.id} (${setDef.pieceItemIds.length} pcs, ${tier})`,
+        summary: `Spawned set ${setDef.id} (${targetPieceIds.length} pcs, ${tier})`,
       });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };

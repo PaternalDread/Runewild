@@ -318,8 +318,7 @@ export function checkEquipEligibility(
       classDef.disallowMetalArmor &&
       itemDef.equipSlot &&
       itemDef.equipSlot !== 'main_hand' &&
-      itemDef.equipSlot !== 'off_hand' &&
-      itemDef.equipSlot !== 'tool'
+      itemDef.equipSlot !== 'off_hand'
     ) {
       const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
       if (mat?.ladder === 'metal') {
@@ -502,8 +501,6 @@ export function equipItemOnDraft(params: {
   let slot: EquipSlotId;
   if (targetSlotOverride && itemMatchesEquipSlot(itemDef, targetSlotOverride)) {
     slot = targetSlotOverride;
-  } else if (itemDef.kind === 'tool') {
-    slot = 'tool';
   } else if (itemDef.equipSlot) {
     slot = itemDef.equipSlot;
     if (slot === 'ring_1' && character.equipment.ring_1 && !character.equipment.ring_2) {
@@ -2128,14 +2125,6 @@ export function autoEquipBestGearOnDraft(params: {
         if (inst.locked) continue;
         const def = registry.items.get(inst.itemId);
         if (!def || !itemMatchesEquipSlot(def, slot)) continue;
-        // For the dedicated equipment.tool slot, only auto-slot Set-paired tools (regular tools belong in toolBelt) and honor mid-cycle locks
-        if (slot === 'tool') {
-          if (!def.setId) continue;
-          const toolDef = registry.tools.all().find((t) => t.itemId === def.id);
-          if (toolDef && isToolTypeLockedByActiveOrPassive(character, toolDef.toolType)) {
-            continue;
-          }
-        }
         // Never auto-equip broken (0-durability) gear over functional gear
         if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
         if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;

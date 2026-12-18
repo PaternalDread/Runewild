@@ -93,26 +93,40 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('renders 13-slot Equipment Paperdoll, 2H Occupied indicator, Active Set Bonuses, and 11pc Skill Hybrid Master Active badge cleanly', () => {
+  it('renders 12-slot Equipment Paperdoll, 2H Occupied indicator, Active Set Bonuses, and Unified Pathfinder Tool Belt Master badge cleanly', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     let state = createInitialSaveState({ seed: 8002, skipFirstRunModal: true });
-    const skillHybridSet = contentRegistry.sets
+    const unifiedSet = contentRegistry.sets
       .all()
-      .find((s) => s.archetypeTag === 'skill_category_hybrid')!;
+      .find((s) => s.archetypeTag === 'non_combat_unified')!;
     const twoHandSet = contentRegistry.sets
       .all()
       .find((s) => s.archetypeTag === 'weapon_2h')!;
 
     state = dispatchIntent(
       state,
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: skillHybridSet.id, tier: 'artifact', autoEquip: true },
+      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: unifiedSet.id, tier: 'artifact', autoEquip: true },
       contentRegistry
     ).state;
     state = dispatchIntent(
       state,
       { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: twoHandSet.id, tier: 'epic', autoEquip: true },
+      contentRegistry
+    ).state;
+    // Equip a Tool Belt tool to complete the 10pc + Tool Belt Master Synergy
+    state = dispatchIntent(
+      state,
+      { type: 'DEV_SPAWN_ITEM', itemId: 'item_t12_tool_pickaxe_t12', tier: 'artifact', quantity: 1 },
+      contentRegistry
+    ).state;
+    const pickaxeInst = state.characters[state.activeCharacterId].inventory.find(
+      (i) => i.itemId === 'item_t12_tool_pickaxe_t12'
+    )!;
+    state = dispatchIntent(
+      state,
+      { type: 'EQUIP_TOOL', instanceId: pickaxeInst.instanceId },
       contentRegistry
     ).state;
 
@@ -125,15 +139,15 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
       })
     );
 
-    expect(html).toContain('Equipment Paperdoll (13 Slots)');
+    expect(html).toContain('Equipment Paperdoll (12 Slots)');
     expect(html).toContain('2H Occupied');
     expect(html).toContain('Active Set Bonuses');
-    expect(html).toContain('11pc Master Active');
+    expect(html).toContain('Tool Belt Master');
     expect(html).toContain('Earring 1');
     expect(html).toContain('Earring 2');
     expect(html).toContain('Necklace');
     expect(html).toContain('Belt');
-    expect(html).toContain('Dedicated Tool');
+    expect(html).not.toContain('Dedicated Tool Slot (1)');
 
     expect(errSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();

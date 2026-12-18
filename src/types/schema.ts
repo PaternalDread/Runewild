@@ -323,8 +323,7 @@ export type EquipSlotId =
   | 'earring_1'
   | 'earring_2'
   | 'necklace'
-  | 'belt'
-  | 'tool';
+  | 'belt';
 
 export type LegacyEquipSlotId =
   | 'weapon'
@@ -332,7 +331,8 @@ export type LegacyEquipSlotId =
   | 'hands'
   | 'ring'
   | 'amulet'
-  | 'talisman';
+  | 'talisman'
+  | 'tool';
 
 export type SetArchetypeTag =
   | 'weapon_2h'
@@ -340,12 +340,14 @@ export type SetArchetypeTag =
   | 'armor_4pc'
   | 'jewelry_6pc'
   | 'skill_category_hybrid'
+  | 'non_combat_unified'
   | 'subclass_armor'
   | 'generic_filler';
 
 export interface EquipmentSetBonusDef {
-  requiredPieces: number; // 1, 2, 4, 6, or 11
+  requiredPieces: number; // 1, 2, 4, 6, 8, or 10
   requiresMatchingTool?: boolean;
+  requiresToolBeltSynergy?: boolean;
   label: string;
   description: string;
   modifiers: Modifier[];
@@ -365,6 +367,7 @@ export interface EquipmentSetDef {
   classId?: ContentId;
   subclassId?: ContentId;
   skillCategory?: SkillCategory;
+  appliesToAllNonCombat?: boolean;
   progressionBand: 1 | 2 | 3 | 4 | 5;
   minLevel: number;
   maxLevel: number;

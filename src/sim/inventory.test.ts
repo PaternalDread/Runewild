@@ -108,7 +108,7 @@ describe('Runewild M5 — Inventory, 10-Slot Gear, Shared Bank & 7-Tier Economy'
       contentRegistry
     );
     expect(gearedStats.equippedCount).toBe(10);
-    expect(EQUIP_SLOTS.length).toBe(13);
+    expect(EQUIP_SLOTS.length).toBe(12);
     // Valerian amulet (+20) + Oak tower shield (+15) raise maxHp from 100 to 135
     expect(gearedStats.maxHp).toBe(135);
     expect(gearedStats.effectiveAttackPower).toBeGreaterThan(baseStats.effectiveAttackPower + 25);

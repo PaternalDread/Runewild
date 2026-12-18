@@ -130,13 +130,6 @@ export function findEquippedToolDef(
   toolType: string,
   registry: ContentRegistry = contentRegistry
 ): ToolDef | undefined {
-  const equipTool = character.equipment.tool;
-  if (equipTool) {
-    const equipToolDef = getToolByItemId(registry, equipTool.itemId);
-    if (equipToolDef && equipToolDef.toolType === toolType) {
-      return equipToolDef;
-    }
-  }
   const inst = character.toolBelt[toolType];
   if (!inst) {
     return undefined;
@@ -150,13 +143,6 @@ export function findEquippedTool(
   toolType: string,
   registry: ContentRegistry = contentRegistry
 ): EquippedToolInfo | null {
-  const equipTool = character.equipment.tool;
-  if (equipTool) {
-    const equipToolDef = getToolByItemId(registry, equipTool.itemId);
-    if (equipToolDef && equipToolDef.toolType === toolType) {
-      return { instance: equipTool, toolDef: equipToolDef, isBroken: (equipTool.durability ?? 0) <= 0 };
-    }
-  }
   const inst = character.toolBelt[toolType];
   if (!inst) {
     return null;

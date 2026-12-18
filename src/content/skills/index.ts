@@ -28,6 +28,7 @@ import {
   MEGA_BATCH_2_RSS_PASSIVES,
   MEGA_BATCH_2_RSS_SKILLS,
 } from './megaBatch2RogueSocialSupport';
+import { T12_ACTIONS, T12_GATHERING_ACTION_IDS_BY_SKILL } from '../ladders/t12Ladders';
 
 const STANDARD_XP_CURVE: XpCurveDef = {
   baseXp: 80,
@@ -43,7 +44,7 @@ const MASTERY_XP_CURVE: XpCurveDef = {
   softCapExponent: 1.25,
 };
 
-export const SKILLS: SkillDef[] = [
+const BASE_SKILLS: SkillDef[] = [
   {
     id: 'woodcutting',
     nameKey: 'skill.woodcutting.name',
@@ -224,6 +225,15 @@ export const SKILLS: SkillDef[] = [
   ...MEGA_BATCH_2_AMC_SKILLS,
   ...MEGA_BATCH_2_RSS_SKILLS,
 ];
+
+export const SKILLS: SkillDef[] = BASE_SKILLS.map((sk): SkillDef => {
+  const extraActs = T12_GATHERING_ACTION_IDS_BY_SKILL[sk.id];
+  if (!extraActs || extraActs.length === 0) return sk;
+  return {
+    ...sk,
+    actionIds: [...sk.actionIds, ...extraActs],
+  };
+});
 
 export const ACTIONS: ActionDef[] = [
   {
@@ -465,6 +475,7 @@ export const ACTIONS: ActionDef[] = [
   ...MEGA_BATCH_1_ACTIONS,
   ...MEGA_BATCH_2_AMC_ACTIONS,
   ...MEGA_BATCH_2_RSS_ACTIONS,
+  ...T12_ACTIONS,
 ];
 
 export const MASTERIES: MasteryDef[] = [

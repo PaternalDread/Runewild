@@ -1,5 +1,5 @@
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
-import type { CharacterState, SaveState } from '../types/schema';
+import type { CharacterState, ItemInstance, SaveState } from '../types/schema';
 import {
   BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
@@ -71,6 +71,29 @@ function dedupeCombatLogInline(
     if (out.length >= 200) break;
   }
   return out;
+}
+
+/**
+ * Pure lossless v0.9.0 item ID migration:
+ * Resolves deprecated aliases (e.g. scrapped 21-category skilling sets -> Unified Pathfinder Artisan
+ * or matching Tool Belt tool) while preserving tier, upgradeLevel, enchantments, locked flag,
+ * quantity, and durability ratio.
+ */
+function resolveItemInstanceInPlace(inst: ItemInstance, registry: ContentRegistry): void {
+  if (!inst || typeof inst.itemId !== 'string') return;
+  const resolvedId = registry.resolveId(inst.itemId);
+  if (resolvedId === inst.itemId) return;
+  const oldMax = inst.maxDurability ?? 0;
+  const durRatio =
+    oldMax > 0 && inst.durability !== undefined
+      ? Math.max(0, Math.min(1, inst.durability / oldMax))
+      : 1;
+  inst.itemId = resolvedId;
+  const newDef = registry.items.get(resolvedId);
+  if (newDef?.baseDurability) {
+    inst.maxDurability = newDef.baseDurability;
+    inst.durability = Math.round(newDef.baseDurability * durRatio);
+  }
 }
 
 export function migrateV1ToV2(
@@ -223,12 +246,25 @@ export function migrateV1ToV2(
     },
   };
 
+  if (Array.isArray(clone.account.discoveredRecipeIds)) {
+    clone.account.discoveredRecipeIds = Array.from(
+      new Set(clone.account.discoveredRecipeIds.map((rid) => registry.resolveId(rid)))
+    );
+  }
+
   clone.sharedBank = {
     maxSlots: clone.sharedBank?.maxSlots ?? 40,
     tabs: clone.sharedBank?.tabs?.length ? clone.sharedBank.tabs : ['General', 'Materials', 'Gear'],
     items: Array.isArray(clone.sharedBank?.items) ? clone.sharedBank.items : [],
   };
   clone.overflowStash = Array.isArray(clone.overflowStash) ? clone.overflowStash : [];
+
+  for (const inst of clone.sharedBank.items) {
+    resolveItemInstanceInPlace(inst, registry);
+  }
+  for (const inst of clone.overflowStash) {
+    resolveItemInstanceInPlace(inst, registry);
+  }
 
   compactStacksInPlace(clone.sharedBank.items, registry, clone.account, 'bank');
   compactStacksInPlace(clone.overflowStash, registry, clone.account, 'ovf');
@@ -277,7 +313,7 @@ export function migrateV1ToV2(
     ch.toolBelt = ch.toolBelt ?? {};
     ch.inventory = Array.isArray(ch.inventory) ? ch.inventory : [];
 
-    // Safe 0.6.0 -> 0.7.0 10-slot to 13-slot Equipment Migration (ZERO item loss)
+    // Safe 0.6.0 -> 0.7.0 10-slot to 12-slot Equipment Migration (ZERO item loss)
     const legacySlotPairs: [string, string][] = [
       ['weapon', 'main_hand'],
       ['offhand', 'off_hand'],
@@ -291,6 +327,7 @@ export function migrateV1ToV2(
       if (oldInst !== undefined) {
         delete ch.equipment[oldSlot];
         if (oldInst) {
+          resolveItemInstanceInPlace(oldInst, registry);
           // Prefer item's canonical equipSlot if registered, else newSlot
           const def = registry.items.get(oldInst.itemId);
           const preferred = def?.equipSlot ?? newSlot;
@@ -304,6 +341,50 @@ export function migrateV1ToV2(
             // Safely return to inventory (will spill to bank/overflow below if > 40)
             ch.inventory.push(oldInst);
           }
+        }
+      }
+    }
+
+    // Safe 0.8.0 -> 0.9.0 Item Alias Resolution across inventory, equipment, and toolBelt
+    for (const inst of ch.inventory) {
+      resolveItemInstanceInPlace(inst, registry);
+    }
+    for (const slotKey of Object.keys(ch.equipment)) {
+      const eqInst = ch.equipment[slotKey];
+      if (eqInst) {
+        resolveItemInstanceInPlace(eqInst, registry);
+      }
+    }
+    for (const beltKey of Object.keys(ch.toolBelt)) {
+      const beltInst = ch.toolBelt[beltKey];
+      if (beltInst) {
+        resolveItemInstanceInPlace(beltInst, registry);
+      }
+    }
+
+    // Safe 0.8.0 -> 0.9.0 13-slot -> 12-slot Migration: relocate legacy `equipment.tool` to Tool Belt / Inventory (ZERO item loss)
+    if ('tool' in ch.equipment) {
+      const legacyTool = ch.equipment.tool;
+      delete ch.equipment.tool;
+      if (legacyTool) {
+        resolveItemInstanceInPlace(legacyTool, registry);
+        const toolDef = registry.tools.all().find((t) => t.itemId === legacyTool.itemId);
+        if (toolDef) {
+          const existingBelt = ch.toolBelt[toolDef.toolType];
+          if (!existingBelt) {
+            ch.toolBelt[toolDef.toolType] = legacyTool;
+          } else {
+            const existingDef = registry.tools.all().find((t) => t.itemId === existingBelt.itemId);
+            const existingTier = existingDef?.tier ?? 0;
+            if (toolDef.tier > existingTier) {
+              ch.toolBelt[toolDef.toolType] = legacyTool;
+              ch.inventory.push(existingBelt);
+            } else {
+              ch.inventory.push(legacyTool);
+            }
+          }
+        } else {
+          ch.inventory.push(legacyTool);
         }
       }
     }
@@ -392,6 +473,21 @@ export function migrateV1ToV2(
 
     if (ch.activeTask?.targetId) {
       ch.activeTask.targetId = registry.resolveId(ch.activeTask.targetId);
+    }
+    if (ch.activeTask?.actionSnapshot?.recipeId) {
+      ch.activeTask.actionSnapshot.recipeId = registry.resolveId(
+        ch.activeTask.actionSnapshot.recipeId
+      );
+      ch.activeTask.actionSnapshot.actionId = ch.activeTask.actionSnapshot.recipeId;
+    }
+    // v0.9.0 Part 0 fix: clear stale combatState whenever active task is non-combat
+    if (
+      ch.activeTask &&
+      ch.activeTask.kind !== 'combat' &&
+      ch.activeTask.kind !== 'dungeon' &&
+      ch.combatState
+    ) {
+      ch.combatState = undefined;
     }
     if (ch.combatState) {
       ch.combatState.usedOncePerCombatAbilityIds =

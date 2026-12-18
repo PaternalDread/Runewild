@@ -238,10 +238,16 @@ export function SkillsView({
               </span>
               <button
                 type="button"
-                onClick={() => sendIntent({ type: 'STOP_ACTIVE_TASK' })}
+                onClick={() =>
+                  sendIntent(
+                    activeTask.kind === 'combat' || activeTask.kind === 'dungeon'
+                      ? { type: 'FLEE_COMBAT' }
+                      : { type: 'STOP_ACTIVE_TASK' }
+                  )
+                }
                 className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold hover:border-red-400/60"
               >
-                Stop
+                {activeTask.kind === 'combat' || activeTask.kind === 'dungeon' ? 'Flee' : 'Stop'}
               </button>
             </div>
           </div>

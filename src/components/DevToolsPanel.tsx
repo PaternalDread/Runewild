@@ -694,7 +694,7 @@ export function DevToolsPanel({
             </div>
           </div>
 
-          {/* Complete Equipment Set Spawner (113 Sets) */}
+          {/* Complete Equipment Set Spawner (93 Active Sets: 92 Combat/Generic + 1 Unified Non-Combat) */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5">
             <div className="font-semibold text-[var(--text-secondary)]">
               Spawn Full Equipment Set ({allSets.length} Sets)
@@ -704,7 +704,7 @@ export function DevToolsPanel({
               aria-label="Search equipment sets"
               value={setSearch}
               onChange={(e) => setSetSearch(e.target.value)}
-              placeholder="Search sets (warrior, gathering, 2h, subclass)..."
+              placeholder="Search sets (warrior, pathfinder, 2h, subclass)..."
               className="w-full min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5"
             />
             <div className="flex flex-wrap gap-2">
@@ -716,7 +716,11 @@ export function DevToolsPanel({
               >
                 {filteredSets.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {contentRegistry.strings.t(s.nameKey)} ({s.pieceItemIds.length}pc · B{s.progressionBand})
+                    {contentRegistry.strings.t(s.nameKey)} (
+                    {s.archetypeTag === 'non_combat_unified'
+                      ? '10pc T1–T12 · All Non-Combat'
+                      : `${s.pieceItemIds.length}pc · B${s.progressionBand}`}
+                    )
                   </option>
                 ))}
               </select>
