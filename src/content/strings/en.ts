@@ -15,8 +15,14 @@ import { SET_STRINGS } from '../sets';
 import { T12_STRINGS } from '../ladders/t12Ladders';
 import { GENERATED_PASSIVE_STRINGS } from '../skills';
 import { CLASS_TRIAL_QUEST_STRINGS } from '../quests/part4aQuests';
+import { SHOP_STRINGS } from '../economy/shops';
+import { V100_ENEMY_STRINGS } from '../enemies/v100Enemies';
+import { V100_DUNGEON_STRINGS } from '../dungeons/v100Dungeons';
+import { V100_CONSUMABLE_STRINGS } from '../items/v100Consumables';
+import { V100_QUEST_STRINGS } from '../quests/v100Quests';
 
 export const STRINGS_EN: StringTable = {
+  ...SHOP_STRINGS,
   // 7 Item Tiers
   'tier.poor.name': 'Poor',
   'tier.common.name': 'Common',
@@ -330,7 +336,7 @@ export const STRINGS_EN: StringTable = {
   'enemy.briar_bowman.name': 'Briarwood Poacher',
   'enemy.ley_wisp.name': 'Fractured Ley Wisp',
   'enemy.ironcrag_marauder.name': 'Ironcrag Marauder',
-  'enemy.slagheart_forgemaster.name': 'Slagheart the Forgemaster',
+  'enemy.slagheart_forgemaster.name': 'Slagheart Forgemaster',
 
   // Sunken Smeltery Dungeon
   'dungeon.sunken_smeltery.name': 'The Sunken Smeltery',
@@ -508,5 +514,11 @@ export const STRINGS_EN: StringTable = {
 
   // v0.9.0 Complete T1–T12 Gathering & Processing Ladders + Tool Belt T12
   ...T12_STRINGS,
+
+  // v1.0.0 Enemies (520), Dungeons/Raids (45 + 6), Consumables (504), Quests (210)
+  ...V100_ENEMY_STRINGS,
+  ...V100_DUNGEON_STRINGS,
+  ...V100_CONSUMABLE_STRINGS,
+  ...V100_QUEST_STRINGS,
 };
 

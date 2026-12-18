@@ -1,6 +1,8 @@
 import type { RegionDef } from '../../types/schema';
+import { V100_ENEMY_IDS_BY_REGION } from '../enemies/v100Enemies';
+import { V100_DUNGEONS } from '../dungeons/v100Dungeons';
 
-export const REGIONS: RegionDef[] = [
+const BASE_REGIONS: RegionDef[] = [
   {
     id: 'oakhaven_reach',
     nameKey: 'region.oakhaven_reach.name',
@@ -345,3 +347,15 @@ export const REGIONS: RegionDef[] = [
     dominantLadders: ['gem', 'metal'],
   },
 ];
+
+export const REGIONS: RegionDef[] = BASE_REGIONS.map((region) => {
+  const extraEnemies = V100_ENEMY_IDS_BY_REGION[region.id] ?? [];
+  const mergedEnemies = Array.from(new Set([...region.enemyIds, ...extraEnemies]));
+  const extraDungeons = V100_DUNGEONS.filter((d) => d.regionId === region.id).map((d) => d.id);
+  const mergedDungeons = Array.from(new Set([...region.dungeonIds, ...extraDungeons]));
+  return {
+    ...region,
+    enemyIds: mergedEnemies,
+    dungeonIds: mergedDungeons,
+  };
+});

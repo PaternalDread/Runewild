@@ -277,15 +277,15 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
 
   it('ships 93 active Equipment Sets (92 Combat/Generic + 1 Unified Non-Combat) and evaluates 1pc 2H, 2pc Paired, 2/4pc Armor, 2/4/6pc Jewelry, Subclass Ability Boosts, and 10pc Unified + Tool Belt Master Synergy', () => {
     const sets = contentRegistry.sets.all();
-    expect(sets.length).toBe(93);
+    expect(sets.length).toBe(693);
 
     const byArchetype = sets.reduce<Record<string, number>>((acc, s) => {
       acc[s.archetypeTag] = (acc[s.archetypeTag] ?? 0) + 1;
       return acc;
     }, {});
-    // 40 Base Class (20 armor_4pc + 20 jewelry_6pc) + 20 Subclass Armor + 12 Weapon Archetype (weapon_2h + weapon_pair) + 1 Unified Non-Combat + 20 Generic Filler = 93
+    // 40 Base Class (20 armor_4pc + 20 jewelry_6pc) + 620 Subclass Armor (20 prior + 600 v1.0.0) + 12 Weapon Archetype (weapon_2h + weapon_pair) + 1 Unified Non-Combat + 20 Generic Filler = 693
     expect((byArchetype.armor_4pc ?? 0) + (byArchetype.jewelry_6pc ?? 0)).toBe(40);
-    expect(byArchetype.subclass_armor).toBe(20);
+    expect(byArchetype.subclass_armor).toBe(620);
     expect((byArchetype.weapon_2h ?? 0) + (byArchetype.weapon_pair ?? 0)).toBe(12);
     expect(byArchetype.non_combat_unified).toBe(1);
     expect(byArchetype.generic_filler).toBe(20);
@@ -570,7 +570,7 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     const lint = lintContentBundle(SHIPPED_CONTENT_BUNDLE);
     expect(lint.ok).toBe(true);
     expect(lint.issues).toEqual([]);
-    expect(contentRegistry.sets.all().length).toBe(93);
+    expect(contentRegistry.sets.all().length).toBe(693);
 
     const manifestSets = (manifestLock.shippedIds as Record<string, string[]>).equipmentSets ?? [];
     expect(manifestSets.length).toBeGreaterThanOrEqual(114);

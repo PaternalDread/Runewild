@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -14,6 +14,8 @@ import {
   Users,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import { LoadoutAndRepairBar } from './GearShopV100Panels';
+import { V100_ACHIEVEMENTS } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import {
@@ -29,6 +31,15 @@ import {
 import { getLevelBand, MAX_LEVEL } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
+
+const PROFILE_AVATAR_OPTIONS = [
+  { id: 'race_valeri', label: 'Valeri Crest' },
+  { id: 'race_sylvaris', label: 'Sylvaris Crest' },
+  { id: 'race_kaldar', label: 'Kaldar Crest' },
+  { id: 'race_drakoni', label: 'Drakoni Crest' },
+  { id: 'race_vaelborn', label: 'Vaelborn Crest' },
+  { id: 'race_ironbound', label: 'Ironbound Crest' },
+];
 
 interface CharacterViewProps {
   saveState: SaveState;
@@ -88,6 +99,29 @@ export function CharacterView({
     [saveState.characters]
   );
 
+  const profile = saveState.account.profile ?? {
+    username: 'Runewild Wayfarer',
+    avatarId: 'race_valeri',
+    title: 'Anchor Initiate',
+    featuredCharacterId: activeChar.id,
+  };
+  const [profileNameDraft, setProfileNameDraft] = useState(profile.username);
+
+  const unlockedTitles = useMemo(() => {
+    const titles = new Set<string>(['Anchor Initiate', 'Kaeldrin Wayfarer']);
+    if (saveState.account.paragonUnlocked) {
+      titles.add('True Paragon of the Runewild');
+    }
+    const unlockedIds = new Set(saveState.account.unlockedAchievementIds ?? []);
+    for (const ach of V100_ACHIEVEMENTS) {
+      if (unlockedIds.has(ach.id) && ach.titleReward) {
+        titles.add(ach.titleReward);
+      }
+    }
+    if (profile.title) titles.add(profile.title);
+    return Array.from(titles);
+  }, [saveState.account.paragonUnlocked, saveState.account.unlockedAchievementIds, profile.title]);
+
   const totalSkillLevel = Object.values(activeChar.skills).reduce((s, p) => s + p.level, 0);
   const crownRep = activeChar.factionReputation.valerian_crown ?? 0;
   const crownTokens = activeChar.factionTokens.valerian_crown ?? 0;
@@ -96,6 +130,113 @@ export function CharacterView({
 
   return (
     <div className="space-y-5">
+      {/* Local Cosmetic Account Profile Card */}
+      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <AssetCrest
+              imageKey={profile.avatarId || 'race_valeri'}
+              alt={profile.username}
+              sizeClass="w-11 h-11"
+            />
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                Local Account Profile (Cosmetic · Offline)
+              </div>
+              <div className="font-display text-base font-bold">
+                {profile.username}{' '}
+                <span className="text-xs font-normal text-[var(--accent-gold)]">
+                  · {profile.title}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="text-xs font-mono-num text-[var(--text-secondary)]">
+            Account Lv <strong className="text-[var(--accent-gold)]">{saveState.account.accountLevel}</strong> ·{' '}
+            {saveState.account.unlockedAchievementIds?.length ?? 0}/{V100_ACHIEVEMENTS.length} Achievements
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              aria-label="Account Display Name"
+              value={profileNameDraft}
+              onChange={(e) => setProfileNameDraft(e.target.value)}
+              maxLength={32}
+              className="flex-1 min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                sendIntent({
+                  type: 'UPDATE_ACCOUNT_PROFILE',
+                  patch: { username: profileNameDraft.trim() || 'Runewild Wayfarer' },
+                })
+              }
+              className="min-h-[36px] px-2.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold text-[11px]"
+            >
+              Save
+            </button>
+          </div>
+
+          <select
+            aria-label="Account Avatar Crest"
+            value={profile.avatarId}
+            onChange={(e) =>
+              sendIntent({
+                type: 'UPDATE_ACCOUNT_PROFILE',
+                patch: { avatarId: e.target.value },
+              })
+            }
+            className="min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+          >
+            {PROFILE_AVATAR_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Account Title"
+            value={profile.title}
+            onChange={(e) =>
+              sendIntent({
+                type: 'UPDATE_ACCOUNT_PROFILE',
+                patch: { title: e.target.value },
+              })
+            }
+            className="min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+          >
+            {unlockedTitles.map((t) => (
+              <option key={t} value={t}>
+                Title: {t}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Featured Character"
+            value={profile.featuredCharacterId || activeChar.id}
+            onChange={(e) =>
+              sendIntent({
+                type: 'UPDATE_ACCOUNT_PROFILE',
+                patch: { featuredCharacterId: e.target.value },
+              })
+            }
+            className="min-h-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+          >
+            {rosterList.map((ch) => (
+              <option key={ch.id} value={ch.id}>
+                Featured: {ch.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
+
       {/* Hero Summary Card */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -218,6 +359,13 @@ export function CharacterView({
             </div>
           ))}
         </div>
+
+        {/* 3 Loadout Auto-Equip & Repair Bar */}
+        <LoadoutAndRepairBar
+          saveState={saveState}
+          activeChar={activeChar}
+          sendIntent={sendIntent}
+        />
       </section>
 
       {/* Class Progression, Subclasses & Dynamic Respec */}

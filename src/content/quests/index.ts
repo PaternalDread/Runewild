@@ -1,5 +1,6 @@
 import type { QuestDef } from '../../types/schema';
 import { PART4A_QUESTS } from './part4aQuests';
+import { V100_QUESTS } from './v100Quests';
 
 export const QUESTS: QuestDef[] = [
   {
@@ -128,4 +129,5 @@ export const QUESTS: QuestDef[] = [
     },
   },
   ...PART4A_QUESTS,
+  ...V100_QUESTS,
 ];

@@ -89,9 +89,9 @@ try {
 
 const PKG_VERSION = (() => {
   try {
-    return require('../package.json').version || '0.9.2';
+    return require('../package.json').version || '1.0.0';
   } catch {
-    return '0.9.2';
+    return '1.0.0';
   }
 })();
 
@@ -129,6 +129,13 @@ function sanitizeReleaseNotesText(raw) {
     .replace(/&#39;|&#x27;|&apos;/gi, "'")
     .replace(/&mdash;/gi, '—')
     .replace(/&ndash;/gi, '–')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '• ')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')

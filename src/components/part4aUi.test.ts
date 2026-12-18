@@ -92,7 +92,7 @@ describe('Pass 1 UI Overhaul & Part 4A Views (Zero Console Warnings/Errors)', ()
     expect(skillsHtml).toContain('aria-checked="false"');
     expect(skillsHtml).toContain('Assign to Passive Slot 1');
     expect(skillsHtml).not.toContain('Select passive activity');
-    expect(skillsHtml).toContain('Harvest Qty');
+    expect(skillsHtml).toContain('Action Queue');
 
     // 2. WorkshopView (Req #11) & Select-First DAG (Req #2)
     const workshopHtml = renderToString(

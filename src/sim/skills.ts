@@ -39,6 +39,7 @@ import {
   rollCraftedItemTierFast,
   rollCraftedItemTierWithMaxRank,
 } from './itemTiers';
+import { getCanonicalRarityForItem } from './v100Formulas';
 import {
   computeRaceClassSkillBonuses,
   getDweorgMasterSmithUpgradeChance,
@@ -228,9 +229,52 @@ export function computeSkillBonusesInto(
   const skillDef = registry.skills.get(skillId);
   const setSkillBonus = getSetSkillBonusesForCategory(character, skillDef?.category, registry);
 
-  speedPct += evtBonus.speedPct + setSkillBonus.speedPct;
-  yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct + setSkillBonus.yieldPct;
-  xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct + setSkillBonus.xpPct;
+  // Evaluate v1.0.0 Cooperative Gathering Party Aura (+3% speed, +4% yield, +0.05 QS per extra member, max 7 extra)
+  let partySpeedPct = 0;
+  let partyYieldPct = 0;
+  let partyQsBonus = 0;
+  const party = account.partyState;
+  if (
+    party &&
+    party.active &&
+    party.mode === 'gathering' &&
+    party.members.length > 1 &&
+    party.members.some((m) => m.characterId === character.id)
+  ) {
+    const extra = Math.min(7, party.members.length - 1);
+    partySpeedPct = extra * 3;
+    partyYieldPct = extra * 4;
+    partyQsBonus = Number((extra * 0.05).toFixed(2));
+  }
+
+  // Evaluate v1.0.0 Active Consumable Buffs
+  let buffSpeedPct = 0;
+  let buffYieldPct = 0;
+  let buffXpPct = 0;
+  let buffQsBonus = 0;
+  const activeBuffs = character.activeConsumables;
+  if (activeBuffs && activeBuffs.length > 0) {
+    for (let i = 0; i < activeBuffs.length; i++) {
+      const b = activeBuffs[i];
+      if (b.remainingTicks <= 0) continue;
+      for (let m = 0; m < b.modifiers.length; m++) {
+        const mod = b.modifiers[m];
+        if (mod.stat === 'speedPct' || mod.stat === 'gatheringSpeedPct' || mod.stat === 'craftingSpeedPct') {
+          buffSpeedPct += mod.value;
+        } else if (mod.stat === 'yieldPct') {
+          buffYieldPct += mod.value;
+        } else if (mod.stat === 'xpPct' || mod.stat === 'allXpPct') {
+          buffXpPct += mod.value;
+        } else if (mod.stat === 'qsBonus' || mod.stat === 'craftingQs') {
+          buffQsBonus += mod.value;
+        }
+      }
+    }
+  }
+
+  speedPct += evtBonus.speedPct + setSkillBonus.speedPct + partySpeedPct + buffSpeedPct;
+  yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct + setSkillBonus.yieldPct + partyYieldPct + buffYieldPct;
+  xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct + setSkillBonus.xpPct + buffXpPct;
   failReductionPct += setSkillBonus.failReductionPct;
 
   out.speedPct = speedPct;
@@ -240,7 +284,7 @@ export function computeSkillBonusesInto(
   out.effectiveMasteryLevel = effectiveMasteryLevel;
   out.toolTier = toolTier;
   out.racialQsBonus =
-    raceClassBonus.racialQsBonus + accBonus.qsBonus + legBonus.qsBonus + evtBonus.qsBonus + setSkillBonus.qsBonus;
+    raceClassBonus.racialQsBonus + accBonus.qsBonus + legBonus.qsBonus + evtBonus.qsBonus + setSkillBonus.qsBonus + partyQsBonus + buffQsBonus;
   out.classQsBonus = raceClassBonus.classQsBonus;
   return out;
 }
@@ -1213,6 +1257,13 @@ function resolveCycleOutputsCold(
       outputTier = 'transcendent';
     }
 
+    // v1.0.0: Poor rarity (0.80x) is NEVER craftable on recipes
+    if (snapshot.recipeId && outputTier === 'poor') {
+      outputTier = 'common';
+    }
+    // v1.0.0: Unique fixed-rarity items (e.g. Class Change Rune) strictly lock to canonical rarity
+    outputTier = getCanonicalRarityForItem(out.itemId, outputTier, outDef);
+
     // 11pc Skill Category Hybrid Set double-output chance
     const doubleCraftPct = plan ? plan.setSkillBonus.doubleCraftPct : 0;
     if (i === 0 && doubleCraftPct > 0 && nextFloatInPlace(rng) * 100 < doubleCraftPct) {
@@ -1736,11 +1787,50 @@ export function resolveSnapshotCycleFast(
       plan.cachedMetaQsBonus = accB.qsBonus + legB.qsBonus + evtB.qsBonus;
     }
     const setB = plan.setSkillBonus;
-    speedPct += plan.cachedMetaSpeedPct + setB.speedPct;
-    xpPct += rcb.xpPct + plan.cachedMetaXpPct + setB.xpPct;
-    yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct + setB.yieldPct;
+    let partySpeedPct = 0;
+    let partyYieldPct = 0;
+    let partyQsBonus = 0;
+    const party = account.partyState;
+    if (
+      party &&
+      party.active &&
+      party.mode === 'gathering' &&
+      party.members.length > 1 &&
+      party.members.some((m) => m.characterId === character.id)
+    ) {
+      const extra = Math.min(7, party.members.length - 1);
+      partySpeedPct = extra * 3;
+      partyYieldPct = extra * 4;
+      partyQsBonus = Number((extra * 0.05).toFixed(2));
+    }
+    let buffSpeedPct = 0;
+    let buffYieldPct = 0;
+    let buffXpPct = 0;
+    let buffQsBonus = 0;
+    const activeBuffs = character.activeConsumables;
+    if (activeBuffs && activeBuffs.length > 0) {
+      for (let i = 0; i < activeBuffs.length; i++) {
+        const b = activeBuffs[i];
+        if (b.remainingTicks <= 0) continue;
+        for (let m = 0; m < b.modifiers.length; m++) {
+          const mod = b.modifiers[m];
+          if (mod.stat === 'speedPct' || mod.stat === 'gatheringSpeedPct' || mod.stat === 'craftingSpeedPct') {
+            buffSpeedPct += mod.value;
+          } else if (mod.stat === 'yieldPct') {
+            buffYieldPct += mod.value;
+          } else if (mod.stat === 'xpPct' || mod.stat === 'allXpPct') {
+            buffXpPct += mod.value;
+          } else if (mod.stat === 'qsBonus' || mod.stat === 'craftingQs') {
+            buffQsBonus += mod.value;
+          }
+        }
+      }
+    }
+    speedPct += plan.cachedMetaSpeedPct + setB.speedPct + partySpeedPct + buffSpeedPct;
+    xpPct += rcb.xpPct + plan.cachedMetaXpPct + setB.xpPct + buffXpPct;
+    yieldPct += rcb.yieldPct + plan.cachedMetaYieldPct + setB.yieldPct + partyYieldPct + buffYieldPct;
     failReductionPct += setB.failReductionPct;
-    racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus + setB.qsBonus;
+    racialQsBonus = rcb.racialQsBonus + plan.cachedMetaQsBonus + setB.qsBonus + partyQsBonus + buffQsBonus;
     classQsBonus = rcb.classQsBonus;
   } else {
     const bonuses = computeSkillBonusesInto(

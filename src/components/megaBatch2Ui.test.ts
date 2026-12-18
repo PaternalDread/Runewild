@@ -45,9 +45,9 @@ describe('Post-MVP Mega-Batch 2 — Dynamic Portrait UI for 150 Skills & All 7 C
     expect(magicHtml).toContain('Processing (38)');
     expect(magicHtml).toContain('Magic (18)');
     expect(magicHtml).toContain('Combat (24)');
-    expect(magicHtml).toContain('Rogue (19)');
-    expect(magicHtml).toContain('Social (25)');
-    expect(magicHtml).toContain('Support (10)');
+    expect(magicHtml).toContain('Guile &amp; Trade (19)');
+    expect(magicHtml).toContain('Lore &amp; Exploration (25)');
+    expect(magicHtml).toContain('Science &amp; Medicine (10)');
     expect(magicHtml).toContain('Blood Magic');
     expect(magicHtml).toContain('Arcane Risk &amp; Backlash');
     expect(magicHtml).toContain('backlash risk');

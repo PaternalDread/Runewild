@@ -3,11 +3,17 @@ import {
   AlertTriangle,
   Backpack,
   BarChart3,
+  Bell,
   BookOpen,
   CheckCircle2,
   Coins,
   Compass,
+  Crown,
+  Dumbbell,
+  Flame,
+  FlaskConical,
   Hammer,
+  Landmark,
   Maximize2,
   Menu,
   Minimize2,
@@ -20,8 +26,10 @@ import {
   Shield,
   Sparkles,
   Square,
+  Store,
   Sun,
   Swords,
+  Trees,
   Trophy,
   User,
   Users,
@@ -31,9 +39,12 @@ import { playFeedbackForSimEvents, soundEngine, type AmbientContext } from './au
 import { AssetCrest } from './components/AssetCrest';
 import { CharacterCreationModal, DeleteCharacterModal } from './components/CharacterModals';
 import { CharacterView } from './components/CharacterView';
-import { CombatView } from './components/CombatView';
+import { CombatView, type CombatModeTab } from './components/CombatView';
 import { CorruptedSaveRecoveryScreen } from './components/ErrorBoundary';
-import { InventoryBankHubView } from './components/InventoryAndBankViews';
+import {
+  InventoryBankHubView,
+  type InventorySubTab,
+} from './components/InventoryAndBankViews';
 import { OfflineSummaryModal } from './components/OfflineSummaryModal';
 import { ContextualTipBanner, OnboardingTourModal } from './components/OnboardingTour';
 import {
@@ -43,7 +54,7 @@ import {
 } from './components/OverflowViews';
 import { DialogueModal } from './components/QuestsAndNpcView';
 import { SkillsView } from './components/SkillsView';
-import { WorkshopView } from './components/WorkshopView';
+import { WorkshopView, type WorkshopSubTab } from './components/WorkshopView';
 import {
   getAtomicSaveMeta,
   loadAtomicSave,
@@ -78,9 +89,16 @@ import type {
   OfflineSummary,
   SaveState,
   SimEvent,
+  SkillCategory,
 } from './types/schema';
 
 type PrimaryTab = 'skills' | 'combat' | 'workshop' | 'inventory' | 'character';
+
+interface SidebarNotificationItem {
+  id: string;
+  text: string;
+  tone: 'info' | 'success' | 'warn';
+}
 
 interface InitialBootResult {
   saveState: SaveState;
@@ -177,19 +195,81 @@ const PRIMARY_TABS: {
   { id: 'character', labelKey: 'ui.nav.character', tipKey: 'tip.character', icon: User },
 ];
 
-const SIDEBAR_OVERFLOW_ROUTES: {
-  id: OverflowRoute;
-  labelKey: string;
-  icon: typeof ScrollText;
+export type SidebarRouteId =
+  | 'character'
+  | 'inventory'
+  | 'bank'
+  | 'shop'
+  | 'stats'
+  | 'achievements'
+  | 'gathering'
+  | 'workshop'
+  | 'magic'
+  | 'guile_trade'
+  | 'lore_exploration'
+  | 'science_medicine'
+  | 'combat_training'
+  | 'map'
+  | 'hunting_grounds'
+  | 'dungeons'
+  | 'infinite_dungeon'
+  | 'raids'
+  | 'quests'
+  | 'factions'
+  | 'endgame'
+  | 'lore';
+
+const SIDEBAR_GROUPS: {
+  id: string;
+  label: string;
+  items: { id: SidebarRouteId; label: string; icon: typeof Sparkles }[];
 }[] = [
-  { id: 'endgame', labelKey: 'ui.nav.endgame', icon: Sparkles },
-  { id: 'quests', labelKey: 'ui.nav.quests', icon: ScrollText },
-  { id: 'lore', labelKey: 'ui.nav.lore', icon: BookOpen },
-  { id: 'map', labelKey: 'ui.nav.map', icon: Compass },
-  { id: 'factions', labelKey: 'ui.nav.factions', icon: Shield },
-  { id: 'achievements', labelKey: 'ui.nav.achievements', icon: Trophy },
-  { id: 'stats', labelKey: 'ui.nav.stats', icon: BarChart3 },
-  { id: 'settings', labelKey: 'ui.nav.settings', icon: SettingsIcon },
+  {
+    id: 'character',
+    label: 'Character',
+    items: [
+      { id: 'character', label: 'Character', icon: User },
+      { id: 'inventory', label: 'Inventory', icon: Backpack },
+      { id: 'bank', label: 'Bank', icon: Landmark },
+      { id: 'shop', label: 'Shop', icon: Store },
+      { id: 'stats', label: 'Statistics', icon: BarChart3 },
+      { id: 'achievements', label: 'Achievements', icon: Trophy },
+    ],
+  },
+  {
+    id: 'lifeskills',
+    label: 'Lifeskills',
+    items: [
+      { id: 'gathering', label: 'Gathering', icon: Trees },
+      { id: 'workshop', label: 'Workshop', icon: Hammer },
+      { id: 'magic', label: 'Magic', icon: Sparkles },
+      { id: 'guile_trade', label: 'Guile & Trade', icon: Coins },
+      { id: 'lore_exploration', label: 'Lore & Exploration', icon: Compass },
+      { id: 'science_medicine', label: 'Science & Medicine', icon: FlaskConical },
+    ],
+  },
+  {
+    id: 'combat',
+    label: 'Combat',
+    items: [
+      { id: 'combat_training', label: 'Combat Training', icon: Dumbbell },
+      { id: 'map', label: 'World Map', icon: Compass },
+      { id: 'hunting_grounds', label: 'Hunting Grounds', icon: Swords },
+      { id: 'dungeons', label: 'Dungeons', icon: Shield },
+      { id: 'infinite_dungeon', label: 'Infinite Dungeon', icon: Flame },
+      { id: 'raids', label: 'Raids', icon: Crown },
+    ],
+  },
+  {
+    id: 'world_progression',
+    label: 'World & Progression',
+    items: [
+      { id: 'quests', label: 'Quests & NPCs', icon: ScrollText },
+      { id: 'factions', label: 'Factions', icon: Shield },
+      { id: 'endgame', label: 'Endgame & Meta', icon: Sparkles },
+      { id: 'lore', label: 'Lore Codex', icon: BookOpen },
+    ],
+  },
 ];
 
 export interface ActiveTaskTrackerInfo {
@@ -295,7 +375,7 @@ export function getActiveTaskTrackerInfo(char: CharacterState): ActiveTaskTracke
   };
 }
 
-export default function App() {
+export default function App({ initialRoute }: { initialRoute?: SidebarRouteId }) {
   const initialBootRef = useRef<InitialBootResult | null>(null);
   if (initialBootRef.current === null) {
     initialBootRef.current = loadInitialBootState();
@@ -315,27 +395,106 @@ export default function App() {
     typeof window === 'undefined' ? null : getAtomicSaveMeta(getUnifiedStorage())
   );
 
-  // Navigation state
-  const [activeTab, setActiveTab] = useState<PrimaryTab>('skills');
-  const [overflowRoute, setOverflowRoute] = useState<OverflowRoute | null>(null);
+  // Navigation state (strictly 1:1 sidebar route -> dedicated isolated view)
+  const initialNav = useMemo(() => {
+    const base = {
+      activeTab: 'skills' as PrimaryTab,
+      overflowRoute: null as OverflowRoute | null,
+      invSubTab: 'bag' as InventorySubTab,
+      skillCategory: 'gathering' as SkillCategory,
+      combatMode: 'hunting' as CombatModeTab,
+    };
+    switch (initialRoute) {
+      case 'character':
+        return { ...base, activeTab: 'character' as PrimaryTab };
+      case 'inventory':
+        return { ...base, activeTab: 'inventory' as PrimaryTab, invSubTab: 'bag' as InventorySubTab };
+      case 'bank':
+        return { ...base, activeTab: 'inventory' as PrimaryTab, invSubTab: 'bank' as InventorySubTab };
+      case 'shop':
+        return { ...base, activeTab: 'inventory' as PrimaryTab, invSubTab: 'shop' as InventorySubTab };
+      case 'stats':
+      case 'achievements':
+      case 'map':
+      case 'quests':
+      case 'factions':
+      case 'endgame':
+      case 'lore':
+        return { ...base, overflowRoute: initialRoute as OverflowRoute };
+      case 'gathering':
+        return { ...base, activeTab: 'skills' as PrimaryTab, skillCategory: 'gathering' as SkillCategory };
+      case 'workshop':
+        return { ...base, activeTab: 'workshop' as PrimaryTab };
+      case 'magic':
+        return { ...base, activeTab: 'skills' as PrimaryTab, skillCategory: 'magic' as SkillCategory };
+      case 'guile_trade':
+        return { ...base, activeTab: 'skills' as PrimaryTab, skillCategory: 'rogue' as SkillCategory };
+      case 'lore_exploration':
+        return { ...base, activeTab: 'skills' as PrimaryTab, skillCategory: 'social' as SkillCategory };
+      case 'science_medicine':
+        return { ...base, activeTab: 'skills' as PrimaryTab, skillCategory: 'support' as SkillCategory };
+      case 'combat_training':
+        return { ...base, activeTab: 'combat' as PrimaryTab, combatMode: 'training' as CombatModeTab };
+      case 'hunting_grounds':
+        return { ...base, activeTab: 'combat' as PrimaryTab, combatMode: 'hunting' as CombatModeTab };
+      case 'dungeons':
+        return { ...base, activeTab: 'combat' as PrimaryTab, combatMode: 'dungeons' as CombatModeTab };
+      case 'infinite_dungeon':
+        return { ...base, activeTab: 'combat' as PrimaryTab, combatMode: 'infinite' as CombatModeTab };
+      case 'raids':
+        return { ...base, activeTab: 'combat' as PrimaryTab, combatMode: 'raids' as CombatModeTab };
+      default:
+        return base;
+    }
+  }, [initialRoute]);
+
+  const [activeTab, setActiveTab] = useState<PrimaryTab>(initialNav.activeTab);
+  const [overflowRoute, setOverflowRoute] = useState<OverflowRoute | null>(initialNav.overflowRoute);
   const [overflowSheetOpen, setOverflowSheetOpen] = useState(false);
-  const [invSubTab, setInvSubTab] = useState<'bag' | 'bank'>('bag');
+  const [invSubTab, setInvSubTab] = useState<InventorySubTab>(initialNav.invSubTab);
   const [preferredSkillId, setPreferredSkillId] = useState<ContentId | undefined>(undefined);
+  const [preferredSkillCategory, setPreferredSkillCategory] = useState<SkillCategory>(
+    initialNav.skillCategory
+  );
   const [preferredStationId, setPreferredStationId] = useState<ContentId | undefined>(undefined);
-  const [preferredWorkshopSkillId, setPreferredWorkshopSkillId] = useState<ContentId | undefined>(undefined);
-  const [preferredCombatRegionId, setPreferredCombatRegionId] = useState<ContentId | undefined>(undefined);
+  const [preferredWorkshopSkillId, setPreferredWorkshopSkillId] = useState<ContentId | undefined>(
+    undefined
+  );
+  const [preferredWorkshopSubTab, setPreferredWorkshopSubTab] = useState<WorkshopSubTab>('craft');
+  const [preferredCombatRegionId, setPreferredCombatRegionId] = useState<ContentId | undefined>(
+    undefined
+  );
+  const [preferredCombatMode, setPreferredCombatMode] = useState<CombatModeTab>(
+    initialNav.combatMode
+  );
   const [codexTarget, setCodexTarget] = useState<CodexNavigationTarget | null>(null);
 
   // Live simulation & UI modals
   const [isRunning, setIsRunning] = useState<boolean>(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [eventLog, setEventLog] = useState<SimEvent[]>([]);
+  const [notifications, setNotifications] = useState<SidebarNotificationItem[]>(() =>
+    initialBootRef.current!.bootNotice
+      ? [{ id: 'boot_0', text: initialBootRef.current!.bootNotice, tone: 'info' }]
+      : []
+  );
+  const notifSeqRef = useRef<number>(1);
+  const [mobileDockOpen, setMobileDockOpen] = useState<boolean>(false);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
   const [showCharSwitcher, setShowCharSwitcher] = useState<boolean>(false);
   const [deleteTargetChar, setDeleteTargetChar] = useState<CharacterState | null>(null);
   const [onboardingReplayOpen, setOnboardingReplayOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(
     () => initialBootRef.current!.bootNotice
+  );
+
+  const pushNotification = useCallback(
+    (text: string, tone: SidebarNotificationItem['tone'] = 'info') => {
+      setToastMessage(text);
+      const id = `n_${notifSeqRef.current++}`;
+      setNotifications((prev) => [{ id, text, tone }, ...prev].slice(0, 8));
+    },
+    []
   );
 
   const lastPersistedAtRef = useRef<number>(0);
@@ -489,59 +648,103 @@ export default function App() {
     };
   }, []);
 
-  const appendEvents = useCallback((events: SimEvent[]) => {
-    if (events.length === 0) return;
-    const curSettings = saveStateRef.current.settings;
-    playFeedbackForSimEvents(events, curSettings);
-    setEventLog((prev) => [...events.slice().reverse(), ...prev].slice(0, 60));
+  const appendEvents = useCallback(
+    (events: SimEvent[]) => {
+      if (events.length === 0) return;
+      const curSettings = saveStateRef.current.settings;
+      playFeedbackForSimEvents(events, curSettings);
+      setEventLog((prev) => [...events.slice().reverse(), ...prev].slice(0, 60));
 
-    for (const ev of events) {
-      if (ev.type === 'INVENTORY_FULL_BLOCKED') {
-        setToastMessage(ev.reason);
-      } else if (ev.type === 'SKILL_LEVELED_UP' && curSettings.notifications.levelUp !== false) {
-        const sk = contentRegistry.skills.get(ev.skillId);
-        setToastMessage(
-          `${sk ? contentRegistry.strings.t(sk.nameKey) : ev.skillId} reached Level ${ev.newLevel}!`
-        );
-      } else if (ev.type === 'PASSIVE_SLOT_UNLOCKED') {
-        setToastMessage(
-          `Passive Slot ${ev.slotIndex + 1} unlocked${ev.viaGold ? ` (${ev.goldSpent}g)` : ''}!`
-        );
-      } else if (ev.type === 'PASSIVE_ACTIVITY_UNLOCKED') {
-        const p = contentRegistry.passives.get(ev.passiveId);
-        setToastMessage(
-          `Passive unlocked: ${p ? contentRegistry.strings.t(p.nameKey) : ev.passiveId}`
-        );
-      } else if (ev.type === 'AUTO_EQUIPPED_GEAR' && ev.slotsChanged.length > 0) {
-        setToastMessage(`Auto-equipped upgrades in ${ev.slotsChanged.length} slot(s).`);
-      } else if (ev.type === 'BULK_SOLD' && ev.itemCount > 0) {
-        setToastMessage(
-          `Sold ${formatCompactNumber(ev.itemCount)} items for ${formatCompactNumber(ev.totalGold)}g.`
-        );
-      } else if (ev.type === 'BULK_SALVAGED' && ev.itemCount > 0) {
-        setToastMessage(
-          `Salvaged ${formatCompactNumber(ev.itemCount)} items (+${formatCompactNumber(ev.xpGained)} Smithing XP).`
-        );
-      } else if (ev.type === 'QUEST_COMPLETED' && curSettings.notifications.questComplete !== false) {
-        const q = contentRegistry.quests.get(ev.questId);
-        setToastMessage(
-          `Quest Complete: ${q ? contentRegistry.strings.t(q.nameKey) : ev.questId}`
-        );
-      } else if (ev.type === 'PLAYER_DIED' && curSettings.notifications.death !== false) {
-        setToastMessage(
-          ev.severityTier === 'none'
-            ? 'Defeated in a Safe Zone — zero penalties applied.'
-            : `Defeated (${ev.severityTier} penalty) — lost ${formatCompactNumber(ev.goldLost)}g.`
-        );
-      } else if (ev.type === 'FRONTIER_REGION_GENERATED') {
-        setToastMessage(
-          `Surveyed new Frontier territory: ${ev.name} (Ring ${ev.ringDepth}, ${ev.sector.toUpperCase()}).`
-        );
-      } else if (ev.type === 'FRONTIER_UNLOCKED') {
-        setToastMessage('The Procedural Infinite Frontier is now unlocked on the World Map!');
+      for (const ev of events) {
+        if (ev.type === 'INVENTORY_FULL_BLOCKED') {
+          pushNotification(ev.reason, 'warn');
+        } else if (ev.type === 'SKILL_LEVELED_UP' && curSettings.notifications.levelUp !== false) {
+          const sk = contentRegistry.skills.get(ev.skillId);
+          pushNotification(
+            `${sk ? contentRegistry.strings.t(sk.nameKey) : ev.skillId} reached Level ${ev.newLevel}!`,
+            'success'
+          );
+        } else if (ev.type === 'PASSIVE_SLOT_UNLOCKED') {
+          pushNotification(
+            `Passive Slot ${ev.slotIndex + 1} unlocked${ev.viaGold ? ` (${ev.goldSpent}g)` : ''}!`,
+            'success'
+          );
+        } else if (ev.type === 'PASSIVE_ACTIVITY_UNLOCKED') {
+          const p = contentRegistry.passives.get(ev.passiveId);
+          pushNotification(
+            `Passive unlocked: ${p ? contentRegistry.strings.t(p.nameKey) : ev.passiveId}`,
+            'success'
+          );
+        } else if (ev.type === 'AUTO_EQUIPPED_GEAR' && ev.slotsChanged.length > 0) {
+          pushNotification(`Auto-equipped upgrades in ${ev.slotsChanged.length} slot(s).`, 'success');
+        } else if (ev.type === 'LOADOUT_EQUIPPED') {
+          pushNotification(
+            `Equipped ${ev.loadout} loadout (${ev.equippedCount} slot(s) updated).`,
+            'success'
+          );
+        } else if (ev.type === 'REPAIR_ALL_COMPLETED') {
+          pushNotification(
+            `Repaired ${ev.repairedCount} item(s) for ${formatCompactNumber(ev.totalCost)}g (${formatCompactNumber(ev.paidFromCarried)}g carried + ${formatCompactNumber(ev.paidFromBank)}g bank).`,
+            'success'
+          );
+        } else if (ev.type === 'AFFIXES_REROLLED') {
+          pushNotification(
+            `Reforged affixes for ${formatCompactNumber(ev.costGold)}g (Roll #${ev.rerollCount}).`,
+            'info'
+          );
+        } else if (ev.type === 'REBIRTH_COMPLETED') {
+          pushNotification(
+            `Rebirth Tier ${ev.rebirthTier} complete! +${formatCompactNumber(ev.legacyPointsEarned)} LP · ${formatCompactNumber(ev.goldCarriedOver)}g carried over.`,
+            'success'
+          );
+        } else if (ev.type === 'ACHIEVEMENT_UNLOCKED') {
+          pushNotification(`Achievement Unlocked: ${ev.achievementId}`, 'success');
+        } else if (ev.type === 'PARTY_COMBAT_ENDED' && ev.reason === 'wiped') {
+          pushNotification(
+            'Party wiped — 15% durability penalty applied; alts resumed previous queues.',
+            'warn'
+          );
+        } else if (ev.type === 'BULK_SOLD' && ev.itemCount > 0) {
+          pushNotification(
+            `Sold ${formatCompactNumber(ev.itemCount)} items for ${formatCompactNumber(ev.totalGold)}g.`,
+            'success'
+          );
+        } else if (ev.type === 'BULK_SALVAGED' && ev.itemCount > 0) {
+          pushNotification(
+            `Salvaged ${formatCompactNumber(ev.itemCount)} items (+${formatCompactNumber(ev.xpGained)} Smithing XP).`,
+            'success'
+          );
+        } else if (
+          ev.type === 'QUEST_COMPLETED' &&
+          curSettings.notifications.questComplete !== false
+        ) {
+          const q = contentRegistry.quests.get(ev.questId);
+          pushNotification(
+            `Quest Complete: ${q ? contentRegistry.strings.t(q.nameKey) : ev.questId}`,
+            'success'
+          );
+        } else if (ev.type === 'PLAYER_DIED' && curSettings.notifications.death !== false) {
+          pushNotification(
+            ev.severityTier === 'none'
+              ? 'Defeated in a Safe Zone — zero penalties applied.'
+              : `Defeated (${ev.severityTier} penalty) — lost ${formatCompactNumber(ev.goldLost)}g.`,
+            'warn'
+          );
+        } else if (ev.type === 'FRONTIER_REGION_GENERATED') {
+          pushNotification(
+            `Surveyed new Frontier territory: ${ev.name} (Ring ${ev.ringDepth}, ${ev.sector.toUpperCase()}).`,
+            'success'
+          );
+        } else if (ev.type === 'FRONTIER_UNLOCKED') {
+          pushNotification(
+            'The Procedural Infinite Frontier is now unlocked on the World Map!',
+            'success'
+          );
+        }
       }
-    }
-  }, []);
+    },
+    [pushNotification]
+  );
 
   const sendIntent = useCallback(
     (intent: GameIntent) => {
@@ -762,13 +965,34 @@ export default function App() {
     }
   }, [sendIntent]);
 
+  const navigateToSkill = useCallback((skillId: ContentId) => {
+    const skillDef = contentRegistry.skills.get(skillId);
+    setOverflowRoute(null);
+    if (skillDef?.category === 'processing') {
+      setPreferredWorkshopSkillId(skillId);
+      setPreferredWorkshopSubTab('skills');
+      setActiveTab('workshop');
+      return;
+    }
+    if (skillDef?.category === 'combat') {
+      setPreferredSkillId(skillId);
+      setPreferredCombatMode('training');
+      setActiveTab('combat');
+      return;
+    }
+    setPreferredSkillCategory(skillDef?.category ?? 'gathering');
+    setPreferredSkillId(skillId);
+    setActiveTab('skills');
+  }, []);
+
   const handleOnboardingStepAction = useCallback(
     (stepIdx: number) => {
       handleCompleteOnboarding();
       if (stepIdx === 0 || stepIdx === 1) {
         setOverflowRoute(null);
-        setActiveTab('skills');
+        setPreferredSkillCategory('gathering');
         setPreferredSkillId('woodcutting');
+        setActiveTab('skills');
         if (stepIdx === 0) {
           sendIntent({
             type: 'START_ACTIVE_TASK',
@@ -778,14 +1002,17 @@ export default function App() {
         }
       } else if (stepIdx === 2) {
         setOverflowRoute(null);
+        setPreferredWorkshopSubTab('craft');
         setActiveTab('workshop');
       } else if (stepIdx === 3) {
         setOverflowRoute(null);
+        setInvSubTab('bag');
         setActiveTab('inventory');
       } else if (stepIdx === 4) {
         sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' });
       } else if (stepIdx === 5) {
         setOverflowRoute(null);
+        setPreferredCombatMode('hunting');
         setActiveTab('combat');
       } else if (stepIdx === 6) {
         setOverflowRoute('quests');
@@ -807,9 +1034,11 @@ export default function App() {
           .all()
           .find((a) => a.outputs.some((out) => out.itemId === obj.targetId));
         if (act) {
-          setPreferredSkillId(act.skillId);
+          navigateToSkill(act.skillId);
+          return;
         }
         setOverflowRoute(null);
+        setPreferredSkillCategory('gathering');
         setActiveTab('skills');
         return;
       }
@@ -824,6 +1053,7 @@ export default function App() {
           setPreferredStationId(rec.stationReq.stationId);
         }
         setOverflowRoute(null);
+        setPreferredWorkshopSubTab('craft');
         setActiveTab('workshop');
         return;
       }
@@ -836,6 +1066,7 @@ export default function App() {
           setPreferredCombatRegionId(reg.id);
         }
         setOverflowRoute(null);
+        setPreferredCombatMode('hunting');
         setActiveTab('combat');
         return;
       }
@@ -844,6 +1075,7 @@ export default function App() {
         const dungeon = contentRegistry.dungeons.get(obj.targetId);
         if (dungeon) {
           setPreferredCombatRegionId(dungeon.regionId);
+          setPreferredCombatMode(dungeon.isRaid ? 'raids' : 'dungeons');
           setOverflowRoute(null);
           setActiveTab('combat');
           return;
@@ -859,7 +1091,7 @@ export default function App() {
         sendIntent({ type: 'START_DIALOGUE', npcId: quest.giverNpcId });
       }
     },
-    [sendIntent]
+    [navigateToSkill, sendIntent]
   );
 
   const handleDismissTip = useCallback(
@@ -949,6 +1181,166 @@ export default function App() {
     setOverflowRoute(route);
   };
 
+  const selectSidebarRoute = (routeId: SidebarRouteId) => {
+    soundEngine.playSfx('ui_tap', settings);
+    switch (routeId) {
+      case 'character':
+        setOverflowRoute(null);
+        setActiveTab('character');
+        return;
+      case 'inventory':
+        setOverflowRoute(null);
+        setInvSubTab('bag');
+        setActiveTab('inventory');
+        return;
+      case 'bank':
+        setOverflowRoute(null);
+        setInvSubTab('bank');
+        setActiveTab('inventory');
+        return;
+      case 'shop':
+        setOverflowRoute(null);
+        setInvSubTab('shop');
+        setActiveTab('inventory');
+        return;
+      case 'stats':
+        setOverflowRoute('stats');
+        return;
+      case 'achievements':
+        setOverflowRoute('achievements');
+        return;
+      case 'gathering':
+        setOverflowRoute(null);
+        setPreferredSkillCategory('gathering');
+        setActiveTab('skills');
+        return;
+      case 'workshop':
+        setOverflowRoute(null);
+        setPreferredWorkshopSubTab('craft');
+        setActiveTab('workshop');
+        return;
+      case 'magic':
+        setOverflowRoute(null);
+        setPreferredSkillCategory('magic');
+        setActiveTab('skills');
+        return;
+      case 'guile_trade':
+        setOverflowRoute(null);
+        setPreferredSkillCategory('rogue');
+        setActiveTab('skills');
+        return;
+      case 'lore_exploration':
+        setOverflowRoute(null);
+        setPreferredSkillCategory('social');
+        setActiveTab('skills');
+        return;
+      case 'science_medicine':
+        setOverflowRoute(null);
+        setPreferredSkillCategory('support');
+        setActiveTab('skills');
+        return;
+      case 'combat_training':
+        setOverflowRoute(null);
+        setPreferredCombatMode('training');
+        setActiveTab('combat');
+        return;
+      case 'map':
+        setOverflowRoute('map');
+        return;
+      case 'hunting_grounds':
+        setOverflowRoute(null);
+        setPreferredCombatMode('hunting');
+        setActiveTab('combat');
+        return;
+      case 'dungeons':
+        setOverflowRoute(null);
+        setPreferredCombatMode('dungeons');
+        setActiveTab('combat');
+        return;
+      case 'infinite_dungeon':
+        setOverflowRoute(null);
+        setPreferredCombatMode('infinite');
+        setActiveTab('combat');
+        return;
+      case 'raids':
+        setOverflowRoute(null);
+        setPreferredCombatMode('raids');
+        setActiveTab('combat');
+        return;
+      case 'quests':
+        setOverflowRoute('quests');
+        return;
+      case 'factions':
+        setOverflowRoute('factions');
+        return;
+      case 'endgame':
+        setOverflowRoute('endgame');
+        return;
+      case 'lore':
+        setOverflowRoute('lore');
+        return;
+    }
+  };
+
+  const isSidebarRouteActive = (routeId: SidebarRouteId): boolean => {
+    if (overflowRoute !== null) {
+      return overflowRoute === routeId;
+    }
+    switch (routeId) {
+      case 'character':
+        return activeTab === 'character';
+      case 'inventory':
+        return activeTab === 'inventory' && invSubTab === 'bag';
+      case 'bank':
+        return activeTab === 'inventory' && invSubTab === 'bank';
+      case 'shop':
+        return activeTab === 'inventory' && invSubTab === 'shop';
+      case 'gathering':
+        return activeTab === 'skills' && preferredSkillCategory === 'gathering';
+      case 'workshop':
+        return activeTab === 'workshop';
+      case 'magic':
+        return activeTab === 'skills' && preferredSkillCategory === 'magic';
+      case 'guile_trade':
+        return activeTab === 'skills' && preferredSkillCategory === 'rogue';
+      case 'lore_exploration':
+        return activeTab === 'skills' && preferredSkillCategory === 'social';
+      case 'science_medicine':
+        return activeTab === 'skills' && preferredSkillCategory === 'support';
+      case 'combat_training':
+        return activeTab === 'combat' && preferredCombatMode === 'training';
+      case 'hunting_grounds':
+        return activeTab === 'combat' && preferredCombatMode === 'hunting';
+      case 'dungeons':
+        return activeTab === 'combat' && preferredCombatMode === 'dungeons';
+      case 'infinite_dungeon':
+        return activeTab === 'combat' && preferredCombatMode === 'infinite';
+      case 'raids':
+        return activeTab === 'combat' && preferredCombatMode === 'raids';
+      default:
+        return false;
+    }
+  };
+
+  const activeParty = saveState.account.partyState;
+  const activeTaskProgressPct = useMemo(() => {
+    if (activeChar.activeTask.kind === 'skill' && activeChar.activeTask.targetId) {
+      const act = contentRegistry.actions.get(activeChar.activeTask.targetId);
+      const dur = Math.max(10, act?.durationTicks ?? 30);
+      return Math.min(100, Math.round(((activeChar.activeTask.progressTicks % dur) / dur) * 100));
+    }
+    if (activeChar.activeTask.kind === 'craft' && activeChar.activeTask.targetId) {
+      const rec = contentRegistry.recipes.get(activeChar.activeTask.targetId);
+      const dur = Math.max(10, rec?.durationTicks ?? 30);
+      return Math.min(100, Math.round(((activeChar.activeTask.progressTicks % dur) / dur) * 100));
+    }
+    if (activeChar.combatState) {
+      const { enemyHp, enemyMaxHp } = activeChar.combatState;
+      return Math.max(0, Math.min(100, Math.round(((enemyMaxHp - enemyHp) / Math.max(1, enemyMaxHp)) * 100)));
+    }
+    return 0;
+  }, [activeChar.activeTask, activeChar.combatState]);
+
   return (
     <>
       {/* Hidden SVG Colorblind Filter Definitions (M11 Accessibility) */}
@@ -982,9 +1374,9 @@ export default function App() {
         {/* Widescreen Desktop Navigation Sidebar (>= 1024px) */}
         <aside
           aria-label="Desktop Navigation"
-          className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] sticky top-0 h-screen overflow-y-auto"
+          className="hidden lg:flex lg:flex-col lg:w-68 lg:shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] sticky top-0 h-screen overflow-y-auto"
         >
-          {/* Brand & Hero Card */}
+          {/* Brand, Theme Toggle & Settings Cog Header */}
           <div className="p-4 border-b border-[var(--border-hairline)] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1000,14 +1392,31 @@ export default function App() {
                   <div className="text-xs font-semibold truncate">{activeChar.name}</div>
                 </div>
               </div>
-              <button
-                type="button"
-                aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-                onClick={handleToggleTheme}
-                className="min-h-[38px] min-w-[38px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+                  title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+                  onClick={handleToggleTheme}
+                  className="min-h-[36px] min-w-[36px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  data-testid="header-settings-cog-btn"
+                  aria-label="Open Settings"
+                  title="Settings"
+                  onClick={() => selectOverflowRoute('settings')}
+                  className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center transition-colors ${
+                    overflowRoute === 'settings'
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <SettingsIcon className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 text-xs space-y-1">
@@ -1064,9 +1473,12 @@ export default function App() {
               </div>
             </div>
 
-            {/* Persistent Active Task / Combat Status Tracker with Context-Aware Stop/Flee */}
+            {/* Persistent Live Activity Card with Progress Bar, Passives Jump & Party Status */}
             {(() => {
               const tracker = getActiveTaskTrackerInfo(activeChar);
+              const activePassivesCount = activeChar.passiveSlots.filter((s) =>
+                Boolean(s.passiveId)
+              ).length;
               return (
                 <div
                   data-testid="sidebar-active-task-tracker"
@@ -1076,12 +1488,34 @@ export default function App() {
                     <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
                       {tracker.headerLabel}
                     </span>
-                    <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
-                      Passives: {activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
-                      {activeChar.unlockedPassiveSlotCount}
-                    </span>
+                    <button
+                      type="button"
+                      data-testid="live-activity-passives-btn"
+                      onClick={() => {
+                        setOverflowRoute(null);
+                        setPreferredWorkshopSubTab('passives');
+                        setActiveTab('workshop');
+                      }}
+                      className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] hover:bg-[var(--accent-gold)]/20"
+                    >
+                      Passives {activePassivesCount}/{activeChar.unlockedPassiveSlotCount}
+                    </button>
                   </div>
                   <div className="text-[11px] font-semibold truncate">{tracker.detailText}</div>
+                  {activeChar.activeTask.kind !== 'idle' && (
+                    <div className="h-1.5 rounded-full bg-black/30 overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--accent-gold)] transition-all duration-150"
+                        style={{ width: `${activeTaskProgressPct}%` }}
+                      />
+                    </div>
+                  )}
+                  {activeParty && activeParty.members.length > 1 && (
+                    <div className="text-[10px] font-mono-num text-cyan-300 flex items-center gap-1">
+                      <Users className="h-3 w-3 shrink-0" />
+                      Party: {activeParty.members.length}/8 ({activeParty.mode})
+                    </div>
+                  )}
                   {tracker.canCancel && tracker.cancelIntent && (
                     <div className="flex items-center gap-1.5 pt-0.5">
                       <button
@@ -1100,65 +1534,91 @@ export default function App() {
             })()}
           </div>
 
-          {/* Primary Tabs */}
-          <div className="p-3 space-y-1">
-            <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-              Core Play
-            </div>
-            {PRIMARY_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = overflowRoute === null && activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => selectPrimaryTab(tab.id)}
-                  className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${
-                    isActive
-                      ? 'bg-[var(--accent-gold)]/15 border border-[var(--accent-gold)]/55 text-[var(--accent-gold)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{contentRegistry.strings.t(tab.labelKey)}</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* 4-Group Sidebar Navigation (Settings lives in Header Cog beside Theme Toggle) */}
+          <nav aria-label="Sidebar Groups" className="p-3 space-y-3">
+            {SIDEBAR_GROUPS.map((group) => (
+              <div
+                key={group.id}
+                data-testid={`sidebar-group-${group.id}`}
+                className="space-y-1"
+              >
+                <div className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-bold text-[var(--text-secondary)]">
+                  {group.label}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = isSidebarRouteActive(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`sidebar-route-${item.id}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => selectSidebarRoute(item.id)}
+                      className={`w-full min-h-[36px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
+                        isActive
+                          ? 'bg-[var(--accent-gold)]/15 border border-[var(--accent-gold)]/55 text-[var(--accent-gold)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.id === 'lore' && unreadCodexCount > 0 && (
+                        <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] shrink-0">
+                          {unreadCodexCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
 
-          {/* World & System Routes */}
-          <div className="px-3 pb-3 space-y-1 border-t border-[var(--border-hairline)] pt-3">
-            <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-              World &amp; System
-            </div>
-            {SIDEBAR_OVERFLOW_ROUTES.map((item) => {
-              const Icon = item.icon;
-              const isActive = overflowRoute === item.id;
-              return (
+          {/* Unified Sidebar Notification & Tooltip Dock */}
+          <div
+            data-testid="sidebar-notification-dock"
+            className="px-3 pb-3 border-t border-[var(--border-hairline)] pt-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1">
+                <Bell className="h-3 w-3 text-[var(--accent-gold)]" />
+                Activity Feed ({notifications.length})
+              </span>
+              {notifications.length > 0 && (
                 <button
-                  key={item.id}
                   type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => selectOverflowRoute(item.id)}
-                  className={`w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
-                    isActive
-                      ? 'bg-[var(--accent-gold)]/15 border border-[var(--accent-gold)]/55 text-[var(--accent-gold)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  }`}
+                  onClick={() => setNotifications([])}
+                  className="text-[10px] text-[var(--accent-gold)] hover:underline"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{contentRegistry.strings.t(item.labelKey)}</span>
-                  </span>
-                  {item.id === 'lore' && unreadCodexCount > 0 && (
-                    <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] shrink-0">
-                      {unreadCodexCount}
-                    </span>
-                  )}
+                  Clear
                 </button>
-              );
-            })}
+              )}
+            </div>
+            {notifications.length === 0 ? (
+              <div className="text-[10px] text-[var(--text-secondary)] italic px-1">
+                No recent alerts.
+              </div>
+            ) : (
+              <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                {notifications.slice(0, 5).map((item) => (
+                  <div
+                    key={item.id}
+                    className={`rounded-lg border px-2 py-1 text-[10px] leading-snug ${
+                      item.tone === 'warn'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                        : item.tone === 'success'
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {item.text}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Desktop Footer Controls & Shortcut Legend */}
@@ -1226,7 +1686,7 @@ export default function App() {
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <div
                   title={`Carried: ${formatExactNumber(activeChar.carriedGold)}g · Bank: ${formatExactNumber(saveState.account.currencies.gold ?? 0)}g`}
-                  className="flex items-center gap-1 text-xs font-mono-num font-bold text-[var(--accent-gold)] px-2"
+                  className="flex items-center gap-1 text-xs font-mono-num font-bold text-[var(--accent-gold)] px-1.5"
                 >
                   <Coins className="h-3.5 w-3.5 shrink-0" />
                   <span>{formatCompactNumber(totalGold)}g</span>
@@ -1234,9 +1694,23 @@ export default function App() {
 
                 <button
                   type="button"
+                  aria-label="Toggle Alerts Feed"
+                  onClick={() => setMobileDockOpen((v) => !v)}
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] relative"
+                >
+                  <Bell className="h-4 w-4" />
+                  {notifications.length > 0 && (
+                    <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[9px] font-bold flex items-center justify-center">
+                      {notifications.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   aria-label="Quick Character Switcher"
                   onClick={() => setShowCharSwitcher(true)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   <Users className="h-4 w-4" />
                 </button>
@@ -1245,17 +1719,30 @@ export default function App() {
                   type="button"
                   aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
                   onClick={handleToggleTheme}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                 </button>
 
                 <button
                   type="button"
+                  aria-label="Open Settings"
+                  onClick={() => selectOverflowRoute('settings')}
+                  className={`min-h-[42px] min-w-[42px] rounded-xl border flex items-center justify-center ${
+                    overflowRoute === 'settings'
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <SettingsIcon className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
                   aria-label="Open More menu"
                   onClick={() => setOverflowSheetOpen(true)}
-                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
-                    overflowRoute !== null
+                  className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+                    overflowRoute !== null && overflowRoute !== 'settings'
                       ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
                       : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                   }`}
@@ -1267,6 +1754,32 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {mobileDockOpen && (
+              <div className="px-3 pb-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-1.5">
+                <div className="flex items-center justify-between pt-2 text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                  <span>Recent Activity Feed</span>
+                  <button
+                    type="button"
+                    onClick={() => setNotifications([])}
+                    className="text-[var(--accent-gold)]"
+                  >
+                    Clear
+                  </button>
+                </div>
+                {notifications.length === 0 ? (
+                  <div className="text-xs text-[var(--text-secondary)]">No recent alerts.</div>
+                ) : (
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {notifications.slice(0, 6).map((item) => (
+                      <div key={item.id} className="text-[11px] text-[var(--text-primary)]">
+                        • {item.text}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </header>
 
           {/* Main Scrollable Viewport */}
@@ -1417,11 +1930,12 @@ export default function App() {
                 eventLog={eventLog}
                 onJumpToOutfitter={() => {
                   setOverflowRoute(null);
-                  setInvSubTab('bank');
+                  setInvSubTab('shop');
                   setActiveTab('inventory');
                 }}
                 onJumpToCombat={(regionId) => {
                   if (regionId) setPreferredCombatRegionId(regionId);
+                  setPreferredCombatMode('hunting');
                   setOverflowRoute(null);
                   setActiveTab('combat');
                 }}
@@ -1435,9 +1949,16 @@ export default function App() {
                 activeChar={activeChar}
                 sendIntent={sendIntent}
                 initialSkillId={preferredSkillId}
+                lockedCategory={preferredSkillCategory}
                 onOpenInCodex={handleOpenInCodex}
                 onOpenWorkshopForSkill={(skillId) => {
                   setPreferredWorkshopSkillId(skillId);
+                  setPreferredWorkshopSubTab('craft');
+                  setOverflowRoute(null);
+                  setActiveTab('workshop');
+                }}
+                onOpenWorkshopPassives={() => {
+                  setPreferredWorkshopSubTab('passives');
                   setOverflowRoute(null);
                   setActiveTab('workshop');
                 }}
@@ -1448,7 +1969,14 @@ export default function App() {
                 activeChar={activeChar}
                 sendIntent={sendIntent}
                 initialRegionId={preferredCombatRegionId}
+                isolatedMode={preferredCombatMode}
+                initialSkillId={preferredSkillId}
                 onOpenInCodex={handleOpenInCodex}
+                onOpenWorkshopPassives={() => {
+                  setPreferredWorkshopSubTab('passives');
+                  setOverflowRoute(null);
+                  setActiveTab('workshop');
+                }}
               />
             ) : activeTab === 'workshop' ? (
               <WorkshopView
@@ -1457,10 +1985,8 @@ export default function App() {
                 sendIntent={sendIntent}
                 initialStationId={preferredStationId}
                 initialSkillId={preferredWorkshopSkillId}
-                onJumpToSkillAction={(skillId) => {
-                  setPreferredSkillId(skillId);
-                  setActiveTab('skills');
-                }}
+                initialSubTab={preferredWorkshopSubTab}
+                onJumpToSkillAction={navigateToSkill}
                 onOpenInCodex={handleOpenInCodex}
               />
             ) : activeTab === 'inventory' ? (

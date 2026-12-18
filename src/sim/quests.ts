@@ -538,3 +538,54 @@ export function selectDialogueChoiceOnDraft(params: {
 export function closeDialogueOnDraft(state: SaveState): void {
   state.activeDialogue = null;
 }
+
+/**
+ * Rollback-guarded daily reputation quest reset:
+ * Resets completed/active daily quests (`quest.isDaily === true`) ONLY when:
+ * 1) `effectiveDay > (character.dailyQuestResetDay ?? 0)`, AND
+ * 2) `deviceEpochMs` (when provided) is >= `(character.dailyQuestLastEpochMs ?? 0)` (blocks clock rollback exploits).
+ */
+export function resetDailyQuestsOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  inWorldDay?: number;
+  deviceEpochMs?: number;
+  registry?: ContentRegistry;
+}): { resetCount: number; blockedByRollback: boolean } {
+  const { state, character, deviceEpochMs } = params;
+  const registry = params.registry ?? contentRegistry;
+  const effectiveDay = params.inWorldDay ?? state.world.inWorldDay;
+  const lastResetDay = character.dailyQuestResetDay ?? 0;
+  const lastEpoch = character.dailyQuestLastEpochMs ?? 0;
+
+  if (deviceEpochMs !== undefined && deviceEpochMs < lastEpoch) {
+    return { resetCount: 0, blockedByRollback: true };
+  }
+  if (effectiveDay <= lastResetDay) {
+    return { resetCount: 0, blockedByRollback: false };
+  }
+
+  let resetCount = 0;
+  const dailyIds = new Set<ContentId>();
+  for (const q of registry.quests.all()) {
+    if (q.isDaily) dailyIds.add(q.id);
+  }
+
+  const prevLen = character.completedQuestIds.length;
+  character.completedQuestIds = character.completedQuestIds.filter((qId) => !dailyIds.has(qId));
+  resetCount += prevLen - character.completedQuestIds.length;
+
+  for (const qId of Object.keys(character.activeQuests)) {
+    if (dailyIds.has(qId)) {
+      delete character.activeQuests[qId];
+      resetCount++;
+    }
+  }
+
+  character.dailyQuestResetDay = effectiveDay;
+  if (deviceEpochMs !== undefined) {
+    character.dailyQuestLastEpochMs = deviceEpochMs;
+  }
+
+  return { resetCount, blockedByRollback: false };
+}

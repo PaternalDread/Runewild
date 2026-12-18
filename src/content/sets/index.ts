@@ -21,6 +21,13 @@ import type {
   ToolDef,
 } from '../../types/schema';
 import { T12_LADDER_TABLES, T12_TOOL_DROP_IDS_BY_BAND } from '../ladders/t12Ladders';
+import {
+  V100_SET_DROP_POOLS_BY_BAND,
+  V100_SUBCLASS_SETS,
+  V100_SUBCLASS_SET_ITEMS,
+  V100_SUBCLASS_SET_RECIPES,
+  V100_SUBCLASS_SET_STRINGS,
+} from './v100SubclassSets';
 
 export const SET_STRINGS: StringTable = {};
 export const EQUIPMENT_SETS: EquipmentSetDef[] = [];
@@ -1138,5 +1145,14 @@ for (const pt of PREEXISTING_ARTISAN_TOOLS) {
     unlockConditions: [],
     tags: ['tool', 'artisan_tool'],
   });
+}
+
+// Merge v1.0.0 600 Subclass Equipment Sets (40 subclasses x 15 sets)
+Object.assign(SET_STRINGS, V100_SUBCLASS_SET_STRINGS);
+EQUIPMENT_SETS.push(...V100_SUBCLASS_SETS);
+SET_ITEMS.push(...V100_SUBCLASS_SET_ITEMS);
+SET_RECIPES.push(...V100_SUBCLASS_SET_RECIPES);
+for (const band of [1, 2, 3, 4, 5] as const) {
+  SET_DROP_POOLS_BY_BAND[band].push(...V100_SET_DROP_POOLS_BY_BAND[band]);
 }
 

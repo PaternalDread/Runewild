@@ -25,6 +25,18 @@ import {
 } from './passives';
 import { getDefaultResourcesForClass, getDefaultSlottedAbilitiesForClass } from './raceClass';
 import { recordPrestigeStatInPlace } from './stats';
+import {
+  CANONICAL_SKILL_CATEGORIES,
+  REBIRTH_TIER_RULES,
+  computeHeirloomSlotCapacity,
+  computeRebirthBaseLp,
+  computeRebirthGoldCarryover,
+  computeRebirthTotalLp,
+  computeSkillBandLpForLevel,
+  type RebirthTierNumber,
+} from './v100Formulas';
+import { disbandPartyOnDraft } from './party';
+import type { SkillCategory } from '../types/schema';
 
 // ---------------------------------------------------------------------------
 // 1. Account Level & Account XP
@@ -509,6 +521,411 @@ export function performPrestigeOnDraft(params: {
 }
 
 // ---------------------------------------------------------------------------
+// 3B. v1.0.0 3-Tier Account-Wide Rebirth Ladder & Heirloom Vault
+// ---------------------------------------------------------------------------
+
+export interface RebirthCategorySummary {
+  category: SkillCategory;
+  skillsAt100Count: number;
+  totalSkillsInCategory: number;
+  requiredPerCategory: number;
+  met: boolean;
+}
+
+export interface RebirthEligibilityResult {
+  tier: RebirthTierNumber;
+  eligible: boolean;
+  accountLevel: number;
+  minAccountLevel: number;
+  averageSkillLevel: number;
+  minAverageSkillLevel: number;
+  totalSkillsAt100: number;
+  minTotalSkillsLv100: number;
+  categoryBreakdown: RebirthCategorySummary[];
+  allCategoriesMet: boolean;
+  reason?: string;
+}
+
+export interface RebirthPreview {
+  tier: RebirthTierNumber;
+  label: string;
+  eligible: boolean;
+  eligibility: RebirthEligibilityResult;
+  baseLp: number;
+  skillBandLp: number;
+  tierMultiplier: number;
+  totalLp: number;
+  liquidGoldBefore: number;
+  goldCarryover: number;
+  nextPrestigeCount: number;
+  heirloomCapacityAfter: number;
+  grantsParagonTitle: boolean;
+  retainedAssets: string[];
+  wipedAssets: string[];
+}
+
+function getBestCharacterForRebirth(
+  state: SaveState,
+  characterId?: string
+): CharacterState | undefined {
+  if (characterId && state.characters[characterId]) {
+    return state.characters[characterId];
+  }
+  return state.characters[state.activeCharacterId] ?? Object.values(state.characters)[0];
+}
+
+export function evaluateRebirthEligibility(
+  state: SaveState,
+  tier: RebirthTierNumber,
+  registry: ContentRegistry = contentRegistry,
+  characterId?: string
+): RebirthEligibilityResult {
+  const rule = REBIRTH_TIER_RULES[tier];
+  const char = getBestCharacterForRebirth(state, characterId);
+  const allSkills = registry.skills.all();
+  const accountLevel = state.account.accountLevel ?? 1;
+
+  const countsByCat: Record<SkillCategory, { at100: number; total: number }> = {
+    gathering: { at100: 0, total: 0 },
+    processing: { at100: 0, total: 0 },
+    magic: { at100: 0, total: 0 },
+    combat: { at100: 0, total: 0 },
+    rogue: { at100: 0, total: 0 },
+    social: { at100: 0, total: 0 },
+    support: { at100: 0, total: 0 },
+  };
+
+  let sumLevels = 0;
+  let totalSkillsAt100 = 0;
+
+  for (let i = 0; i < allSkills.length; i++) {
+    const sk = allSkills[i];
+    const lv = char?.skills[sk.id]?.level ?? 1;
+    sumLevels += lv;
+    const cat = sk.category as SkillCategory;
+    if (countsByCat[cat]) {
+      countsByCat[cat].total += 1;
+      if (lv >= 100) {
+        countsByCat[cat].at100 += 1;
+      }
+    }
+    if (lv >= 100) {
+      totalSkillsAt100 += 1;
+    }
+  }
+
+  const averageSkillLevel =
+    allSkills.length > 0 ? Number((sumLevels / allSkills.length).toFixed(1)) : 1;
+
+  const isParagonTier = tier === 3;
+  const categoryBreakdown: RebirthCategorySummary[] = CANONICAL_SKILL_CATEGORIES.map((cat) => {
+    const bucket = countsByCat[cat];
+    const req = isParagonTier ? bucket.total : rule.minPerCategoryAt100;
+    return {
+      category: cat,
+      skillsAt100Count: bucket.at100,
+      totalSkillsInCategory: bucket.total,
+      requiredPerCategory: req,
+      met: bucket.at100 >= req,
+    };
+  });
+
+  const allCategoriesMet = categoryBreakdown.every((c) => c.met);
+  const meetsAcc = accountLevel >= rule.minAccountLevel;
+  const meetsAvg = averageSkillLevel >= rule.minAverageSkillLevel;
+  const meetsTotal100 = isParagonTier
+    ? totalSkillsAt100 >= allSkills.length && allSkills.length > 0
+    : totalSkillsAt100 >= rule.minSkillsAt100;
+
+  const eligible = Boolean(char && !char.partyPaused && meetsAcc && meetsAvg && meetsTotal100 && allCategoriesMet);
+
+  let reason: string | undefined;
+  if (!char) {
+    reason = 'No character available.';
+  } else if (char.partyPaused) {
+    reason = 'Cannot rebirth while deployed in an active party.';
+  } else if (!meetsAcc) {
+    reason = `Requires Account Level ${rule.minAccountLevel}+ (current ${accountLevel}).`;
+  } else if (!meetsAvg) {
+    reason = `Requires Average Skill Level ${rule.minAverageSkillLevel}+ (current ${averageSkillLevel}).`;
+  } else if (!meetsTotal100) {
+    reason = `Requires ${rule.minSkillsAt100} skills at Lv 100+ (current ${totalSkillsAt100}/${allSkills.length}).`;
+  } else if (!allCategoriesMet) {
+    const missing = categoryBreakdown.filter((c) => !c.met).map((c) => `${c.category} (${c.skillsAt100Count}/${c.requiredPerCategory})`);
+    reason = `Requires >= ${rule.minPerCategoryAt100} Lv 100+ skills per category: ${missing.join(', ')}.`;
+  }
+
+  return {
+    tier,
+    eligible,
+    accountLevel,
+    minAccountLevel: rule.minAccountLevel,
+    averageSkillLevel,
+    minAverageSkillLevel: rule.minAverageSkillLevel,
+    totalSkillsAt100,
+    minTotalSkillsLv100: rule.minSkillsAt100,
+    categoryBreakdown,
+    allCategoriesMet,
+    reason,
+  };
+}
+
+export function computeRebirthPreview(
+  state: SaveState,
+  tier: RebirthTierNumber,
+  registry: ContentRegistry = contentRegistry,
+  characterId?: string
+): RebirthPreview {
+  const rule = REBIRTH_TIER_RULES[tier];
+  const eligibility = evaluateRebirthEligibility(state, tier, registry, characterId);
+  const char = getBestCharacterForRebirth(state, characterId);
+  const allSkills = registry.skills.all();
+
+  let skillBandLp = 0;
+  if (char) {
+    for (let i = 0; i < allSkills.length; i++) {
+      const lv = char.skills[allSkills[i].id]?.level ?? 1;
+      skillBandLp += computeSkillBandLpForLevel(lv);
+    }
+  }
+
+  const baseLp = computeRebirthBaseLp({
+    accountLevel: state.account.accountLevel ?? 1,
+    highestWorldTier: state.account.highestWorldTierUnlocked ?? 1,
+    deepestInfiniteFloor: state.account.deepestInfiniteDungeonFloor ?? 0,
+  });
+
+  // Fresh save / ineligible rebirth strictly reports 0 projected LP!
+  const totalLp = eligibility.eligible
+    ? computeRebirthTotalLp({ baseLp, skillBandLp, tier })
+    : 0;
+
+  let liquidGoldBefore = state.account.currencies.gold ?? 0;
+  for (const ch of Object.values(state.characters)) {
+    if (ch) liquidGoldBefore += ch.carriedGold ?? 0;
+  }
+
+  const currentPrestige = Math.max(
+    state.account.accountPrestigeCount ?? 0,
+    state.account.stats?.totalPrestiges ?? 0
+  );
+  const nextPrestigeCount = currentPrestige + 1;
+  const goldCarryover = computeRebirthGoldCarryover(liquidGoldBefore, nextPrestigeCount);
+  const heirloomCapacityAfter = computeHeirloomSlotCapacity(nextPrestigeCount);
+
+  return {
+    tier,
+    label: rule.name,
+    eligible: eligibility.eligible,
+    eligibility,
+    baseLp,
+    skillBandLp,
+    tierMultiplier: rule.lpMultiplier,
+    totalLp,
+    liquidGoldBefore,
+    goldCarryover,
+    nextPrestigeCount,
+    heirloomCapacityAfter,
+    grantsParagonTitle: tier === 3,
+    retainedAssets: [
+      'Legacy Points & Legacy Upgrades',
+      'Account Level & Account XP',
+      `Shared Bank Slot Capacity (${state.sharedBank.maxSlots} slots; items cleared)`,
+      'Workshop Stations & Tiers',
+      'Account Masteries (scaling resumes cleanly)',
+      'Lore Codex, Achievements & Unlocked Classes',
+      'Unlocked World Tiers & Frontier Discovery',
+      `Heirloom Vault (${state.account.heirloomVault?.items.length ?? 0}/${heirloomCapacityAfter} slots after rebirth)`,
+      `5% Liquid Gold Carryover (+${goldCarryover.toLocaleString()}g, capped)`,
+      'Account Profile & Lifetime Statistics',
+    ],
+    wipedAssets: [
+      'All Character Skill Levels & XP (reset to Lv 1)',
+      'All Character Class Levels, XP & Subclass Selections',
+      'All Character Inventories, 12-Slot Equipment & Tool Belt Items',
+      'Shared Bank Item Contents & Overflow Stash',
+      'Carried & Bank Gold (beyond 5% capped carryover)',
+      'Active & Completed Quest Progress & Per-Character Faction Standing',
+      'Active Parties & Active Dungeon/Raid Runs',
+    ],
+  };
+}
+
+export function performRebirthOnDraft(params: {
+  state: SaveState;
+  characterId?: string;
+  tier: RebirthTierNumber;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): { ok: boolean; legacyPointsEarned: number; goldCarriedOver: number } {
+  const { state, tier, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  const char = getBestCharacterForRebirth(state, params.characterId);
+  if (!char) return { ok: false, legacyPointsEarned: 0, goldCarriedOver: 0 };
+
+  const preview = computeRebirthPreview(state, tier, registry, char.id);
+  if (!preview.eligible || preview.totalLp <= 0) {
+    return { ok: false, legacyPointsEarned: 0, goldCarriedOver: 0 };
+  }
+
+  // Disband any active party first so no stale locks or paused snapshots survive
+  if (state.account.partyState) {
+    disbandPartyOnDraft({ state, events });
+  }
+
+  const earnedLp = preview.totalLp;
+  const goldCarryover = preview.goldCarryover;
+  const nextPrestige = preview.nextPrestigeCount;
+
+  state.account.legacyPoints = (state.account.legacyPoints ?? 0) + earnedLp;
+  state.account.accountPrestigeCount = nextPrestige;
+  if (!state.account.rebirthTierCounts) {
+    state.account.rebirthTierCounts = { tier1: 0, tier2: 0, tier3: 0 };
+  }
+  if (tier === 1) state.account.rebirthTierCounts.tier1 += 1;
+  else if (tier === 2) state.account.rebirthTierCounts.tier2 += 1;
+  else if (tier === 3) {
+    state.account.rebirthTierCounts.tier3 += 1;
+    state.account.paragonUnlocked = true;
+  }
+
+  if (!state.account.heirloomVault) {
+    state.account.heirloomVault = { maxSlots: preview.heirloomCapacityAfter, items: [] };
+  } else {
+    state.account.heirloomVault.maxSlots = Math.max(
+      state.account.heirloomVault.maxSlots,
+      preview.heirloomCapacityAfter
+    );
+  }
+
+  recordPrestigeStatInPlace(state.account);
+  char.prestigeCount = (char.prestigeCount ?? 0) + 1;
+
+  // Account XP bonus for completing Rebirth
+  grantAccountXpOnDraft(state, 200 + earnedLp * 4, events);
+
+  // Wipe Shared Bank contents & Overflow Stash (KEEP maxSlots & bankUpgradesPurchased!)
+  state.sharedBank.items = [];
+  state.overflowStash = [];
+  state.account.currencies.gold = goldCarryover;
+  state.account.dungeonLockouts = {};
+
+  const legacyBonuses = getLegacyUpgradeBonuses(state.account);
+
+  // Reset ALL characters on the account
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    resetSingleCharacterForAccountPrestige(ch, state, legacyBonuses, registry, events);
+    ch.activeConsumables = [];
+    ch.consumableCooldowns = {};
+    ch.pausedPartySnapshot = undefined;
+  }
+
+  syncUnlockedWorldTiersInPlace(state, registry);
+
+  events.push({
+    type: 'REBIRTH_COMPLETED',
+    characterId: char.id,
+    rebirthTier: tier,
+    prestigeCount: nextPrestige,
+    legacyPointsEarned: earnedLp,
+    totalLegacyPoints: state.account.legacyPoints,
+    goldCarriedOver: goldCarryover,
+  });
+
+  events.push({
+    type: 'PRESTIGE_COMPLETED',
+    characterId: char.id,
+    prestigeCount: nextPrestige,
+    legacyPointsEarned: earnedLp,
+    totalLegacyPoints: state.account.legacyPoints,
+  });
+
+  return { ok: true, legacyPointsEarned: earnedLp, goldCarriedOver: goldCarryover };
+}
+
+export function storeHeirloomOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  registry?: ContentRegistry;
+}): boolean {
+  const { state, character, instanceId } = params;
+  const registry = params.registry ?? contentRegistry;
+  const prestige = Math.max(
+    state.account.accountPrestigeCount ?? 0,
+    state.account.stats?.totalPrestiges ?? 0
+  );
+  const maxSlots = computeHeirloomSlotCapacity(prestige);
+  if (!state.account.heirloomVault) {
+    state.account.heirloomVault = { maxSlots, items: [] };
+  } else {
+    state.account.heirloomVault.maxSlots = Math.max(state.account.heirloomVault.maxSlots, maxSlots);
+  }
+  const vault = state.account.heirloomVault;
+  if (vault.items.length >= vault.maxSlots) return false;
+
+  const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+  const inst = character.inventory[idx];
+  const def = registry.items.get(inst.itemId);
+  if (!def || (def.kind !== 'equipment' && def.kind !== 'tool')) return false;
+
+  // Preserve exact tier/rarity, durability, upgradeLevel, enchantments, and affixes!
+  vault.items.push({
+    ...inst,
+    quantity: 1,
+    affixes: inst.affixes ? inst.affixes.map((a) => ({ ...a })) : undefined,
+    enchantmentIds: inst.enchantmentIds ? [...inst.enchantmentIds] : undefined,
+    locked: true,
+  });
+  character.inventory.splice(idx, 1);
+  return true;
+}
+
+export function retrieveHeirloomOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  const vault = state.account.heirloomVault;
+  if (!vault) return false;
+
+  const idx = vault.items.findIndex((i) => i.instanceId === instanceId);
+  if (idx < 0) return false;
+
+  const inst = vault.items[idx];
+  // Heirloom retrieval preserves all stats/affixes/durability and obeys normal repair costs;
+  // it NEVER bypasses World Tier, Dungeon/Raid, or Faction Rep gates.
+  routeItemWithSpillover({
+    state,
+    character,
+    spec: {
+      itemId: inst.itemId,
+      tier: inst.tier,
+      quantity: 1,
+      durability: inst.durability,
+      maxDurability: inst.maxDurability,
+      enchantmentIds: inst.enchantmentIds,
+      uniqueEffectId: inst.uniqueEffectId,
+      upgradeLevel: inst.upgradeLevel,
+      affixes: inst.affixes,
+      locked: inst.locked,
+    },
+    source: 'generic',
+    registry,
+    events,
+    emitDetailed: true,
+  });
+  vault.items.splice(idx, 1);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // 4. World Tiers (WT 1-10)
 // ---------------------------------------------------------------------------
 
@@ -550,9 +967,9 @@ export interface WorldTierAccountSnapshot {
   killCounts: Record<string, number>;
 }
 
-function computeCharacterGearPower(
+export function computeCharacterGearPower(
   ch: CharacterState,
-  registry: ContentRegistry
+  registry: ContentRegistry = contentRegistry
 ): number {
   let power = 0;
   for (const inst of Object.values(ch.equipment)) {
@@ -572,6 +989,22 @@ function computeCharacterGearPower(
         (s.critChancePct ?? 0) * 2) *
       mult *
       upgMult;
+    if (inst.affixes && inst.affixes.length > 0) {
+      for (let a = 0; a < inst.affixes.length; a++) {
+        const aff = inst.affixes[a];
+        if (aff.stat === 'attack' || aff.stat === 'strength' || aff.stat === 'magicPower') {
+          power += aff.value * 2;
+        } else if (aff.stat === 'armor' || aff.stat === 'defense') {
+          power += aff.value * 1.5;
+        } else if (aff.stat === 'maxHp') {
+          power += aff.value * 0.5;
+        } else if (aff.stat === 'critChancePct' || aff.stat === 'allDamagePct') {
+          power += aff.value * 2;
+        } else {
+          power += aff.value;
+        }
+      }
+    }
   }
   return Math.round(power);
 }
@@ -581,7 +1014,10 @@ export function getWorldTierAccountSnapshot(
   registry: ContentRegistry = contentRegistry
 ): WorldTierAccountSnapshot {
   const account = state.account;
-  let maxPrestige = account.stats?.totalPrestiges ?? 0;
+  let maxPrestige = Math.max(
+    account.accountPrestigeCount ?? 0,
+    account.stats?.totalPrestiges ?? 0
+  );
   let anySmelteryCleared = Boolean(state.world.storyFlags?.sunken_smeltery_cleared);
   let bestAverageSkillLevel = 1;
   let bestGearPower = 0;
@@ -626,37 +1062,51 @@ export function evaluateWorldTierUnlock(
 ): { unlocked: boolean; checks: { label: string; met: boolean }[] } {
   if (wt.tier <= 1) return { unlocked: true, checks: [] };
 
+  const prestigeMet = snap.maxPrestige >= wt.minPrestigeCount;
+  const accountLvMet = snap.accountLevel >= wt.minAccountLevel;
+  const infFloorMet = snap.deepestInfiniteFloor >= wt.minInfiniteFloor;
+  const gearPowerMet =
+    wt.minGearPower === undefined ? true : snap.bestGearPower >= wt.minGearPower;
+  const avgSkillMet =
+    wt.minAverageSkillLevel === undefined
+      ? false
+      : snap.bestAverageSkillLevel >= wt.minAverageSkillLevel;
+  const frontierRingMet =
+    wt.minFrontierRing === undefined
+      ? false
+      : snap.deepestFrontierRing >= wt.minFrontierRing;
+
   const checks: { label: string; met: boolean }[] = [
     {
       label: `Account Lv ${snap.accountLevel}/${wt.minAccountLevel}`,
-      met: snap.accountLevel >= wt.minAccountLevel,
+      met: accountLvMet,
     },
     {
       label: `Prestiges ${snap.maxPrestige}/${wt.minPrestigeCount}`,
-      met: snap.maxPrestige >= wt.minPrestigeCount,
+      met: prestigeMet,
     },
     {
       label: `Inf. Floor ${snap.deepestInfiniteFloor}/${wt.minInfiniteFloor}`,
-      met: snap.deepestInfiniteFloor >= wt.minInfiniteFloor,
+      met: infFloorMet,
     },
   ];
 
   if (wt.minAverageSkillLevel !== undefined) {
     checks.push({
       label: `Avg Skill Lv ${snap.bestAverageSkillLevel}/${wt.minAverageSkillLevel}`,
-      met: snap.bestAverageSkillLevel >= wt.minAverageSkillLevel,
+      met: avgSkillMet,
     });
   }
   if (wt.minFrontierRing !== undefined) {
     checks.push({
       label: `Frontier Ring ${snap.deepestFrontierRing}/${wt.minFrontierRing}`,
-      met: snap.deepestFrontierRing >= wt.minFrontierRing,
+      met: frontierRingMet,
     });
   }
   if (wt.minGearPower !== undefined) {
     checks.push({
       label: `Gear Power ${snap.bestGearPower}/${wt.minGearPower}`,
-      met: snap.bestGearPower >= wt.minGearPower,
+      met: gearPowerMet,
     });
   }
   if (wt.requiredBossIds && wt.requiredBossIds.length > 0) {
@@ -674,9 +1124,24 @@ export function evaluateWorldTierUnlock(
     };
   }
 
-  const unlocked =
-    checks.some((c) => c.met) || (wt.tier === 2 && snap.anySmelteryCleared);
-  return { unlocked, checks };
+  // WT 4 & WT 5 require mandatory Prestige >= 1 (and WT 5 also requires Gear Power >= 450)
+  // alongside any single progression bypass check.
+  if (wt.minPrestigeCount > 0 && !prestigeMet) {
+    return { unlocked: false, checks };
+  }
+  if (wt.tier >= 5 && wt.minGearPower !== undefined && !gearPowerMet) {
+    return { unlocked: false, checks };
+  }
+
+  const optionalMet =
+    accountLvMet ||
+    infFloorMet ||
+    avgSkillMet ||
+    frontierRingMet ||
+    (wt.tier <= 4 && wt.minGearPower !== undefined && gearPowerMet) ||
+    (wt.tier === 2 && snap.anySmelteryCleared);
+
+  return { unlocked: optionalMet, checks };
 }
 
 export function syncUnlockedWorldTiersInPlace(

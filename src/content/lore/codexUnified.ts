@@ -3,6 +3,7 @@
 // and merges lightweight narrative overlays from loreEntries.
 
 import { contentRegistry, type ContentRegistry } from '../../registry/contentRegistry';
+import { getAchievementProgressList } from '../../sim/achievements';
 import { getAllRegions, getRegionDisplayDescription, getRegionDisplayName } from '../../sim/frontier';
 import { getFactionRankInfo } from '../../sim/factions';
 import type {
@@ -669,67 +670,72 @@ export function buildUnifiedCodexEntries(
     });
   }
 
-  // 10. ACHIEVEMENTS & ACCOUNT FEATS
-  const featSpecs: { id: string; title: string; tag: string; done: boolean; desc: string; progress: string }[] = [
-    {
-      id: 'codex_feat_anchor',
-      title: 'Cartographer of Kaeldrin',
-      tag: 'exploration',
-      done: discoveredRegions.size >= 5,
-      desc: 'Discover 5 or more Anchor or Frontier regions on the Interactive World Map.',
-      progress: `${discoveredRegions.size} / 5`,
-    },
-    {
-      id: 'codex_feat_frontier',
-      title: 'Beyond the Pale Pioneer',
-      tag: 'frontier',
-      done: Object.keys(saveState.world.generatedFrontierRegions ?? {}).length >= 1,
-      desc: 'Survey and generate your first Procedural Infinite Frontier region.',
-      progress: `${Object.keys(saveState.world.generatedFrontierRegions ?? {}).length} / 1`,
-    },
-    {
-      id: 'codex_feat_lore',
-      title: 'Grand Archivist',
-      tag: 'lore',
-      done: discoveredLore.size >= 12,
-      desc: 'Uncover 12 Chronicles of Kaeldrin & The Runewild.',
-      progress: `${discoveredLore.size} / 12`,
-    },
-    {
-      id: 'codex_feat_prestige',
-      title: 'Eternal Rebirth',
-      tag: 'endgame',
-      done: (activeChar.prestigeCount ?? 0) >= 1,
-      desc: 'Complete a Prestige Rebirth and claim Legacy Points.',
-      progress: `${activeChar.prestigeCount ?? 0} / 1`,
-    },
-    {
-      id: 'codex_feat_world_tier',
-      title: 'Ascendant World Tier',
-      tag: 'endgame',
-      done: (saveState.account.highestWorldTierUnlocked ?? 1) >= 2,
-      desc: 'Unlock World Tier II or higher across your account.',
-      progress: `WT ${saveState.account.highestWorldTierUnlocked ?? 1}`,
-    },
-  ];
-  for (const feat of featSpecs) {
+  // Append Dungeons & Dedicated Raids under Regions & World
+  for (const dung of registry.dungeons.all()) {
+    const reg = registry.regions.get(dung.regionId);
+    const clears = dung.isRaid
+      ? saveState.account.raidClears?.[dung.id] ?? 0
+      : saveState.account.dungeonClears?.[dung.id] ?? 0;
+    const relatedLinks: CodexCrossLink[] = [];
+    if (reg) {
+      relatedLinks.push({
+        id: reg.id,
+        label: `Region: ${getRegionDisplayName(reg, registry)}`,
+        category: 'regions_factions',
+      });
+    }
     entries.push({
-      id: feat.id,
-      entityId: feat.id,
+      id: `dungeon_codex_${dung.id}`,
+      entityId: dung.id,
+      category: 'regions_factions',
+      title: registry.strings.t(dung.nameKey),
+      subtitle: `${dung.isRaid ? 'Raid (4–8 Party)' : 'Dungeon'} · Lv ${dung.recommendedLevel} · ${dung.pacingTier ?? 'medium'}`,
+      filterTag: dung.isRaid ? 'raid' : 'dungeon',
+      tierLabel: `Lv ${dung.recommendedLevel}`,
+      discovered: true,
+      unread: unreadSet.has(dung.id),
+      pinned: pinnedSet.has(`dungeon_codex_${dung.id}`),
+      unlockHint: dung.isRaid
+        ? 'Assemble a 4 to 8 member party in Combat → Raids to challenge.'
+        : 'Challenge from Combat → Dungeons across Novice to Abyssal difficulties.',
+      tagline: dung.isRaid
+        ? `Dedicated ${dung.minPartySize ?? 4}–${dung.maxPartySize ?? 8} Party Raid · ${clears} Clears`
+        : `${Object.keys(dung.rooms).length} Rooms · ${clears} Clears`,
+      loreBody: `${registry.strings.t(dung.nameKey)} in ${reg ? getRegionDisplayName(reg, registry) : dung.regionId}. Recommended Level ${dung.recommendedLevel}.`,
+      quickStats: [
+        { label: 'Type', value: dung.isRaid ? 'Raid' : 'Dungeon' },
+        { label: 'Rec. Level', value: String(dung.recommendedLevel) },
+        { label: 'Pacing', value: dung.pacingTier ?? 'medium' },
+        { label: 'Clears', value: String(clears) },
+      ],
+      relatedLinks,
+    });
+  }
+
+  // 10. ACHIEVEMENTS & ACCOUNT FEATS (All 72 MMO-Scale Achievements)
+  const achProgressList = getAchievementProgressList(saveState, registry);
+  for (const row of achProgressList) {
+    const progressLabel = `${row.currentValue} / ${row.targetValue}`;
+    entries.push({
+      id: row.def.id,
+      entityId: row.def.id,
       category: 'achievements',
-      title: feat.title,
-      subtitle: `${feat.tag} · ${feat.done ? 'Completed' : feat.progress}`,
-      filterTag: feat.tag,
-      tierLabel: feat.done ? 'Done' : feat.progress,
+      title: row.def.name,
+      subtitle: `${row.def.category} · ${row.unlocked ? 'Completed' : progressLabel}`,
+      filterTag: row.def.category,
+      tierLabel: row.unlocked ? 'Done' : progressLabel,
       discovered: true,
       unread: false,
-      pinned: pinnedSet.has(feat.id),
-      unlockHint: feat.desc,
-      tagline: feat.done ? 'Completed Account Feat' : 'In Progress',
-      loreBody: feat.desc,
+      pinned: pinnedSet.has(row.def.id),
+      unlockHint: row.def.description,
+      tagline: row.unlocked
+        ? `Completed (+${row.def.accountXpReward} Acc XP${row.def.titleReward ? ` · Title: ${row.def.titleReward}` : ''})`
+        : `In Progress (+${row.def.accountXpReward} Acc XP)`,
+      loreBody: row.def.description,
       quickStats: [
-        { label: 'Status', value: feat.done ? 'Completed' : 'In Progress' },
-        { label: 'Progress', value: feat.progress },
+        { label: 'Status', value: row.unlocked ? 'Completed' : 'In Progress' },
+        { label: 'Progress', value: progressLabel },
+        { label: 'Reward', value: `+${row.def.accountXpReward} Acc XP` },
       ],
       relatedLinks: [],
     });

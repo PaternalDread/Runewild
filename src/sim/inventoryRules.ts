@@ -6,6 +6,7 @@ import type {
   CharacterState,
   ContentId,
   EquipSlotId,
+  ItemAffixRoll,
   ItemDef,
   ItemInstance,
   ItemTierId,
@@ -14,6 +15,7 @@ import type {
   SimEvent,
 } from '../types/schema';
 import { getTierRank } from './itemTiers';
+import { getCanonicalRarityForItem } from './v100Formulas';
 
 export const BASE_INVENTORY_SLOTS = 40;
 export const STACKABLE_MAX_STACK = Number.MAX_SAFE_INTEGER;
@@ -97,13 +99,14 @@ export function isGearOrToolKind(itemDef: ItemDef | undefined): boolean {
 export function isModifiedOrDamagedGear(
   inst: Pick<
     ItemInstance,
-    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel'
+    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel' | 'affixes'
   >,
   itemDef: ItemDef | undefined,
   registry: ContentRegistry = contentRegistry
 ): boolean {
   if (!isGearOrToolKind(itemDef)) return false;
   if (inst.enchantmentIds && inst.enchantmentIds.length > 0) return true;
+  if (inst.affixes && inst.affixes.length > 0) return true;
   if (inst.uniqueEffectId) return true;
   if ((inst.upgradeLevel ?? 0) > 0) return true;
   const expectedMax = inst.maxDurability ?? getExpectedMaxDurability(itemDef, inst.tier, registry);
@@ -116,12 +119,12 @@ export function isModifiedOrDamagedGear(
 /**
  * Canonical stack key:
  * - Consumables/materials/stackables: itemId|tier
- * - Gear/tools: itemId|tier|durability|sorted(enchantments)|uniqueEffectId|upgradeLevel
+ * - Gear/tools: itemId|tier|durability|sorted(enchantments)|uniqueEffectId|upgradeLevel|affixes
  */
 export function computeItemStackKey(
   inst: Pick<
     ItemInstance,
-    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel'
+    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel' | 'affixes'
   >,
   registry: ContentRegistry = contentRegistry
 ): string {
@@ -136,19 +139,22 @@ export function computeItemStackKey(
     : '';
   const uniq = inst.uniqueEffectId ?? '';
   const upg = inst.upgradeLevel ?? 0;
-  return `${inst.itemId}|${inst.tier}|${dur}|${ench}|${uniq}|${upg}`;
+  const afx = inst.affixes && inst.affixes.length > 0
+    ? inst.affixes.map((a) => `${a.id}:${a.value}`).join(',')
+    : '';
+  return `${inst.itemId}|${inst.tier}|${dur}|${ench}|${uniq}|${upg}|${afx}`;
 }
 
 /**
  * Max stack size for an item instance:
  * - Consumables/materials/junk: unlimited (Number.MAX_SAFE_INTEGER)
  * - Pristine unmodified gear/tools: 20
- * - Damaged, enchanted, upgraded, or unique-effect gear/tools: 1
+ * - Damaged, enchanted, affixed, upgraded, or unique-effect gear/tools: 1
  */
 export function getMaxStackForInstance(
   inst: Pick<
     ItemInstance,
-    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel'
+    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel' | 'affixes'
   >,
   registry: ContentRegistry = contentRegistry
 ): number {
@@ -166,7 +172,7 @@ export function canMergeInstances(
   a: ItemInstance,
   b: Pick<
     ItemInstance,
-    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel' | 'locked'
+    'itemId' | 'tier' | 'durability' | 'maxDurability' | 'enchantmentIds' | 'uniqueEffectId' | 'upgradeLevel' | 'affixes' | 'locked'
   >,
   registry: ContentRegistry = contentRegistry
 ): boolean {
@@ -185,6 +191,7 @@ export interface IncomingItemSpec {
   enchantmentIds?: ContentId[];
   uniqueEffectId?: ContentId;
   upgradeLevel?: number;
+  affixes?: ItemAffixRoll[];
   locked?: boolean;
 }
 
@@ -192,8 +199,8 @@ function buildTemplateInstance(
   spec: IncomingItemSpec,
   registry: ContentRegistry
 ): Omit<ItemInstance, 'instanceId' | 'quantity' | 'acquiredSeq'> {
-  const tier = spec.tier ?? 'common';
   const itemDef = registry.items.get(spec.itemId);
+  const tier = getCanonicalRarityForItem(spec.itemId, spec.tier ?? 'common', itemDef);
   const expectedMax =
     spec.maxDurability ??
     (isGearOrToolKind(itemDef) ? getExpectedMaxDurability(itemDef, tier, registry) : undefined);
@@ -213,6 +220,9 @@ function buildTemplateInstance(
     ...(spec.uniqueEffectId ? { uniqueEffectId: spec.uniqueEffectId } : {}),
     ...(spec.upgradeLevel !== undefined && spec.upgradeLevel > 0
       ? { upgradeLevel: spec.upgradeLevel }
+      : {}),
+    ...(spec.affixes && spec.affixes.length > 0
+      ? { affixes: spec.affixes.map((a) => ({ ...a })) }
       : {}),
     ...(spec.locked ? { locked: true } : {}),
   };
@@ -268,7 +278,8 @@ export function canFitItemsInContainer(
     for (let i = 0; i < incoming.length; i++) {
       const spec = incoming[i];
       if (spec.quantity <= 0) continue;
-      const tier = spec.tier ?? 'common';
+      const specDef = registry.items.get(spec.itemId);
+      const tier = getCanonicalRarityForItem(spec.itemId, spec.tier ?? 'common', specDef);
       let rem = spec.quantity;
       for (let j = 0; j < items.length && rem > 0; j++) {
         const inst = items[j];

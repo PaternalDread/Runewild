@@ -9,6 +9,7 @@ import type {
   ItemInstance,
   ItemSortMode,
   ItemTierId,
+  LoadoutKind,
   RacialChoiceState,
   RngStateTuple,
   SaveState,
@@ -16,7 +17,20 @@ import type {
   ShopStockEntry,
   SimEvent,
 } from '../types/schema';
-import { computeRepairCost, computeSalvageOutputs } from './crafting';
+import {
+  computeRepairCost,
+  computeSalvageOutputs,
+  getItemTierIndex,
+  rollAffixesForItem,
+} from './crafting';
+import {
+  RARITY_RULES,
+  computeAffixRerollCost,
+  computeBankUpgradeCost,
+  getCanonicalRarityForItem,
+  getDungeonDifficultyDef,
+  getFixedPriceForItem,
+} from './v100Formulas';
 import { syncLegacyPassiveSlotsInPlace } from './passives';
 import {
   AUTO_EQUIP_AUTOMATION_ID,
@@ -198,12 +212,18 @@ export function computeShopBuyPrice(
   registry: ContentRegistry = contentRegistry,
   character?: CharacterState
 ): number {
+  const itemDef = registry.items.get(entry.itemId);
+  const fixedPrice = getFixedPriceForItem(entry.itemId, itemDef);
+  if (fixedPrice !== undefined) {
+    return Math.max(1, Math.round(fixedPrice));
+  }
   if (entry.priceOverride !== undefined) {
     if (!character) return Math.max(1, Math.round(entry.priceOverride));
     const trade = computeTradeEconomyBonus(character);
     return Math.max(1, Math.ceil(entry.priceOverride * (1 - trade.buyDiscountFrac)));
   }
-  const unitVal = computeItemUnitValue(entry.itemId, entry.tier, registry);
+  const canonicalTier = getCanonicalRarityForItem(entry.itemId, entry.tier, itemDef);
+  const unitVal = computeItemUnitValue(entry.itemId, canonicalTier, registry);
   return Math.max(1, Math.ceil(unitVal * getEffectiveShopBuyMultiplier(shop, character)));
 }
 
@@ -412,6 +432,20 @@ export function computeCharacterDerivedStats(
     bonusMagic += Math.round((itemDef.baseStats.magicPower ?? 0) * statMult);
     bonusLuck += Math.round((itemDef.baseStats.luck ?? 0) * statMult);
     bonusMaxHp += Math.round((itemDef.baseStats.maxHp ?? 0) * statMult);
+
+    if (inst.affixes && inst.affixes.length > 0 && !isBroken) {
+      for (const af of inst.affixes) {
+        if (!Number.isFinite(af.value)) continue;
+        const val = Math.round(af.value);
+        if (af.stat === 'attack') bonusAttack += val;
+        else if (af.stat === 'strength') bonusStrength += val;
+        else if (af.stat === 'defense') bonusDefense += val;
+        else if (af.stat === 'armor') bonusArmor += val;
+        else if (af.stat === 'magicPower') bonusMagic += val;
+        else if (af.stat === 'luck') bonusLuck += val;
+        else if (af.stat === 'maxHp') bonusMaxHp += val;
+      }
+    }
   }
 
   const rcBonus = computeRaceClassStatBonuses(character, registry);
@@ -488,6 +522,12 @@ export function equipItemOnDraft(params: {
   targetSlotOverride?: EquipSlotId;
 }): boolean {
   const { instanceId, character, account, registry, events, targetSlotOverride } = params;
+  if (
+    character.combatState?.dungeonRun &&
+    !getDungeonDifficultyDef(character.combatState.dungeonRun.difficulty).allowMidRunGearSwap
+  ) {
+    return false;
+  }
   const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
 
@@ -633,6 +673,13 @@ export function unequipSlotOnDraft(params: {
 }): boolean {
   const { slot, isToolSlot, character, account, events } = params;
   const registry = params.registry ?? contentRegistry;
+  if (
+    !isToolSlot &&
+    character.combatState?.dungeonRun &&
+    !getDungeonDifficultyDef(character.combatState.dungeonRun.difficulty).allowMidRunGearSwap
+  ) {
+    return false;
+  }
   if (isToolSlot) {
     if (isToolTypeLockedByActiveOrPassive(character, slot)) {
       return false;
@@ -959,7 +1006,6 @@ export function consumeFoodOnDraft(params: {
   events: SimEvent[];
 }): boolean {
   const { instanceId, character, registry, events } = params;
-  if ((character.foodCooldownTicks ?? 0) > 0) return false;
 
   const idx = character.inventory.findIndex((i) => i.instanceId === instanceId);
   if (idx < 0) return false;
@@ -968,11 +1014,20 @@ export function consumeFoodOnDraft(params: {
   const itemDef = registry.items.get(inst.itemId);
   if (!itemDef) return false;
 
+  const consumeEffect = itemDef.consumeEffect;
+  const cooldownGroup = consumeEffect?.cooldownGroup ?? 'food_cd';
+  if (cooldownGroup === 'food_cd' && (character.foodCooldownTicks ?? 0) > 0) return false;
+  if ((character.consumableCooldowns?.[cooldownGroup] ?? 0) > 0) return false;
+
+  const hasTimedBuff =
+    Boolean(consumeEffect?.modifiers && consumeEffect.modifiers.length > 0) &&
+    (consumeEffect?.durationTicks ?? 0) > 0;
+
   const isIronboundRepair =
     getRacialRuleValue(character, 'repair_self', 'metalRepairConsume', registry) > 0;
-  let baseHeal = itemDef.consumeEffect?.healHp ?? 0;
+  let baseHeal = consumeEffect?.healHp ?? 0;
 
-  if (isIronboundRepair) {
+  if (isIronboundRepair && !hasTimedBuff) {
     // Ironbound Repair Self: consume metal bars or stone blocks instead of food
     const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
     const isMetalOrStoneBar =
@@ -980,38 +1035,72 @@ export function consumeFoodOnDraft(params: {
       (itemDef.kind === 'refined' || itemDef.kind === 'raw');
     if (isMetalOrStoneBar) {
       baseHeal = 24 + (mat?.tierIndex ?? 1) * 8;
-    } else if (itemDef.kind === 'consumable') {
-      // Standard food is ineffective for Ironbound constructs
-      return false;
     } else {
       return false;
     }
   } else {
-    if (itemDef.kind !== 'consumable' || baseHeal <= 0) {
+    if (itemDef.kind !== 'consumable' || (baseHeal <= 0 && !hasTimedBuff)) {
       return false;
     }
-    // Lumen Second Breakfast: +25% food healing
-    const foodBonusPct = getRacialRuleValue(
-      character,
-      'second_breakfast',
-      'foodHealBonusPct',
-      registry
-    );
-    if (foodBonusPct > 0) {
-      baseHeal = Math.round(baseHeal * (1 + foodBonusPct / 100));
+    if (baseHeal > 0) {
+      // Lumen Second Breakfast: +25% food healing
+      const foodBonusPct = getRacialRuleValue(
+        character,
+        'second_breakfast',
+        'foodHealBonusPct',
+        registry
+      );
+      if (foodBonusPct > 0) {
+        baseHeal = Math.round(baseHeal * (1 + foodBonusPct / 100));
+      }
     }
   }
 
   syncCharacterMaxHp(character, registry);
-  if (character.hp >= character.maxHp) {
+  // Pure healing food cannot be wasted at full HP, whereas timed buff potions/flasks/buff-foods CAN be used at full HP.
+  if (!hasTimedBuff && character.hp >= character.maxHp) {
     return false;
   }
 
   const prevHp = character.hp;
-  character.hp = Math.min(character.maxHp, character.hp + baseHeal);
+  if (baseHeal > 0 && character.hp < character.maxHp) {
+    character.hp = Math.min(character.maxHp, character.hp + baseHeal);
+  }
   const healedHp = character.hp - prevHp;
-  const cooldownTicks = Math.max(10, itemDef.consumeEffect?.cooldownTicks ?? 20);
-  character.foodCooldownTicks = cooldownTicks;
+  const cooldownTicks = Math.max(10, consumeEffect?.cooldownTicks ?? 20);
+  if (cooldownGroup === 'food_cd') {
+    character.foodCooldownTicks = cooldownTicks;
+  }
+  if (!character.consumableCooldowns) character.consumableCooldowns = {};
+  character.consumableCooldowns[cooldownGroup] = cooldownTicks;
+
+  if (hasTimedBuff && consumeEffect?.modifiers && consumeEffect.durationTicks) {
+    const category = consumeEffect.category ?? 'combat_elixir';
+    if (!character.activeConsumables) character.activeConsumables = [];
+    const existingIdx = character.activeConsumables.findIndex((b) => b.category === category);
+    const nextBuff = {
+      itemId: inst.itemId,
+      category,
+      cooldownGroup,
+      remainingTicks: consumeEffect.durationTicks,
+      totalTicks: consumeEffect.durationTicks,
+      modifiers: consumeEffect.modifiers.map((m) => ({ ...m })),
+    };
+    if (existingIdx >= 0) {
+      // Same category refreshes duration & replaces active buff in that category
+      character.activeConsumables[existingIdx] = nextBuff;
+    } else {
+      // Distinct categories stack cleanly
+      character.activeConsumables.push(nextBuff);
+    }
+    events.push({
+      type: 'CONSUMABLE_BUFF_APPLIED',
+      characterId: character.id,
+      itemId: inst.itemId,
+      category,
+      durationTicks: consumeEffect.durationTicks,
+    });
+  }
 
   if (inst.quantity <= 1) {
     character.inventory.splice(idx, 1);
@@ -1029,8 +1118,9 @@ export function consumeFoodOnDraft(params: {
 }
 
 export function getBankExpandCost(currentMaxSlots: number, packSize = 10): number {
-  const tiersAboveBase = Math.max(0, Math.floor((currentMaxSlots - 40) / packSize));
-  return 100 + tiersAboveBase * 150;
+  const step = Math.max(1, packSize || 10);
+  const upgradeIndex = Math.max(0, Math.floor((currentMaxSlots - 40) / step));
+  return computeBankUpgradeCost(upgradeIndex);
 }
 
 export function depositToBankOnDraft(params: {
@@ -1176,6 +1266,8 @@ export function expandBankSlotsOnDraft(params: {
   }
 
   state.sharedBank.maxSlots += size;
+  state.account.bankUpgradesPurchased =
+    (state.account.bankUpgradesPurchased ?? Math.max(0, Math.floor((state.sharedBank.maxSlots - size - 40) / size))) + 1;
   events.push({
     type: 'BANK_SLOTS_EXPANDED',
     newMaxSlots: state.sharedBank.maxSlots,
@@ -1235,13 +1327,43 @@ export function shopBuyOnDraft(params: {
   );
   if (!stockEntry) return false;
 
+  // v1.0.0: Enforce vendor gating (minFactionRep, requiredQuestId, tokenCost)
+  const ignoreReqs = Boolean(state.settings.devCheats?.ignoreRequirements);
+  if (!ignoreReqs) {
+    if (stockEntry.minFactionRep !== undefined && shop.factionId) {
+      const rep = character.factionReputation[shop.factionId] ?? 0;
+      if (rep < stockEntry.minFactionRep) return false;
+    }
+    if (stockEntry.requiredQuestId) {
+      if (!character.completedQuestIds.includes(stockEntry.requiredQuestId)) return false;
+    }
+    if (stockEntry.tokenCost && stockEntry.tokenCost > 0) {
+      const tokenFaction = shop.factionId;
+      if (!tokenFaction) return false;
+      const haveTokens = character.factionTokens[tokenFaction] ?? 0;
+      if (haveTokens < stockEntry.tokenCost * qty) return false;
+    }
+  }
+
+  const itemDef = registry.items.get(stockEntry.itemId);
+  const canonicalTier = getCanonicalRarityForItem(stockEntry.itemId, stockEntry.tier, itemDef);
+
+  // Standard Outfitters (gold-only) NEVER sell Uncommon+ unless unique fixed-rarity item
+  if (
+    shop.shopKind === 'outfitter' &&
+    canonicalTier !== 'common' &&
+    !itemDef?.fixedRarity
+  ) {
+    return false;
+  }
+
   const unitPrice = computeShopBuyPrice(shop, stockEntry, registry, character);
   const totalCost = unitPrice * qty;
   if (character.carriedGold < totalCost) return false;
 
   const buySpec: IncomingItemSpec = {
     itemId: stockEntry.itemId,
-    tier: stockEntry.tier,
+    tier: canonicalTier,
     quantity: qty,
   };
   if (!canFitItemsInContainer(character.inventory, [buySpec], BASE_INVENTORY_SLOTS, registry)) {
@@ -1254,6 +1376,15 @@ export function shopBuyOnDraft(params: {
   }
 
   character.carriedGold -= totalCost;
+  if (!ignoreReqs && stockEntry.tokenCost && stockEntry.tokenCost > 0) {
+    const tokenFaction = shop.factionId;
+    if (tokenFaction) {
+      character.factionTokens[tokenFaction] = Math.max(
+        0,
+        (character.factionTokens[tokenFaction] ?? 0) - stockEntry.tokenCost * qty
+      );
+    }
+  }
   recordGoldStatInPlace(state.account, character, -totalCost);
   addItemToContainerWithCap({
     items: character.inventory,
@@ -1269,7 +1400,7 @@ export function shopBuyOnDraft(params: {
     mode: 'buy',
     shopId,
     itemId: stockEntry.itemId,
-    tier: stockEntry.tier,
+    tier: canonicalTier,
     quantity: qty,
     totalGold: totalCost,
   });
@@ -2389,4 +2520,553 @@ export function unlockAutoEquipAutomationOnDraft(params: {
   state.account.unlockedAutomationIds.push(AUTO_EQUIP_AUTOMATION_ID);
   state.settings.autoEquipBestGearEnabled = true;
   return true;
+}
+
+// ============================================================================
+// v1.0.0: ATOMIC REPAIR ALL (12-SLOT + TOOL BELT), REPAIR TOOLS, AFFIX REROLL & 3 LOADOUTS
+// ============================================================================
+
+export interface RepairAllSummary {
+  repairedGearCount: number;
+  repairedToolCount: number;
+  totalGoldCost: number;
+  carriedGoldSpent: number;
+  bankGoldSpent: number;
+}
+
+export function previewRepairAllCosts(
+  character: CharacterState,
+  includeGear: boolean,
+  includeTools: boolean,
+  registry: ContentRegistry = contentRegistry
+): { gearCount: number; toolCount: number; totalGoldCost: number } {
+  let gearCount = 0;
+  let toolCount = 0;
+  let totalGoldCost = 0;
+
+  if (includeGear) {
+    for (const slot of EQUIP_SLOTS) {
+      const inst = character.equipment[slot];
+      if (!inst) continue;
+      const def = registry.items.get(inst.itemId);
+      if (!def || def.baseDurability <= 0) continue;
+      const cost = computeRepairCost(def, inst, 'workshop', registry);
+      if (cost.needed > 0) {
+        gearCount += 1;
+        totalGoldCost += cost.goldCost;
+      }
+    }
+  }
+
+  if (includeTools) {
+    for (const toolType of Object.keys(character.toolBelt)) {
+      const inst = character.toolBelt[toolType];
+      if (!inst) continue;
+      const def = registry.items.get(inst.itemId);
+      if (!def || def.baseDurability <= 0) continue;
+      const cost = computeRepairCost(def, inst, 'workshop', registry);
+      if (cost.needed > 0) {
+        toolCount += 1;
+        totalGoldCost += cost.goldCost;
+      }
+    }
+  }
+
+  return { gearCount, toolCount, totalGoldCost };
+}
+
+/**
+ * Atomic Repair All covering 12-slot equipped gear + Tool Belt tools (or tools-only).
+ * Pre-validates (carriedGold + bankGold) >= totalCost BEFORE mutating any gold or durability.
+ * Deducts carriedGold first, then Shared Bank gold.
+ */
+export function repairAllEquipmentAndToolsOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  includeGear: boolean;
+  includeTools: boolean;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): { ok: boolean; summary: RepairAllSummary } {
+  const { state, character, includeGear, includeTools, registry, events } = params;
+  const preview = previewRepairAllCosts(character, includeGear, includeTools, registry);
+  const zeroSummary: RepairAllSummary = {
+    repairedGearCount: 0,
+    repairedToolCount: 0,
+    totalGoldCost: preview.totalGoldCost,
+    carriedGoldSpent: 0,
+    bankGoldSpent: 0,
+  };
+  if (preview.gearCount + preview.toolCount === 0 || preview.totalGoldCost <= 0) {
+    return { ok: false, summary: zeroSummary };
+  }
+
+  const carriedBefore = Math.max(0, Math.floor(character.carriedGold || 0));
+  const bankBefore = Math.max(0, Math.floor(state.account.currencies.gold || 0));
+  if (carriedBefore + bankBefore < preview.totalGoldCost) {
+    return { ok: false, summary: zeroSummary };
+  }
+
+  // Atomic deduction: carriedGold first, then bank gold
+  const carriedGoldSpent = Math.min(carriedBefore, preview.totalGoldCost);
+  const bankGoldSpent = preview.totalGoldCost - carriedGoldSpent;
+  character.carriedGold = carriedBefore - carriedGoldSpent;
+  state.account.currencies.gold = bankBefore - bankGoldSpent;
+  recordGoldStatInPlace(state.account, character, -preview.totalGoldCost);
+
+  let repairedGearCount = 0;
+  let repairedToolCount = 0;
+
+  if (includeGear) {
+    for (const slot of EQUIP_SLOTS) {
+      const inst = character.equipment[slot];
+      if (!inst) continue;
+      const def = registry.items.get(inst.itemId);
+      if (!def || def.baseDurability <= 0) continue;
+      const maxDur = inst.maxDurability ?? def.baseDurability;
+      if ((inst.durability ?? maxDur) < maxDur) {
+        inst.maxDurability = maxDur;
+        inst.durability = maxDur;
+        repairedGearCount += 1;
+      }
+    }
+  }
+
+  if (includeTools) {
+    for (const toolType of Object.keys(character.toolBelt)) {
+      const inst = character.toolBelt[toolType];
+      if (!inst) continue;
+      const def = registry.items.get(inst.itemId);
+      if (!def || def.baseDurability <= 0) continue;
+      const maxDur = inst.maxDurability ?? def.baseDurability;
+      if ((inst.durability ?? maxDur) < maxDur) {
+        inst.maxDurability = maxDur;
+        inst.durability = maxDur;
+        repairedToolCount += 1;
+      }
+    }
+  }
+
+  syncCharacterMaxHp(character, registry);
+
+  const summary: RepairAllSummary = {
+    repairedGearCount,
+    repairedToolCount,
+    totalGoldCost: preview.totalGoldCost,
+    carriedGoldSpent,
+    bankGoldSpent,
+  };
+
+  events.push({
+    type: 'REPAIR_ALL_COMPLETED',
+    scope: includeGear && includeTools ? 'all' : 'tools',
+    repairedCount: repairedGearCount + repairedToolCount,
+    totalCost: preview.totalGoldCost,
+    paidFromCarried: carriedGoldSpent,
+    paidFromBank: bankGoldSpent,
+  });
+
+  return { ok: true, summary };
+}
+
+/**
+ * Affix Reroll sink: Math.round(0.15 * BaseActiveGold(Tier) * (1.5 ^ rerollCount)).
+ * Rerolls affixes strictly obeying RARITY_RULES[rarity].
+ */
+export function rerollItemAffixesOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  instanceId: string;
+  source: 'inventory' | 'equipment' | 'bank';
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, instanceId, source, registry, events } = params;
+  let target: ItemInstance | undefined;
+  if (source === 'equipment') {
+    for (const slot of EQUIP_SLOTS) {
+      if (character.equipment[slot]?.instanceId === instanceId) {
+        target = character.equipment[slot] ?? undefined;
+        break;
+      }
+    }
+  } else {
+    const list = source === 'bank' ? state.sharedBank.items : character.inventory;
+    target = list.find((i) => i.instanceId === instanceId);
+  }
+  if (!target) return false;
+
+  const itemDef = registry.items.get(target.itemId);
+  if (!itemDef || itemDef.kind !== 'equipment') return false;
+  const rule = RARITY_RULES[target.tier];
+  if (!rule || rule.affixCount <= 0) return false;
+
+  const tier = getItemTierIndex(itemDef, registry);
+  const rerollCount = target.affixRerollCount ?? character.affixRerollCounts?.[target.instanceId] ?? 0;
+  const cost = computeAffixRerollCost(tier, rerollCount);
+
+  if (!spendGoldFromCarriedThenBank(character, state, cost)) {
+    return false;
+  }
+  recordGoldStatInPlace(state.account, character, -cost);
+
+  target.affixes = rollAffixesForItem(itemDef, target.tier, state.rngState, registry);
+  target.affixRerollCount = rerollCount + 1;
+  character.affixRerollCounts = character.affixRerollCounts ?? {};
+  character.affixRerollCounts[target.instanceId] = target.affixRerollCount;
+
+  if (source === 'equipment') {
+    syncCharacterMaxHp(character, registry);
+  }
+
+  events.push({
+    type: 'AFFIXES_REROLLED',
+    instanceId: target.instanceId,
+    costGold: cost,
+    rerollCount: target.affixRerollCount,
+  });
+  return true;
+}
+
+function isNonCombatArtisanItem(itemDef: ItemDef, registry: ContentRegistry): boolean {
+  if (itemDef.archetypeTag === 'non_combat_unified' || itemDef.archetypeTag === 'skill_category_hybrid') {
+    return true;
+  }
+  if (itemDef.setId) {
+    const setDef = registry.sets.get(itemDef.setId);
+    if (setDef && (setDef.archetypeTag === 'non_combat_unified' || setDef.archetypeTag === 'skill_category_hybrid')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const GATHERING_TOOL_TYPES = new Set([
+  'axe',
+  'pickaxe',
+  'chisel',
+  'rod',
+  'hoe',
+  'shears',
+  'sickle',
+  'knife',
+  'snare',
+  'crowbar',
+  'net',
+  'smoker',
+]);
+
+function scoreItemForLoadout(
+  inst: ItemInstance,
+  def: ItemDef,
+  loadout: LoadoutKind,
+  character: CharacterState,
+  registry: ContentRegistry
+): number {
+  const nonCombat = isNonCombatArtisanItem(def, registry);
+  if (loadout === 'combat') {
+    // Combat loadout strictly excludes non-combat Pathfinder Artisan gear (zero cross-mixing)
+    if (nonCombat) return -1;
+    let score = scoreEquipmentForCharacter(inst, def, character, registry);
+    if (inst.affixes) {
+      for (const af of inst.affixes) score += af.value * 1.2;
+    }
+    if (character.subclassId && def.tags.includes(character.subclassId)) {
+      score += 40;
+    }
+    return score;
+  }
+
+  // Crafting or Gathering loadout: strictly prefer Pathfinder Artisan / matching non-combat gear
+  const tier = getItemTierIndex(def, registry);
+  const rank = getTierRank(inst.tier, registry);
+  if (nonCombat) {
+    let score = 500 + tier * 60 + rank * 35;
+    if (loadout === 'gathering' && def.skillCategoryTag === 'gathering') score += 120;
+    if (loadout === 'crafting' && def.skillCategoryTag === 'processing') score += 120;
+    if (def.archetypeTag === 'non_combat_unified') score += 150;
+    return score;
+  }
+  // Combat-only gear is excluded from crafting/gathering loadouts (zero cross-mixing)
+  return -1;
+}
+
+/**
+ * 3-Loadout Auto-Equip: 'combat' | 'crafting' | 'gathering' with zero cross-mixing.
+ * - Combat: equips best combat gear across 12 slots (never equips non-combat Pathfinder Artisan gear).
+ * - Crafting: equips best Pathfinder Artisan / crafting gear + processing Tool Belt tools.
+ * - Gathering: equips best Pathfinder Artisan / gathering gear + gathering Tool Belt tools.
+ */
+export function autoEquipLoadoutOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  loadout: LoadoutKind;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): { equippedCount: number; deferredToolCount: number; spilledCount: number; slotsChanged: string[] } {
+  const { state, character, loadout, registry, events } = params;
+  let equippedCount = 0;
+  let deferredToolCount = 0;
+  let spilledCount = 0;
+  const slotsChanged: string[] = [];
+
+  for (const slot of EQUIP_SLOTS) {
+    if (slot === 'off_hand' && character.equipment.main_hand) {
+      const mhDef = registry.items.get(character.equipment.main_hand.itemId);
+      if (mhDef?.isTwoHanded) continue;
+    }
+
+    const current = character.equipment[slot];
+    const currentDef = current ? registry.items.get(current.itemId) : undefined;
+    const currentBroken =
+      current && currentDef && currentDef.baseDurability > 0 && (current.durability ?? 0) <= 0;
+    const currentEligible =
+      current && currentDef && !currentBroken
+        ? checkEquipEligibility(currentDef, current, character, registry).canEquip
+        : false;
+    const currentScore =
+      current && currentDef && currentEligible
+        ? scoreItemForLoadout(current, currentDef, loadout, character, registry)
+        : -1;
+
+    const candidates: {
+      score: number;
+      inst: ItemInstance;
+      source: 'inventory' | 'bank';
+      itemDef: ItemDef;
+    }[] = [];
+
+    const scanList = (list: ItemInstance[], source: 'inventory' | 'bank') => {
+      for (let i = 0; i < list.length; i++) {
+        const inst = list[i];
+        if (inst.locked) continue;
+        const def = registry.items.get(inst.itemId);
+        if (!def || !itemMatchesEquipSlot(def, slot)) continue;
+        if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
+        if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
+        const itemScore = scoreItemForLoadout(inst, def, loadout, character, registry);
+        if (itemScore < 0) continue;
+        const trialEquip = { ...character.equipment, [slot]: inst };
+        if (slot === 'main_hand' && def.isTwoHanded) trialEquip.off_hand = null;
+        const setBonusVal =
+          loadout === 'combat'
+            ? scoreLoadoutSetBonusValue(trialEquip, character, registry)
+            : 0;
+        candidates.push({ score: itemScore + setBonusVal, inst, source, itemDef: def });
+      }
+    };
+
+    scanList(character.inventory, 'inventory');
+    scanList(state.sharedBank.items, 'bank');
+
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
+    const best = candidates[0];
+
+    if (currentScore >= 0 && best.score <= currentScore + 1e-6) {
+      continue;
+    }
+
+    const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
+    const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
+    if (srcIdx < 0) continue;
+
+    const chosen = srcList[srcIdx];
+    const tookWholeStack = chosen.quantity <= 1;
+    if (tookWholeStack) {
+      srcList.splice(srcIdx, 1);
+    } else {
+      chosen.quantity -= 1;
+    }
+
+    const tierDurMult = registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1;
+    const maxDur =
+      chosen.maxDurability ??
+      (best.itemDef.baseDurability > 0
+        ? Math.max(1, Math.round(best.itemDef.baseDurability * tierDurMult))
+        : undefined);
+
+    if (slot === 'main_hand' && best.itemDef.isTwoHanded && character.equipment.off_hand) {
+      const oldOff = character.equipment.off_hand;
+      character.equipment.off_hand = null;
+      const spillOff = routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: oldOff.itemId,
+          tier: oldOff.tier,
+          quantity: 1,
+          durability: oldOff.durability,
+          maxDurability: oldOff.maxDurability,
+          enchantmentIds: oldOff.enchantmentIds,
+          uniqueEffectId: oldOff.uniqueEffectId,
+          upgradeLevel: oldOff.upgradeLevel,
+          locked: oldOff.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spillOff.toBank > 0 || spillOff.toOverflow > 0) spilledCount += 1;
+    }
+
+    character.equipment[slot] = {
+      ...chosen,
+      instanceId: tookWholeStack
+        ? chosen.instanceId
+        : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
+      quantity: 1,
+      maxDurability: maxDur,
+      durability: chosen.durability ?? maxDur,
+    };
+
+    if (current) {
+      const spill = routeItemWithSpillover({
+        state,
+        character,
+        spec: {
+          itemId: current.itemId,
+          tier: current.tier,
+          quantity: 1,
+          durability: current.durability,
+          maxDurability: current.maxDurability,
+          enchantmentIds: current.enchantmentIds,
+          uniqueEffectId: current.uniqueEffectId,
+          upgradeLevel: current.upgradeLevel,
+          locked: current.locked,
+        },
+        source: 'unequip',
+        registry,
+        events,
+      });
+      if (spill.toBank > 0 || spill.toOverflow > 0) spilledCount += 1;
+    }
+
+    equippedCount += 1;
+    slotsChanged.push(slot);
+    events.push({
+      type: 'ITEM_EQUIPPED',
+      slot,
+      itemId: chosen.itemId,
+      tier: chosen.tier,
+    });
+  }
+
+  // Tool Belt equipping for Gathering or Crafting loadouts
+  if (loadout !== 'combat') {
+    for (const toolType of TOOL_BELT_SLOTS) {
+      const isGatheringTool = GATHERING_TOOL_TYPES.has(toolType);
+      if (loadout === 'gathering' && !isGatheringTool) continue;
+      if (loadout === 'crafting' && isGatheringTool) continue;
+
+      const current = character.toolBelt[toolType];
+      const currentToolDef = current
+        ? registry.tools.all().find((t) => t.itemId === current.itemId)
+        : undefined;
+      const currentBroken = current && (current.durability ?? 0) <= 0;
+      const currentScore =
+        current && currentToolDef && !currentBroken
+          ? scoreToolInstance(current, currentToolDef, registry)
+          : -1;
+
+      const candidates: {
+        score: number;
+        inst: ItemInstance;
+        source: 'inventory' | 'bank';
+        toolDef: NonNullable<typeof currentToolDef>;
+      }[] = [];
+
+      const scanTools = (list: ItemInstance[], source: 'inventory' | 'bank') => {
+        for (let i = 0; i < list.length; i++) {
+          const inst = list[i];
+          if (inst.locked) continue;
+          const itemDef = registry.items.get(inst.itemId);
+          if (!itemDef || itemDef.kind !== 'tool') continue;
+          const tDef = registry.tools.all().find((t) => t.itemId === itemDef.id);
+          if (!tDef || tDef.toolType !== toolType) continue;
+          if ((inst.durability ?? tDef.maxDurability) <= 0) continue;
+          const score = scoreToolInstance(inst, tDef, registry);
+          candidates.push({ score, inst, source, toolDef: tDef });
+        }
+      };
+
+      scanTools(character.inventory, 'inventory');
+      scanTools(state.sharedBank.items, 'bank');
+      if (candidates.length === 0) continue;
+      candidates.sort((a, b) => compareCandidateTieBreak(a, b, registry));
+      const best = candidates[0];
+      if (currentScore >= 0 && best.score <= currentScore + 1e-6) continue;
+      if (isToolTypeLockedByActiveOrPassive(character, toolType)) {
+        deferredToolCount += 1;
+        continue;
+      }
+
+      const srcList = best.source === 'bank' ? state.sharedBank.items : character.inventory;
+      const srcIdx = srcList.findIndex((i) => i.instanceId === best.inst.instanceId);
+      if (srcIdx < 0) continue;
+      const chosen = srcList[srcIdx];
+      const tookWholeStack = chosen.quantity <= 1;
+      if (tookWholeStack) srcList.splice(srcIdx, 1);
+      else chosen.quantity -= 1;
+
+      const maxDur =
+        chosen.maxDurability ??
+        Math.max(
+          1,
+          Math.round(
+            best.toolDef.maxDurability * (registry.itemTiers.get(chosen.tier)?.durabilityMult ?? 1)
+          )
+        );
+      character.toolBelt[toolType] = {
+        ...chosen,
+        instanceId: tookWholeStack
+          ? chosen.instanceId
+          : allocateInstanceId(state.account, `inst_${chosen.itemId}_${chosen.tier}`, character.inventory),
+        quantity: 1,
+        maxDurability: maxDur,
+        durability: chosen.durability ?? maxDur,
+      };
+      if (current) {
+        const spill = routeItemWithSpillover({
+          state,
+          character,
+          spec: {
+            itemId: current.itemId,
+            tier: current.tier,
+            quantity: 1,
+            durability: current.durability,
+            maxDurability: current.maxDurability,
+            enchantmentIds: current.enchantmentIds,
+            uniqueEffectId: current.uniqueEffectId,
+            upgradeLevel: current.upgradeLevel,
+            locked: current.locked,
+          },
+          source: 'unequip',
+          registry,
+          events,
+        });
+        if (spill.toBank > 0 || spill.toOverflow > 0) spilledCount += 1;
+      }
+      equippedCount += 1;
+      slotsChanged.push(`tool:${toolType}`);
+      events.push({
+        type: 'TOOL_EQUIPPED',
+        toolType,
+        itemId: chosen.itemId,
+        tier: chosen.tier,
+      });
+    }
+  }
+
+  if (equippedCount > 0) {
+    syncCharacterMaxHp(character, registry);
+  }
+
+  events.push({
+    type: 'LOADOUT_EQUIPPED',
+    loadout,
+    equippedCount,
+    slotsChanged,
+  });
+  return { equippedCount, deferredToolCount, spilledCount, slotsChanged };
 }

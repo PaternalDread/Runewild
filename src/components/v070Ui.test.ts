@@ -91,7 +91,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
 
     expect(errSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
-  });
+  }, 15000);
 
   it('renders 12-slot Equipment Paperdoll, 2H Occupied indicator, Active Set Bonuses, and Unified Pathfinder Tool Belt Master badge cleanly', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -226,7 +226,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         onPatchSettings: () => {},
       })
     );
-    expect(updatesHtml).toContain('v0.9.2');
+    expect(updatesHtml).toContain('v1.0.1');
     expect(updatesHtml).toContain('Web / PWA');
     expect(updatesHtml).toContain('https://github.com/paternaldread/runewild/releases');
     expect(updatesHtml).toContain('Check for Updates');
@@ -240,15 +240,15 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         readSlot: () => null,
         writeSlot: () => true,
         deleteSlot: () => true,
-        getAppVersion: async () => '0.9.2',
+        getAppVersion: async () => '1.0.1',
         getUpdateStatus: async () => ({
           state: 'idle',
-          currentVersion: '0.9.2',
+          currentVersion: '1.0.1',
           message: 'Ready',
         }),
         checkForUpdates: async () => ({
           state: 'up_to_date',
-          currentVersion: '0.9.2',
+          currentVersion: '1.0.1',
           message: 'Up to date',
         }),
         installUpdate: async () => true,

@@ -120,9 +120,9 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     expect(EQUIP_SLOTS.length).toBe(12);
     expect((CANONICAL_EQUIP_SLOTS as readonly string[]).includes('tool')).toBe(false);
 
-    // 93 active sets: 92 combat/generic + 1 Unified Non-Combat Pathfinder (0 scrapped skill_category_hybrid sets)
+    // 693 active sets: 92 prior combat/generic + 600 v1.0.0 subclass sets + 1 Unified Non-Combat Pathfinder (0 scrapped skill_category_hybrid sets)
     const sets = contentRegistry.sets.all();
-    expect(sets.length).toBe(93);
+    expect(sets.length).toBe(693);
     expect(sets.filter((s) => s.archetypeTag === 'skill_category_hybrid').length).toBe(0);
     const unified = contentRegistry.sets.get(UNIFIED_NON_COMBAT_SET_ID)!;
     expect(unified).toBeDefined();
@@ -397,9 +397,9 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     const mig = migRes.state!;
     const mCh = mig.characters[charId];
 
-    // Content version bumped to latest (0.9.2)
+    // Content version bumped to latest (1.0.1)
     expect(mig.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.contentVersion).toBe('0.9.2');
+    expect(mig.contentVersion).toBe('1.0.1');
 
     // Legacy `equipment.tool` removed; T12 pickaxe placed into toolBelt.pickaxe, old copper pickaxe preserved in inventory
     expect('tool' in mCh.equipment).toBe(false);

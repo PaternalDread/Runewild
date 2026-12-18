@@ -45,7 +45,18 @@ function stripHtmlChunk(raw: string): string {
     .replace(/<[^>]+>/g, '');
 
   const decoded = decodeHtmlEntities(withBreaks);
-  return decoded
+  const withoutMarkdown = decoded
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-zA-Z0-9_-]*\n?/g, '').replace(/```/g, ''))
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '• ')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(^|[\s(])(\*|_)([^*_\n]+)\2(?=$|[\s.,!?;:)])/g, '$1$3');
+
+  return withoutMarkdown
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.replace(/[ \t]+/g, ' ').trim())

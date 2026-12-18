@@ -86,21 +86,30 @@ describe('M10 Portrait Mobile Shell, Infinite Stack Formatting, Crafting DAG Vie
     state = advanceState(state, 600, contentRegistry, { isOffline: false }).state;
     const activeChar = state.characters[state.activeCharacterId];
 
-    // 1. SkillsView
+    // 1. SkillsView (Passive Slots live in Workshop -> Passives in v1.0.0)
     const skillsHtml = renderToString(
       React.createElement(SkillsView, { saveState: state, activeChar, sendIntent: noop })
     );
     const cleanSkillsHtml = skillsHtml.replace(/<!-- -->/g, '');
-    expect(cleanSkillsHtml).toContain('Passive Slots');
-    expect(cleanSkillsHtml).toContain('/5 Unlocked');
     expect(cleanSkillsHtml).toContain('Action Queue');
 
-    // 2. WorkshopView & CraftingDagViewer
+    // 2. WorkshopView (Stations + Passives sub-tab) & CraftingDagViewer
     const workshopHtml = renderToString(
       React.createElement(WorkshopView, { saveState: state, activeChar, sendIntent: noop })
     );
     expect(workshopHtml).toContain('Workshop Stations');
     expect(workshopHtml).toContain('Crafting DAG');
+
+    const workshopPassivesHtml = renderToString(
+      React.createElement(WorkshopView, {
+        saveState: state,
+        activeChar,
+        sendIntent: noop,
+        initialSubTab: 'passives',
+      })
+    ).replace(/<!-- -->/g, '');
+    expect(workshopPassivesHtml).toContain('Passive Slots');
+    expect(workshopPassivesHtml).toContain('/5 Unlocked');
 
     const dagHtml = renderToString(
       React.createElement(CraftingDagViewer, { saveState: state, activeChar, sendIntent: noop })

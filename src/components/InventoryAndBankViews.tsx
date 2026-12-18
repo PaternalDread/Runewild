@@ -26,6 +26,11 @@ import {
   X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import {
+  AffixAndHeirloomPanel,
+  LoadoutAndRepairBar,
+  MultiShopBrowserPanel,
+} from './GearShopV100Panels';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { computeRepairCost, computeSalvageOutputs } from '../sim/crafting';
@@ -251,6 +256,18 @@ export function InventoryGearView({
 
   return (
     <div className="space-y-6">
+      <LoadoutAndRepairBar
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+      />
+
+      <AffixAndHeirloomPanel
+        saveState={saveState}
+        activeChar={activeChar}
+        sendIntent={sendIntent}
+      />
+
       {/* Derived Combat & Vitality Summary */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2841,6 +2858,8 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
   );
 }
 
+export type InventorySubTab = 'bag' | 'bank' | 'shop';
+
 export function InventoryBankHubView({
   saveState,
   activeChar,
@@ -2849,24 +2868,25 @@ export function InventoryBankHubView({
   onSubTabChange,
   onOpenInCodex,
 }: SharedProps & {
-  subTab: 'bag' | 'bank';
-  onSubTabChange: (next: 'bag' | 'bank') => void;
+  subTab: InventorySubTab;
+  onSubTabChange: (next: InventorySubTab) => void;
 }) {
   const carriedCount = activeChar.inventory.length;
   const bankCount = saveState.sharedBank.items.length;
+  const shopCount = contentRegistry.shops.all().length;
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-lg font-bold">Inventory &amp; Bank</h2>
+          <h2 className="font-display text-lg font-bold">Inventory, Bank &amp; Shops</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Manage equipped gear, carried bag ({carriedCount}/{BASE_INVENTORY_SLOTS}), shared bank
-            ({bankCount}/{saveState.sharedBank.maxSlots}), and Oakhaven Outfitter
+            Manage 12-slot gear, carried bag ({carriedCount}/{BASE_INVENTORY_SLOTS}), shared bank
+            ({bankCount}/{saveState.sharedBank.maxSlots}), Heirloom Vault, and {shopCount} regional shops
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
+        <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
           <button
             type="button"
             onClick={() => onSubTabChange('bag')}
@@ -2889,7 +2909,19 @@ export function InventoryBankHubView({
             }`}
           >
             <Landmark className="h-4 w-4" />
-            Bank &amp; Shop ({bankCount}/{saveState.sharedBank.maxSlots})
+            Shared Bank ({bankCount}/{saveState.sharedBank.maxSlots})
+          </button>
+          <button
+            type="button"
+            onClick={() => onSubTabChange('shop')}
+            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+              subTab === 'shop'
+                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Store className="h-4 w-4" />
+            Shops ({shopCount})
           </button>
         </div>
       </div>
@@ -2900,6 +2932,12 @@ export function InventoryBankHubView({
           activeChar={activeChar}
           sendIntent={sendIntent}
           onOpenInCodex={onOpenInCodex}
+        />
+      ) : subTab === 'shop' ? (
+        <MultiShopBrowserPanel
+          saveState={saveState}
+          activeChar={activeChar}
+          sendIntent={sendIntent}
         />
       ) : (
         <BankAndShopView

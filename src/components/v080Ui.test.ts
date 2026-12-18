@@ -103,7 +103,7 @@ describe('v0.8.0 QA, Balance & UX Overhaul — UI Regression Suite (Zero Console
         onJumpToCombat: noop,
       })
     );
-    expect(endgameHtml).toContain('Account-Wide Prestige');
+    expect(endgameHtml).toContain('Account-Wide 3-Tier Rebirth Ladder');
     expect(endgameHtml).toContain('World Tiers');
 
     // 6. Bank & Overflow Stash views (filters, grouping, partial claim, bulk salvage keys)

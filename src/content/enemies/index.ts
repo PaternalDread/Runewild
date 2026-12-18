@@ -1,6 +1,7 @@
 import type { BossDef, EnemyDef, LootTableDef, StatusEffectDef } from '../../types/schema';
 import { PART3A_STATUS_EFFECTS } from '../combat/part3aCombat';
 import { PART4A_ENEMIES, PART4A_LOOT_TABLES } from './part4aEnemies';
+import { V100_ENEMIES, V100_ENEMY_LOOT_TABLES } from './v100Enemies';
 
 export const STATUS_EFFECTS: StatusEffectDef[] = [
   {
@@ -489,7 +490,7 @@ export const LOOT_TABLES: LootTableDef[] = [
         itemId: 'item_class_change_rune',
         minQty: 1,
         maxQty: 1,
-        tierRange: ['rare', 'epic'],
+        tierRange: ['rare', 'rare'],
         weightOrChance: 15,
       },
     ],
@@ -497,6 +498,7 @@ export const LOOT_TABLES: LootTableDef[] = [
     goldRange: [60, 100],
   },
   ...PART4A_LOOT_TABLES,
+  ...V100_ENEMY_LOOT_TABLES,
 ];
 
 export const ENEMIES: (EnemyDef | BossDef)[] = [
@@ -653,4 +655,5 @@ export const ENEMIES: (EnemyDef | BossDef)[] = [
     ],
   },
   ...PART4A_ENEMIES,
+  ...V100_ENEMIES,
 ];

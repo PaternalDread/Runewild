@@ -33,11 +33,10 @@ describe('Runewild v0.9.1 UI — Fresh-Save Prestige Preview Separation & Revamp
       })
     );
 
-    expect(html).toContain('Current Legacy Points');
+    expect(html).toContain('Available Legacy Points');
     expect(html).toContain('0 LP');
-    expect(html).toContain('Reward Preview (Locked');
-    expect(html).toContain('Prestige Locked (Requires All 150 Skills Lv 100+)');
-    expect(html).toContain('disabled=""');
+    expect(html).toContain('Account-Wide 3-Tier Rebirth Ladder');
+    expect(html).toContain('Inspect Rebirth Preview');
     expect(html).not.toContain('Rebirth Reward Ready');
 
     expect(errSpy).not.toHaveBeenCalled();
@@ -68,7 +67,7 @@ describe('Runewild v0.9.1 UI — Fresh-Save Prestige Preview Separation & Revamp
       categorizedSetCount += 1;
     }
     expect(categorizedSetCount).toBe(allSets.length);
-    expect(allSets.length).toBe(93);
+    expect(allSets.length).toBe(693);
 
     const state = createInitialSaveState({ seed: 9199, skipFirstRunModal: true });
     const activeChar = state.characters[state.activeCharacterId];

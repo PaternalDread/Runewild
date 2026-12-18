@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
   Calendar,
+  CheckCircle2,
   Crown,
-  Flame,
   Layers,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Store,
   Swords,
-  Users,
+  X,
 } from 'lucide-react';
 import {
   ENDGAME_VENDOR_OFFERS,
@@ -16,56 +17,69 @@ import {
   WORLD_TIERS,
 } from '../content/endgame';
 import { contentRegistry } from '../registry/contentRegistry';
+import { DEFAULT_DUEL_RULES } from '../sim/combat';
 import {
-  DEFAULT_DUEL_RULES,
-  getInfiniteDungeonFloorConfig,
-} from '../sim/combat';
-import {
-  PRESTIGE_MIN_ALL_SKILLS_LEVEL,
+  computeCharacterGearPower,
+  computeRebirthPreview,
+  evaluateRebirthEligibility,
   evaluateWorldTierUnlock,
   getAccountLevelBonuses,
   getAurelianCalendarDate,
   getLegacyUpgradeCost,
-  getPrestigeEligibility,
   getWorldTierAccountSnapshot,
   getWorldTierDef,
   xpForAccountLevel,
 } from '../sim/endgame';
+import {
+  REBIRTH_TIER_RULES,
+  computeWorldTierActiveGoldMult,
+  type RebirthTierNumber,
+} from '../sim/v100Formulas';
+import { SKILL_CATEGORY_DISPLAY_LABELS } from './SkillsView';
 import type {
   CharacterState,
   DuelRuleSet,
   GameIntent,
   SaveState,
+  SkillCategory,
 } from '../types/schema';
 
 interface EndgameViewProps {
   saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
-  onJumpToCombat: () => void;
+  onJumpToCombat?: () => void;
+  initialPreviewRebirthTier?: RebirthTierNumber | null;
 }
 
-type EndgameSubTab = 'prestige' | 'world_tier' | 'infinite' | 'duel' | 'vendor_events';
+type EndgameSubTab = 'prestige' | 'world_tier' | 'duel' | 'vendor_events';
+
+const CANONICAL_SKILL_CATEGORIES: readonly SkillCategory[] = [
+  'gathering',
+  'processing',
+  'magic',
+  'combat',
+  'rogue',
+  'social',
+  'support',
+];
 
 export function EndgameView({
   saveState,
   activeChar,
   sendIntent,
-  onJumpToCombat,
+  initialPreviewRebirthTier = null,
 }: EndgameViewProps) {
   const [subTab, setSubTab] = useState<EndgameSubTab>('prestige');
-  const [confirmPrestige, setConfirmPrestige] = useState(false);
+  const [previewRebirthTier, setPreviewRebirthTier] = useState<RebirthTierNumber | null>(
+    initialPreviewRebirthTier
+  );
 
   const allChars = useMemo(() => Object.values(saveState.characters), [saveState.characters]);
   const otherChars = useMemo(
     () => allChars.filter((c) => c.id !== activeChar.id && !c.partyPaused),
     [allChars, activeChar.id]
   );
-
-  // Infinite Dungeon state
-  const maxStartFloor = (saveState.account.deepestInfiniteDungeonFloor ?? 0) + 1;
-  const [startFloor, setStartFloor] = useState<number>(Math.max(1, maxStartFloor));
-  const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
 
   // Duel Arena state
   const [challengerId, setChallengerId] = useState<string>(activeChar.id);
@@ -78,7 +92,23 @@ export function EndgameView({
   const accBonuses = getAccountLevelBonuses(account.accountLevel);
   const accNextXp = xpForAccountLevel(account.accountLevel);
   const accXpPct = Math.min(100, Math.round(((account.accountXp ?? 0) / Math.max(1, accNextXp)) * 100));
-  const eligibility = getPrestigeEligibility(activeChar, account, contentRegistry);
+  const rebirthStatuses = useMemo(
+    () =>
+      ([1, 2, 3] as const).map((tier) => ({
+        tier,
+        rule: REBIRTH_TIER_RULES[tier],
+        eligibility: evaluateRebirthEligibility(saveState, tier, contentRegistry),
+        preview: computeRebirthPreview(saveState, tier, contentRegistry),
+      })),
+    [saveState]
+  );
+  const activePreviewModalData = previewRebirthTier
+    ? rebirthStatuses.find((r) => r.tier === previewRebirthTier) ?? null
+    : null;
+  const activeGearPower = useMemo(
+    () => computeCharacterGearPower(activeChar, contentRegistry),
+    [activeChar]
+  );
   const wtSnapshot = useMemo(
     () => getWorldTierAccountSnapshot(saveState, contentRegistry),
     [saveState]
@@ -86,18 +116,6 @@ export function EndgameView({
   const activeWt = getWorldTierDef(account.activeWorldTier);
   const aurelianDate = getAurelianCalendarDate(saveState.world.inWorldDay);
   const activeEventIds = account.eventState?.activeEventIds ?? [];
-  const floorPreview = getInfiniteDungeonFloorConfig(
-    Math.max(1, Math.min(maxStartFloor, startFloor)),
-    contentRegistry
-  );
-
-  const togglePartyMember = (id: string) => {
-    setSelectedPartyIds((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= 2) return prev;
-      return [...prev, id];
-    });
-  };
 
   return (
     <div className="space-y-5">
@@ -150,13 +168,12 @@ export function EndgameView({
           </div>
         </div>
 
-        {/* Sub-navigation */}
+        {/* Sub-navigation (Infinite Dungeon moved to Combat sidebar group) */}
         <div className="flex flex-wrap gap-1.5 pt-1">
           {(
             [
-              { id: 'prestige', label: 'Prestige & Legacy', icon: RotateCcw },
-              { id: 'world_tier', label: 'World Tiers', icon: Layers },
-              { id: 'infinite', label: 'Infinite Dungeon', icon: Flame },
+              { id: 'prestige', label: '3-Tier Rebirth & Legacy', icon: RotateCcw },
+              { id: 'world_tier', label: 'World Tiers 1–10', icon: Layers },
               { id: 'duel', label: 'Duel Arena', icon: Swords },
               { id: 'vendor_events', label: 'Vendor & Events', icon: Store },
             ] as const
@@ -182,149 +199,128 @@ export function EndgameView({
         </div>
       </section>
 
-      {/* 1. PRESTIGE / REBIRTH & LEGACY SHOP */}
+      {/* 1. 3-TIER ACCOUNT-WIDE REBIRTH & LEGACY SHOP */}
       {subTab === 'prestige' && (
         <div className="space-y-5">
-          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
+          <section
+            data-testid="rebirth-ladder-section"
+            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-sm font-bold flex items-center gap-2">
                   <RotateCcw className="h-4 w-4 text-[var(--accent-gold)]" />
-                  Account-Wide Prestige / Rebirth (Account Rebirths:{' '}
-                  {Math.max(activeChar.prestigeCount, account.stats?.totalPrestiges ?? 0)})
+                  Account-Wide 3-Tier Rebirth Ladder (Rebirths: {account.accountPrestigeCount ?? account.stats?.totalPrestiges ?? 0})
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Requires ALL {eligibility.totalSkillsRequired} skills at Lv{' '}
-                  {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+. Resets ALL characters, Shared Bank, Overflow
-                  Stash &amp; Gold for massive Legacy Point rewards scaling steeply from Lv 100 to
-                  Lv 500.
+                  Evaluated across all 7 canonical skill categories. Retains 5% Gold carryover,
+                  Heirloom Vault ({account.heirloomVault?.items?.length ?? 0}/{account.heirloomVault?.maxSlots ?? 10}), Legacy Upgrades, Account Level, Workshop Stations, Masteries &amp; Codex.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5 font-mono-num">
+              <div className="flex flex-wrap items-center gap-2 font-mono-num">
                 <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-right">
                   <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
-                    Current Legacy Points
+                    Available Legacy Points
                   </div>
                   <div className="text-sm font-bold text-amber-300">
                     {account.legacyPoints} LP
                   </div>
                 </div>
-                {eligibility.eligible ? (
-                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-right">
-                    <div className="text-[10px] uppercase tracking-wider text-emerald-300">
-                      Rebirth Reward Ready · {eligibility.bandLabel}
-                    </div>
-                    <div className="text-sm font-bold text-emerald-200">
-                      +{eligibility.projectedLegacyPoints} Legacy Points
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-right">
-                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
-                      Reward Preview (Locked · {eligibility.bandLabel})
-                    </div>
-                    <div className="text-xs font-semibold text-[var(--text-secondary)]">
-                      Preview: +{eligibility.nextRewardPreviewLp} LP — Requires ALL{' '}
-                      {eligibility.totalSkillsRequired} skills Lv {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+
-                    </div>
-                  </div>
+                {account.paragonUnlocked && (
+                  <span className="px-2.5 py-1 rounded-xl border border-violet-400/50 bg-violet-500/15 text-violet-200 text-xs font-bold">
+                    Paragon Title Unlocked
+                  </span>
                 )}
               </div>
             </div>
 
-            {/* Skill Readiness Progress Bar */}
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold">
-                  Awakening Gate: All Skills Lv {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+
-                </span>
-                <span className="font-mono-num text-[var(--accent-gold)]">
-                  {eligibility.skillsAtMinCount} / {eligibility.totalSkillsRequired} Ready · Avg Lv{' '}
-                  {eligibility.averageSkillLevel} · Lowest Lv {eligibility.lowestSkillLevel}
-                </span>
+            {/* 7 Canonical Category Readiness Grid */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Skills Lv 100+ Across All 7 Canonical Categories
               </div>
-              <div className="h-2 rounded-full bg-black/30 overflow-hidden">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 text-[11px] font-mono-num">
+                {CANONICAL_SKILL_CATEGORIES.map((cat) => {
+                  const row = rebirthStatuses[0]?.eligibility.categoryBreakdown.find(
+                    (c) => c.category === cat
+                  );
+                  const count = row?.skillsAt100Count ?? 0;
+                  return (
+                    <div
+                      key={cat}
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1.5"
+                    >
+                      <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                        {SKILL_CATEGORY_DISPLAY_LABELS[cat]}
+                      </div>
+                      <div className="font-bold text-[var(--accent-gold)]">{count} at Lv100+</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3 Rebirth Tier Cards */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              {rebirthStatuses.map(({ tier, rule, eligibility, preview }) => (
                 <div
-                  className="h-full bg-[var(--accent-gold)] transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (eligibility.skillsAtMinCount /
-                          Math.max(1, eligibility.totalSkillsRequired)) *
-                          100
-                      )
-                    )}%`,
-                  }}
-                />
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)] font-mono-num">
-                Steep LP Bands: Lv 100 (~25+ LP) · Lv 200 (~120+ LP) · Lv 300 (~350+ LP) · Lv 400
-                (~800+ LP) · Lv 500 (~1,800+ LP)
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="rounded-xl border border-red-500/35 bg-red-500/8 p-3 space-y-1">
-                <div className="font-semibold text-red-300">
-                  Resets (Account-Wide: All Characters + Bank)
-                </div>
-                <div className="text-[var(--text-secondary)]">
-                  ALL {allChars.length} character(s)&apos; skill &amp; class levels, carried
-                  inventories, equipped gear, tools, quests, faction rep, Shared Account Bank,
-                  Overflow Stash, and Gold.
-                </div>
-              </div>
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1">
-                <div className="font-semibold text-emerald-300">Persists Permanently</div>
-                <div className="text-[var(--text-secondary)]">
-                  Legacy Points &amp; Legacy Upgrades, Account Level, Workshop Stations, Unlocked
-                  Classes, Masteries, Lore Codex, Achievements, World Tiers, Resonance/Relic Shards,
-                  and Statistics.
-                </div>
-              </div>
-            </div>
-
-            {!eligibility.eligible && eligibility.reason && (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                Status: {eligibility.reason}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2">
-              {!confirmPrestige ? (
-                <button
-                  type="button"
-                  disabled={!eligibility.eligible}
-                  onClick={() => setConfirmPrestige(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                  key={tier}
+                  data-testid={`rebirth-card-tier-${tier}`}
+                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                    eligibility.eligible
+                      ? 'border-emerald-500/45 bg-emerald-500/8'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                  }`}
                 >
-                  {eligibility.eligible
-                    ? `Account-Wide Prestige (+${eligibility.projectedLegacyPoints} LP)`
-                    : `Prestige Locked (Requires All ${eligibility.totalSkillsRequired} Skills Lv ${PRESTIGE_MIN_ALL_SKILLS_LEVEL}+)`}
-                </button>
-              ) : (
-                <>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-bold">{rule.name}</span>
+                      <span className="text-[11px] font-mono-num px-2 py-0.5 rounded bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] font-bold">
+                        {rule.lpMultiplier}x LP
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-num text-[var(--text-secondary)] space-y-0.5">
+                      <div>Account Lv {eligibility.accountLevel} / {rule.minAccountLevel}</div>
+                      <div>Avg Skill Lv {eligibility.averageSkillLevel.toFixed(1)} / {rule.minAverageSkillLevel}</div>
+                      <div>Skills Lv 100+: {eligibility.totalSkillsAt100} / {rule.minSkillsAt100}</div>
+                      {rule.minPerCategoryAt100 > 0 && (
+                        <div>Min per category (all 7): {rule.minPerCategoryAt100}</div>
+                      )}
+                      {tier === 3 && (
+                        <div className="text-violet-300">+ Permanent Paragon Title &amp; Passive</div>
+                      )}
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] font-mono-num">
+                      <div className="text-[var(--text-secondary)]">
+                        Base {preview.baseLp} + Bands {preview.skillBandLp} × {preview.tierMultiplier}x
+                      </div>
+                      <div className="text-sm font-bold text-amber-300">
+                        Projected: +{preview.totalLp} LP
+                      </div>
+                    </div>
+                    {!eligibility.eligible && eligibility.reason && (
+                      <div className="text-[10px] text-amber-300/90 leading-snug">
+                        {eligibility.reason}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => {
-                      sendIntent({ type: 'PERFORM_PRESTIGE', characterId: activeChar.id });
-                      setConfirmPrestige(false);
-                    }}
-                    className="min-h-[42px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+                    data-testid={`open-rebirth-preview-tier-${tier}`}
+                    onClick={() => setPreviewRebirthTier(tier)}
+                    className={`w-full min-h-[40px] px-3 rounded-xl text-xs font-bold ${
+                      eligibility.eligible
+                        ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        : 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
-                    Confirm Full Account Rebirth — Wipes All Characters &amp; Bank (+
-                    {eligibility.projectedLegacyPoints} LP)
+                    {eligibility.eligible
+                      ? `Preview & Confirm (+${preview.totalLp} LP)`
+                      : 'Inspect Rebirth Preview'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmPrestige(false)}
-                    className="min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
-                  >
-                    Cancel
-                  </button>
-                </>
-              )}
+                </div>
+              ))}
             </div>
           </section>
 
@@ -418,9 +414,11 @@ export function EndgameView({
                       <span>Enemy Dmg: {wt.enemyDmgMult}x</span>
                       <span>Enemy Resist: +{wt.enemyResistBonus}%</span>
                       <span>XP Mult: {wt.xpMult}x</span>
-                      <span>Currency: {wt.currencyMult}x</span>
-                      <span>
+                      <span>Active Gold: {computeWorldTierActiveGoldMult(wt.tier).toFixed(2)}x</span>
+                      <span>Endgame Currencies: {wt.currencyMult}x</span>
+                      <span className="col-span-2">
                         Loot: +{wt.lootTierBoost} · Death +{wt.deathSeverityStep}
+                        {wt.tier === 5 ? ` · Gear Power ${activeGearPower}/450` : ''}
                       </span>
                     </div>
                     <div className="text-[11px] text-[var(--text-secondary)]">
@@ -459,106 +457,7 @@ export function EndgameView({
         </section>
       )}
 
-      {/* 3. INFINITE DUNGEON */}
-      {subTab === 'infinite' && (
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-sm font-bold flex items-center gap-2">
-                <Flame className="h-4 w-4 text-amber-400" />
-                Infinite Dungeon — Endless Challenge Mode
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Distinct from Anchor dungeons. Enemies scale endlessly with bosses every 5 floors, awarding Resonance &amp; Relic Shards under Perilous death rules.
-              </p>
-            </div>
-            <div className="text-right font-mono-num text-xs">
-              <div className="text-[var(--text-secondary)]">Local Personal Best</div>
-              <div className="text-base font-bold text-[var(--accent-gold)]">
-                Floor {account.deepestInfiniteDungeonFloor ?? 0}
-              </div>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2">
-              <label className="text-xs font-semibold block">
-                Starting Floor (1 – {maxStartFloor})
-                <input
-                  type="number"
-                  min={1}
-                  max={maxStartFloor}
-                  value={startFloor}
-                  onChange={(e) =>
-                    setStartFloor(
-                      Math.max(1, Math.min(maxStartFloor, Number(e.target.value) || 1))
-                    )
-                  }
-                  className="mt-1.5 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-mono-num"
-                />
-              </label>
-              <div className="text-[11px] font-mono-num text-[var(--text-secondary)] space-y-0.5">
-                <div>
-                  Floor {floorPreview.floor} {floorPreview.isBossFloor ? '(Boss Encounter)' : `(${floorPreview.killsRequired} foes)`}
-                </div>
-                <div>
-                  Scaling: {floorPreview.enemyHpMult}x HP · {floorPreview.enemyDmgMult}x Dmg · {floorPreview.rewardMult}x Rewards
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2">
-              <div className="text-xs font-semibold flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                Recruit Party Members (Optional, max 2)
-              </div>
-              {otherChars.length === 0 ? (
-                <p className="text-[11px] text-[var(--text-secondary)]">
-                  Create additional characters on your account to recruit up to 2 allies into Party Combat.
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {otherChars.map((ch) => {
-                    const checked = selectedPartyIds.includes(ch.id);
-                    return (
-                      <label
-                        key={ch.id}
-                        className="flex items-center justify-between gap-2 text-xs rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 cursor-pointer"
-                      >
-                        <span className="truncate">
-                          {ch.name} ({ch.classId} Lv {ch.classLevels[ch.classId]?.level ?? 1})
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePartyMember(ch.id)}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              sendIntent({
-                type: 'START_INFINITE_DUNGEON',
-                startFloor,
-                partyMemberIds: selectedPartyIds.length > 0 ? selectedPartyIds : undefined,
-              });
-              onJumpToCombat();
-            }}
-            className="min-h-[44px] px-5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-2"
-          >
-            <Flame className="h-4 w-4" />
-            Enter Infinite Floor {startFloor}
-            {selectedPartyIds.length > 0 ? ` (Party of ${selectedPartyIds.length + 1})` : ' (Solo)'}
-          </button>
-        </section>
-      )}
 
       {/* 4. CHARACTER DUEL ARENA */}
       {subTab === 'duel' && (
@@ -796,6 +695,134 @@ export function EndgameView({
               })}
             </div>
           </section>
+        </div>
+      )}
+
+      {/* Honest 3-Tier Rebirth Preview Modal */}
+      {activePreviewModalData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="rebirth-preview-modal"
+          aria-label="Honest Rebirth Preview"
+          onClick={() => setPreviewRebirthTier(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-[var(--accent-gold)]/50 bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[var(--accent-gold)]">
+                  Honest Rebirth Preview — {activePreviewModalData.rule.name}
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Review itemized Legacy Points and exact retained vs wiped assets before confirming.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Rebirth Preview"
+                onClick={() => setPreviewRebirthTier(null)}
+                className="p-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-secondary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Itemized LP Breakdown */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono-num">
+              <div>
+                <div className="text-[10px] text-[var(--text-secondary)]">BaseLP</div>
+                <div className="text-sm font-bold">{activePreviewModalData.preview.baseLp}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-secondary)]">SkillBandLP</div>
+                <div className="text-sm font-bold">{activePreviewModalData.preview.skillBandLp}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-secondary)]">Tier Multiplier</div>
+                <div className="text-sm font-bold text-[var(--accent-gold)]">
+                  {activePreviewModalData.preview.tierMultiplier}x
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-secondary)]">TotalLP Earned</div>
+                <div className="text-sm font-bold text-emerald-300">
+                  +{activePreviewModalData.preview.totalLp} LP
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs font-mono-num">
+              <span className="px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-300">
+                5% Gold Carryover: {activePreviewModalData.preview.goldCarryover}g
+              </span>
+              <span className="px-2.5 py-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 text-cyan-300">
+                Heirloom Vault Retained: {account.heirloomVault?.items?.length ?? 0} /{' '}
+                {activePreviewModalData.preview.heirloomCapacityAfter} items
+              </span>
+            </div>
+
+            {/* Retained vs Wiped Lists */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 p-3 space-y-1.5">
+                <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Retained Permanently
+                </div>
+                <ul className="space-y-1 text-[11px] text-[var(--text-secondary)] list-disc list-inside">
+                  {activePreviewModalData.preview.retainedAssets.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="rounded-xl border border-rose-500/35 bg-rose-500/8 p-3 space-y-1.5">
+                <div className="font-semibold text-rose-300 flex items-center gap-1.5">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  Wiped Account-Wide
+                </div>
+                <ul className="space-y-1 text-[11px] text-[var(--text-secondary)] list-disc list-inside">
+                  {activePreviewModalData.preview.wipedAssets.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {!activePreviewModalData.eligibility.eligible && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
+                <div className="font-bold">Requirements Not Yet Met:</div>
+                <div>• {activePreviewModalData.eligibility.reason ?? 'Rebirth thresholds not met yet.'}</div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+              <button
+                type="button"
+                onClick={() => setPreviewRebirthTier(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-rebirth-btn"
+                disabled={!activePreviewModalData.eligibility.eligible}
+                onClick={() => {
+                  sendIntent({
+                    type: 'PERFORM_REBIRTH',
+                    tier: activePreviewModalData.tier,
+                  });
+                  setPreviewRebirthTier(null);
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Confirm {activePreviewModalData.rule.name} (+{activePreviewModalData.preview.totalLp} LP)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

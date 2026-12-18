@@ -22,6 +22,16 @@ import { applyXpGainInPlace, xpForLevel } from './xp';
 import { calculateActiveSetBonuses } from './equipmentSets';
 import { SET_DROP_POOLS_BY_BAND } from '../content/sets';
 import {
+  computeWorldTierActiveGoldMult,
+  getCanonicalRarityForItem,
+  getDungeonDifficultyDef,
+} from './v100Formulas';
+import {
+  MAX_PARTY_SIZE,
+  inferDefaultPartyRole,
+  restorePausedMemberSnapshotInPlace,
+} from './party';
+import {
   computeActiveEventBonuses,
   getAccountLevelBonuses,
   getLegacyUpgradeBonuses,
@@ -56,6 +66,7 @@ import type {
   DuelResult,
   DuelRuleSet,
   DungeonDef,
+  DungeonDifficultyId,
   DungeonRoomDef,
   EnemyDef,
   InfiniteDungeonRunState,
@@ -316,11 +327,54 @@ export function computeCombatDerivedStats(
         resistances[dmgType] += Math.round(val * statMult);
       }
     }
+    if (!isBroken && inst.affixes && inst.affixes.length > 0) {
+      for (let a = 0; a < inst.affixes.length; a++) {
+        const aff = inst.affixes[a];
+        if (aff.stat === 'attack') bonusAttack += Math.round(aff.value);
+        else if (aff.stat === 'strength') bonusStrength += Math.round(aff.value);
+        else if (aff.stat === 'defense') bonusDefense += Math.round(aff.value);
+        else if (aff.stat === 'armor') bonusArmor += Math.round(aff.value);
+        else if (aff.stat === 'magicPower') bonusMagic += Math.round(aff.value);
+        else if (aff.stat === 'luck') bonusLuck += Math.round(aff.value);
+        else if (aff.stat === 'maxHp') bonusMaxHp += Math.round(aff.value);
+        else if (aff.stat === 'accuracy') accuracyBonus += aff.value;
+        else if (aff.stat === 'evasion') evasionBonus += aff.value;
+        else if (aff.stat === 'critChancePct') critBonus += aff.value;
+        else if (aff.stat === 'lifestealPct') lifestealBonus += aff.value;
+        else if (aff.stat === 'cooldownReductionPct') cdrBonus += aff.value;
+      }
+    }
   }
 
   if (feralShiftActive) {
     bonusAttack += 10 + Math.round(attackLv * 0.5);
     bonusStrength += 10 + Math.round(strengthLv * 0.5);
+  }
+
+  // v1.0.0 Active Consumable Buffs (Potions, Tonics, Flasks, Elixirs, Buff Foods)
+  let consumableDamagePct = 0;
+  const activeConsumables = character.activeConsumables;
+  if (activeConsumables && activeConsumables.length > 0) {
+    for (let i = 0; i < activeConsumables.length; i++) {
+      const cb = activeConsumables[i];
+      if (cb.remainingTicks <= 0) continue;
+      for (let m = 0; m < cb.modifiers.length; m++) {
+        const mod = cb.modifiers[m];
+        if (mod.stat === 'attack') bonusAttack += Math.round(mod.value);
+        else if (mod.stat === 'strength') bonusStrength += Math.round(mod.value);
+        else if (mod.stat === 'defense') bonusDefense += Math.round(mod.value);
+        else if (mod.stat === 'armor') bonusArmor += Math.round(mod.value);
+        else if (mod.stat === 'magicPower') bonusMagic += Math.round(mod.value);
+        else if (mod.stat === 'luck') bonusLuck += Math.round(mod.value);
+        else if (mod.stat === 'maxHp') bonusMaxHp += Math.round(mod.value);
+        else if (mod.stat === 'accuracy') accuracyBonus += mod.value;
+        else if (mod.stat === 'evasion') evasionBonus += mod.value;
+        else if (mod.stat === 'critChancePct') critBonus += mod.value;
+        else if (mod.stat === 'lifestealPct') lifestealBonus += mod.value;
+        else if (mod.stat === 'cooldownReductionPct') cdrBonus += mod.value;
+        else if (mod.stat === 'allDamagePct' || mod.stat === 'damagePct') consumableDamagePct += mod.value;
+      }
+    }
   }
 
   const activeSetBonuses = calculateActiveSetBonuses(
@@ -359,7 +413,7 @@ export function computeCombatDerivedStats(
   let blockPct = rcBonus.blockPct + setCs.blockPct;
   const cooldownReductionPct = rcBonus.cooldownReductionPct + cdrBonus + setCs.cooldownReductionPct;
   const lifestealPct = rcBonus.lifestealPct + lifestealBonus + setCs.lifestealPct;
-  let damageMultPct = (weaponBroken ? -99 : 0) + setCs.allDamagePct;
+  let damageMultPct = (weaponBroken ? -99 : 0) + setCs.allDamagePct + consumableDamagePct;
   let attackIntervalTicks = weaponDef?.combatStyle === 'magic' || classDef?.category === 'magic' ? 12 : 18;
   let stunned = false;
   let stunImmune = false;
@@ -610,14 +664,22 @@ function getEffectiveEnemyCombatProfile(
     }
   }
 
+  // Inside Dungeon / Raid runs, instance difficulty OVERRIDES World Tier scaling.
+  const inDungeonInstance = Boolean(cs.dungeonRun);
+  const dungeonDiff = inDungeonInstance
+    ? getDungeonDifficultyDef(cs.dungeonRun?.difficulty)
+    : null;
   const wtDef = getWorldTierDef(account?.activeWorldTier ?? 1);
   const infDmgMult = cs.infiniteDungeonRun?.enemyDmgMult ?? 1;
   const infArmorBonus = cs.infiniteDungeonRun ? Math.floor((cs.infiniteDungeonRun.floor - 1) * 1.5) : 0;
-  const resistBonus = (wtDef as { enemyResistBonus?: number }).enemyResistBonus ?? 0;
+  const effectiveEnemyDmgScale = dungeonDiff ? dungeonDiff.dmgMult : wtDef.enemyDmgMult;
+  const resistBonus = dungeonDiff
+    ? Math.max(0, (dungeonDiff.rank - 1) * 4)
+    : ((wtDef as { enemyResistBonus?: number }).enemyResistBonus ?? 0);
 
   return {
     attackIntervalTicks: Math.max(6, Math.round(interval / 6) * 6),
-    damageMult: (1 + dmgPct / 100) * wtDef.enemyDmgMult * infDmgMult,
+    damageMult: (1 + dmgPct / 100) * effectiveEnemyDmgScale * infDmgMult,
     armor: Math.max(0, armor + infArmorBonus),
     evasion: enemy.stats.evasion ?? 0,
     accuracy: 65 + (enemy.stats.accuracy ?? enemy.level * 2),
@@ -781,11 +843,20 @@ function grantLootFromTable(params: {
     params;
 
   const baseGold = nextIntInPlace(rng, table.goldRange[0], table.goldRange[1]);
-  const goldDropped = Math.max(1, Math.round(baseGold * lootMult));
+  // World Tier active-kill raw gold scales conservatively (+5%/WT, max 1.45x at WT10),
+  // separate from non-gold endgame currency multipliers (up to 17.5x).
+  // Inside Dungeon/Raid instances, instance difficulty overrides World Tier.
+  const dungeonDiff = cs.dungeonRun ? getDungeonDifficultyDef(cs.dungeonRun.difficulty) : null;
+  const goldScaleMult = dungeonDiff
+    ? dungeonDiff.rewardMult
+    : computeWorldTierActiveGoldMult(account.activeWorldTier ?? 1);
+  const goldDropped = Math.max(1, Math.round(baseGold * lootMult * goldScaleMult));
   character.carriedGold += goldDropped;
   let droppedGearOrTool = false;
   const halflingTierBoost = getRacialRuleValue(character, 'halfling_luck', 'lootTierBoost', registry);
-  const wtTierBoost = getWorldTierDef(account.activeWorldTier ?? 1).lootTierBoost;
+  const wtTierBoost = dungeonDiff
+    ? Math.floor((dungeonDiff.rank - 1) / 3)
+    : getWorldTierDef(account.activeWorldTier ?? 1).lootTierBoost;
   const infTierBoost = cs.infiniteDungeonRun ? Math.floor(cs.infiniteDungeonRun.floor / 5) : 0;
   const totalTierBoost = halflingTierBoost + wtTierBoost + infTierBoost;
 
@@ -793,9 +864,10 @@ function grantLootFromTable(params: {
     const rawQty =
       entry.minQty === entry.maxQty ? entry.minQty : nextIntInPlace(rng, entry.minQty, entry.maxQty);
     const qty = Math.max(1, Math.round(rawQty * Math.max(0.4, lootMult)));
-    const tier: ItemTierId = state.settings.devCheats?.forceTranscendent
+    const rawTier: ItemTierId = state.settings.devCheats?.forceTranscendent
       ? 'transcendent'
       : rollLootEntryTier(entry.tierRange, rng, registry, totalTierBoost);
+    const tier: ItemTierId = getCanonicalRarityForItem(entry.itemId, rawTier);
     const routed = routeItemWithSpillover({
       state,
       character,
@@ -1453,7 +1525,8 @@ function enterDungeonRoom(params: {
   if (queue.length > 0) {
     const firstEnemy = registry.enemies.get(queue[0]);
     if (firstEnemy) {
-      const init = buildEnemyInitialState(firstEnemy);
+      const diffDef = getDungeonDifficultyDef(run.difficulty);
+      const init = buildEnemyInitialState(firstEnemy, diffDef.hpMult);
       cs.enemyId = firstEnemy.id;
       cs.enemyHp = init.enemyHp;
       cs.enemyMaxHp = init.enemyMaxHp;
@@ -1570,14 +1643,35 @@ export function startDungeonOnDraft(params: {
   state: SaveState;
   character: CharacterState;
   dungeonId: ContentId;
+  difficulty?: DungeonDifficultyId;
+  partyMemberIds?: string[];
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, character, dungeonId, registry, events } = params;
+  const { state, character, dungeonId, difficulty, partyMemberIds, registry, events } = params;
   const dungeon = registry.dungeons.get(dungeonId);
   if (!dungeon) return false;
   const entryRoom = dungeon.rooms[dungeon.entryRoomId];
   if (!entryRoom) return false;
+
+  const ignoreReqs = Boolean(state.settings.devCheats?.ignoreRequirements);
+  const minParty = dungeon.minPartySize ?? (dungeon.isRaid ? 4 : 1);
+  const effectivePartyIds = (partyMemberIds ?? []).filter(
+    (id) => id !== character.id && Boolean(state.characters[id])
+  );
+  if (!ignoreReqs && 1 + effectivePartyIds.length < minParty) {
+    return false;
+  }
+
+  // Enforce Raid lockout window when applicable
+  if (dungeon.isRaid && dungeon.lockoutTicks && dungeon.lockoutTicks > 0 && !ignoreReqs) {
+    const lastClearTick = state.account.dungeonLockouts?.[dungeon.id];
+    if (lastClearTick !== undefined && state.totalTicks - lastClearTick < dungeon.lockoutTicks) {
+      return false;
+    }
+  }
+
+  releasePartyMembersInPlace(state, character, 'fled', events);
 
   character.currentRegionId = dungeon.regionId;
   syncCharacterMaxHp(character, registry);
@@ -1612,10 +1706,14 @@ export function startDungeonOnDraft(params: {
     deaths: prevDeaths,
     dungeonRun: {
       dungeonId: dungeon.id,
+      difficulty: difficulty ?? 'novice',
       currentRoomId: dungeon.entryRoomId,
       visitedRoomIds: [],
       clearedRoomIds: [],
       enemyQueue: [],
+      checkpointRoomIds: [],
+      bankedLootCount: 0,
+      startedAtTick: state.totalTicks,
       awaitingBranchChoice: false,
       completed: false,
     },
@@ -1624,6 +1722,9 @@ export function startDungeonOnDraft(params: {
   };
 
   character.combatState = cs;
+  if (effectivePartyIds.length > 0) {
+    attachPartyMembersInPlace(state, character, effectivePartyIds, false, registry, events);
+  }
   enterDungeonRoom({
     dungeon,
     room: entryRoom,
@@ -1636,6 +1737,26 @@ export function startDungeonOnDraft(params: {
     emitDetailed: true,
   });
   return true;
+}
+
+export function startDungeonV100OnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  dungeonId: ContentId;
+  difficulty?: DungeonDifficultyId;
+  partyMemberIds?: string[];
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  return startDungeonOnDraft({
+    state: params.state,
+    character: params.character,
+    dungeonId: params.dungeonId,
+    difficulty: params.difficulty,
+    partyMemberIds: params.partyMemberIds,
+    registry: params.registry ?? contentRegistry,
+    events: params.events,
+  });
 }
 
 export function chooseDungeonRoomOnDraft(params: {
@@ -2228,7 +2349,8 @@ function handleEnemyDefeatedInCombat(params: {
       if (run.enemyQueue.length > 0) {
         const nextEnemy = registry.enemies.get(run.enemyQueue[0]);
         if (nextEnemy) {
-          const init = buildEnemyInitialState(nextEnemy);
+          const diffDef = getDungeonDifficultyDef(run.difficulty);
+          const init = buildEnemyInitialState(nextEnemy, diffDef.hpMult);
           cs.enemyId = nextEnemy.id;
           cs.enemyHp = init.enemyHp;
           cs.enemyMaxHp = init.enemyMaxHp;
@@ -2296,6 +2418,16 @@ function handleEnemyDefeatedInCombat(params: {
           });
         }
         run.completed = true;
+        if (!state.account.dungeonClears) state.account.dungeonClears = {};
+        state.account.dungeonClears[dungeon.id] = (state.account.dungeonClears[dungeon.id] ?? 0) + 1;
+        if (dungeon.isRaid) {
+          if (!state.account.raidClears) state.account.raidClears = {};
+          state.account.raidClears[dungeon.id] = (state.account.raidClears[dungeon.id] ?? 0) + 1;
+        }
+        if (dungeon.isRaid && dungeon.lockoutTicks && dungeon.lockoutTicks > 0) {
+          if (!state.account.dungeonLockouts) state.account.dungeonLockouts = {};
+          state.account.dungeonLockouts[dungeon.id] = currentTick;
+        }
         recordDungeonClearStatInPlace(state, character);
         // Endgame rewards for clearing Anchor Dungeon
         grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'resonance', baseAmount: 8, registry });
@@ -3707,7 +3839,7 @@ export function releasePartyMembersInPlace(
     memberIds.push(pm.characterId);
     const mChar = state.characters[pm.characterId];
     if (mChar) {
-      mChar.partyPaused = false;
+      restorePausedMemberSnapshotInPlace(mChar);
       if (reason !== 'wiped') {
         mChar.hp = Math.max(1, Math.min(mChar.maxHp, pm.hp));
       }
@@ -3715,6 +3847,9 @@ export function releasePartyMembersInPlace(
   }
   if (leader.combatState) {
     leader.combatState.partyMembers = undefined;
+  }
+  if (state.account.partyState && state.account.partyState.leaderId === leader.id && state.account.partyState.mode !== 'gathering') {
+    state.account.partyState = null;
   }
   if (events) {
     events.push({
@@ -3841,7 +3976,7 @@ function attachPartyMembersInPlace(
 ): string[] {
   const uniqueIds: string[] = [];
   for (const id of rawMemberIds) {
-    if (uniqueIds.length >= 2) break;
+    if (uniqueIds.length >= MAX_PARTY_SIZE - 1) break;
     if (id === leader.id || uniqueIds.includes(id)) continue;
     const mChar = state.characters[id];
     if (!mChar || mChar.partyPaused) continue;
@@ -3849,14 +3984,31 @@ function attachPartyMembersInPlace(
   }
   if (uniqueIds.length === 0 || !leader.combatState) return [];
 
+  const partyId = state.account.partyState?.id ?? `party_${state.totalTicks}_${leader.id}`;
   const partyStates: PartyMemberCombatState[] = [];
   for (const id of uniqueIds) {
     const mChar = state.characters[id];
     syncCharacterMaxHp(mChar, registry);
     if (mChar.hp <= 0) mChar.hp = mChar.maxHp;
+    if (!mChar.pausedPartySnapshot) {
+      mChar.pausedPartySnapshot = {
+        partyId,
+        pausedAtTick: state.totalTicks,
+        activeTask: { ...mChar.activeTask },
+      };
+    }
     mChar.partyPaused = true;
+    mChar.activeTask = {
+      ...mChar.activeTask,
+      pausedReason: 'PAUSED_IN_PARTY',
+    };
+    const role =
+      state.account.partyState?.members.find((m) => m.characterId === mChar.id)?.role ??
+      inferDefaultPartyRole(mChar, registry);
     partyStates.push({
       characterId: mChar.id,
+      role,
+      threat: role === 'tank' ? 100 : 10,
       hp: mChar.hp,
       maxHp: mChar.maxHp,
       shield: 0,

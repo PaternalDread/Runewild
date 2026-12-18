@@ -4,6 +4,7 @@ import { MEGA_BATCH_2_RECIPES } from './megaBatch2Recipes';
 import { PART3B_RECIPES } from '../endgame';
 import { T12_RECIPES } from '../ladders/t12Ladders';
 import { SET_RECIPES } from '../sets';
+import { V100_CONSUMABLE_RECIPES } from '../items/v100Consumables';
 
 const BASE_TIER_WEIGHTS = {
   poor: 15,
@@ -580,7 +581,7 @@ export const RECIPES: RecipeDef[] = [
     failureChance: 0.08,
     failureRule: { consumeInputs: true, partialXpRatio: 0.3, toolWearMult: 1.2 },
     allowsHighTierCraft: false,
-    tierRollWeights: { ...BASE_TIER_WEIGHTS, rare: 40, uncommon: 30, common: 30 },
+    tierRollWeights: { poor: 0, common: 0, uncommon: 0, rare: 100, epic: 0, artifact: 0, transcendent: 0 },
     unlockConditions: [],
     tags: ['rune', 'respec', 'runecrafting'],
   },
@@ -589,4 +590,5 @@ export const RECIPES: RecipeDef[] = [
   ...PART3B_RECIPES,
   ...T12_RECIPES,
   ...SET_RECIPES,
+  ...V100_CONSUMABLE_RECIPES,
 ];

@@ -4,6 +4,7 @@ import type {
   ActionSnapshot,
   CharacterState,
   ContentId,
+  ItemAffixRoll,
   ItemDef,
   ItemInstance,
   ItemTierId,
@@ -11,6 +12,11 @@ import type {
   RngStateTuple,
   SimEvent,
 } from '../types/schema';
+import {
+  RARITY_RULES,
+  computeItemRepairGoldCost,
+  getSlotWeightForItem,
+} from './v100Formulas';
 import {
   BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
@@ -284,10 +290,114 @@ export function createRecipeSnapshot(params: {
   };
 }
 
+export function getItemTierIndex(
+  itemDef: ItemDef,
+  registry: ContentRegistry = contentRegistry
+): number {
+  if (typeof itemDef.tierIndex === 'number' && Number.isFinite(itemDef.tierIndex)) {
+    return Math.max(1, Math.min(12, Math.floor(itemDef.tierIndex)));
+  }
+  if (itemDef.materialId) {
+    const mat = registry.materials.get(itemDef.materialId);
+    if (mat && typeof mat.tierIndex === 'number') {
+      return Math.max(1, Math.min(12, Math.floor(mat.tierIndex)));
+    }
+  }
+  const toolDef = itemDef.kind === 'tool'
+    ? registry.tools.all().find((t) => t.itemId === itemDef.id)
+    : undefined;
+  if (toolDef) {
+    return Math.max(1, Math.min(12, Math.floor(toolDef.tier)));
+  }
+  return 1;
+}
+
+const AFFIX_POOL: readonly {
+  stat: keyof ItemDef['baseStats'];
+  idPrefix: string;
+  label: string;
+  scale: number;
+}[] = [
+  { stat: 'attack', idPrefix: 'keen', label: 'Keen Edge', scale: 1.0 },
+  { stat: 'strength', idPrefix: 'mighty', label: 'Titan Might', scale: 1.0 },
+  { stat: 'defense', idPrefix: 'warded', label: 'Bulwark', scale: 1.0 },
+  { stat: 'armor', idPrefix: 'plated', label: 'Ironplate', scale: 1.2 },
+  { stat: 'magicPower', idPrefix: 'arcane', label: 'Ley Conduit', scale: 1.0 },
+  { stat: 'luck', idPrefix: 'gilded', label: 'Fortune', scale: 0.7 },
+  { stat: 'maxHp', idPrefix: 'vital', label: 'Vitality', scale: 3.5 },
+];
+
+const CAPSTONE_AFFIX_POOL: readonly {
+  stat: keyof ItemDef['baseStats'];
+  id: string;
+  label: string;
+  scale: number;
+}[] = [
+  { stat: 'attack', id: 'capstone_sovereign_strike', label: 'Sovereign Precision', scale: 1.8 },
+  { stat: 'strength', id: 'capstone_worldbreaker', label: 'Worldbreaker Force', scale: 1.8 },
+  { stat: 'magicPower', id: 'capstone_ley_ascendance', label: 'Ley Ascendance', scale: 1.8 },
+  { stat: 'armor', id: 'capstone_immortal_aegis', label: 'Immortal Aegis', scale: 2.0 },
+  { stat: 'maxHp', id: 'capstone_eternal_vigor', label: 'Eternal Vigor', scale: 5.0 },
+];
+
+/**
+ * Deterministic affix roller obeying canonical v1.0.0 RARITY_RULES:
+ * - poor/common: 0 affixes
+ * - uncommon: 1 affix
+ * - rare: 2 affixes
+ * - epic: 3 affixes
+ * - artifact: 3 affixes (+15% potency)
+ * - transcendent: 4 affixes (+25% potency + unique 4th capstone affix)
+ */
+export function rollAffixesForItem(
+  itemDef: ItemDef,
+  rarity: ItemTierId,
+  rng: RngStateTuple,
+  registry: ContentRegistry = contentRegistry
+): ItemAffixRoll[] {
+  const rule = RARITY_RULES[rarity];
+  if (!rule || rule.affixCount <= 0) return [];
+  const tier = getItemTierIndex(itemDef, registry);
+  const slotWeight = getSlotWeightForItem(itemDef);
+  const baseMagnitude = Math.max(1, Math.round(3 * Math.pow(1.25, tier - 1) * Math.max(0.25, slotWeight) * rule.affixPotencyMult));
+
+  const regularCount = rule.hasCapstoneAffix ? Math.max(0, rule.affixCount - 1) : rule.affixCount;
+  const available = [...AFFIX_POOL];
+  const result: ItemAffixRoll[] = [];
+
+  for (let i = 0; i < regularCount && available.length > 0; i++) {
+    const pickIdx = Math.floor(nextFloatInPlace(rng) * available.length);
+    const chosen = available.splice(pickIdx, 1)[0];
+    const variance = 0.85 + nextFloatInPlace(rng) * 0.3;
+    const value = Math.max(1, Math.round(baseMagnitude * chosen.scale * variance));
+    result.push({
+      id: `affix_${chosen.idPrefix}_t${tier}`,
+      stat: chosen.stat,
+      value,
+      isCapstone: false,
+    });
+  }
+
+  if (rule.hasCapstoneAffix) {
+    const capIdx = Math.floor(nextFloatInPlace(rng) * CAPSTONE_AFFIX_POOL.length);
+    const cap = CAPSTONE_AFFIX_POOL[capIdx];
+    const value = Math.max(2, Math.round(baseMagnitude * cap.scale * 1.15));
+    result.push({
+      id: cap.id,
+      stat: cap.stat,
+      value,
+      isCapstone: true,
+    });
+  }
+
+  return result;
+}
+
 export function computeRepairCost(
   itemDef: ItemDef,
   inst: ItemInstance,
-  mode: 'workshop' | 'field_kit' = 'workshop'
+  mode: 'workshop' | 'field_kit' = 'workshop',
+  registry: ContentRegistry = contentRegistry
 ): {
   needed: number;
   goldCost: number;
@@ -298,16 +408,25 @@ export function computeRepairCost(
   const maxDur = inst.maxDurability ?? itemDef.baseDurability;
   const curDur = inst.durability ?? maxDur;
   const needed = Math.max(0, maxDur - curDur);
-  if (needed === 0) {
+  if (needed === 0 || maxDur <= 0) {
     return { needed: 0, goldCost: 0, materialQty: 0, fieldFailChance: 0 };
   }
   const rule = itemDef.repairCost ?? {
     goldPerDurability: 0.5,
     fieldFailChance: 0.15,
   };
+  const tier = getItemTierIndex(itemDef, registry);
+  const slotWeight = getSlotWeightForItem(itemDef);
+  const missingPct = needed / maxDur;
+  const baseGold = computeItemRepairGoldCost({
+    tier,
+    rarity: inst.tier,
+    slotWeight,
+    missingDurabilityPct: missingPct,
+  });
   const goldCost = Math.max(
     1,
-    Math.ceil(needed * rule.goldPerDurability * (mode === 'field_kit' ? 0.6 : 1))
+    Math.round(baseGold * (mode === 'field_kit' ? 0.6 : 1))
   );
   return {
     needed,

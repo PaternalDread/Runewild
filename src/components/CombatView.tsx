@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
   ChevronUp,
   Compass,
+  Crown,
   DoorOpen,
   Flame,
   Footprints,
@@ -14,8 +15,16 @@ import {
   Swords,
   Users,
   Utensils,
+  X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import {
+  DungeonsAndRaidsBrowser,
+  InfiniteDungeonPanel,
+  PartyBuilderPanel,
+} from './CombatV100Panels';
+import { LoadoutAndRepairBar } from './GearShopV100Panels';
+import { SkillsView } from './SkillsView';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import {
@@ -33,6 +42,7 @@ import {
   getRegionById,
   getRegionDisplayName,
 } from '../sim/frontier';
+import { MAX_PARTY_SIZE } from '../sim/party';
 import { getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
@@ -42,12 +52,20 @@ import type {
   SaveState,
 } from '../types/schema';
 
+export type CombatModeTab = 'hunting' | 'dungeons' | 'infinite' | 'raids' | 'training';
+
 interface CombatViewProps {
   saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   initialRegionId?: ContentId;
+  initialMode?: CombatModeTab;
+  /** Strictly locks this CombatView to a single standalone sidebar route view. */
+  isolatedMode?: CombatModeTab;
+  initialSkillId?: ContentId;
+  initialPartyDrawerOpen?: boolean;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
+  onOpenWorkshopPassives?: () => void;
 }
 
 type LogFilter = 'all' | 'hits' | 'abilities' | 'status' | 'outcomes';
@@ -60,39 +78,72 @@ function matchesLogFilter(kind: CombatLogKind, filter: LogFilter): boolean {
   return kind === 'kill' || kind === 'death' || kind === 'loot' || kind === 'dungeon' || kind === 'flee';
 }
 
+const COMBAT_VIEW_META: Record<
+  CombatModeTab,
+  { title: string; subtitle: string; icon: typeof Swords }
+> = {
+  training: {
+    title: 'Combat Training',
+    subtitle: 'Train the 24 martial disciplines, tune class ability slots, and configure auto-cast.',
+    icon: Sparkles,
+  },
+  hunting: {
+    title: 'Hunting Grounds',
+    subtitle: 'Safe zones waive death penalties at reduced rewards; Perilous zones grant full rewards and carry full death risk.',
+    icon: Swords,
+  },
+  dungeons: {
+    title: 'Dungeons',
+    subtitle: '50 structured dungeons across 10 difficulties with checkpoints, boss mechanics, and scaling rewards.',
+    icon: DoorOpen,
+  },
+  infinite: {
+    title: 'Infinite Dungeon',
+    subtitle: 'Endless scaling floors with bosses every 5 floors, Resonance, Relic Shards, and Perilous death rules.',
+    icon: Flame,
+  },
+  raids: {
+    title: 'Raids',
+    subtitle: '4–8 member endgame raid encounters with weekly lockouts, readiness checks, and BiS raid loot.',
+    icon: Crown,
+  },
+};
+
 export function CombatView({
   saveState,
   activeChar,
   sendIntent,
   initialRegionId,
+  initialMode,
+  isolatedMode,
+  initialSkillId,
+  initialPartyDrawerOpen = false,
   onOpenInCodex,
+  onOpenWorkshopPassives,
 }: CombatViewProps) {
   const allRegions = useMemo(
     () => getAllRegions(saveState.world, contentRegistry),
     [saveState.world]
   );
+  const combatMode: CombatModeTab = isolatedMode ?? initialMode ?? 'hunting';
   const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(
     initialRegionId || activeChar.currentRegionId || allRegions[0]?.id || 'oakhaven_reach'
   );
+  useEffect(() => {
+    if (initialRegionId) setSelectedRegionId(initialRegionId);
+  }, [initialRegionId]);
   const ignoreReqs = Boolean(saveState.settings.devCheats?.ignoreRequirements);
   const autoCastMode = getEffectiveCombatAutoCastMode(saveState, activeChar);
   const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
+  const [partyDrawerOpen, setPartyDrawerOpen] = useState(initialPartyDrawerOpen);
   const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
-
-  const otherAvailableChars = useMemo(
-    () =>
-      Object.values(saveState.characters).filter(
-        (c) => c.id !== activeChar.id && !c.partyPaused
-      ),
-    [saveState.characters, activeChar.id]
-  );
 
   const togglePartyMember = (id: string) => {
     setSelectedPartyIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= 2) return prev;
+      if (prev.length >= MAX_PARTY_SIZE - 1) return prev;
       return [...prev, id];
     });
   };
@@ -180,10 +231,82 @@ export function CombatView({
   );
 
   const combatSkills = ['attack', 'strength', 'defense', 'constitution'] as const;
+  const viewMeta = COMBAT_VIEW_META[combatMode];
+  const ViewIcon = viewMeta.icon;
+  const activePartySize = saveState.account.partyState
+    ? saveState.account.partyState.members.length
+    : 1 + selectedPartyIds.length;
+
+  const isInfiniteCombat = Boolean(inCombat && cs?.infiniteDungeonRun);
+  const isRaidCombat = Boolean(inCombat && cs?.dungeonRun && currentDungeon?.isRaid && !cs.infiniteDungeonRun);
+  const isDungeonCombat = Boolean(inCombat && cs?.dungeonRun && !currentDungeon?.isRaid && !cs.infiniteDungeonRun);
+  const isHuntingCombat = Boolean(inCombat && !cs?.dungeonRun && !cs?.infiniteDungeonRun);
+
+  const showActiveArenaHere =
+    (combatMode === 'hunting' && isHuntingCombat) ||
+    (combatMode === 'dungeons' && isDungeonCombat) ||
+    (combatMode === 'infinite' && isInfiniteCombat) ||
+    (combatMode === 'raids' && isRaidCombat);
 
   return (
-    <div className="space-y-6">
-      {/* Combat Stats & Canonical Skill Readout */}
+    <div className="space-y-6" data-testid={`combat-view-${combatMode}`}>
+      {/* Dedicated Standalone Route Header + Party & Loadout Drawer Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <ViewIcon className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
+          <div className="min-w-0">
+            <h1 className="font-display text-lg font-bold leading-tight">{viewMeta.title}</h1>
+            <p className="text-xs text-[var(--text-secondary)]">{viewMeta.subtitle}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="open-party-loadout-btn"
+          onClick={() => setPartyDrawerOpen((v) => !v)}
+          className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition-colors ${
+            partyDrawerOpen
+              ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-gold)]/60'
+          }`}
+        >
+          <Users className="h-4 w-4 text-[var(--accent-gold)]" />
+          Party &amp; Loadout ({activePartySize}/{MAX_PARTY_SIZE})
+        </button>
+      </div>
+
+      {/* Dedicated Party & Loadout Modal/Drawer (only mounted when opened) */}
+      {partyDrawerOpen && (
+        <div
+          data-testid="party-loadout-drawer"
+          className="rounded-2xl border border-[var(--accent-gold)]/55 bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4 shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-[var(--accent-gold)]" />
+              <h2 className="font-display text-sm font-bold">Party &amp; Loadout Manager</h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close Party & Loadout"
+              onClick={() => setPartyDrawerOpen(false)}
+              className="min-h-[32px] min-w-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <LoadoutAndRepairBar saveState={saveState} activeChar={activeChar} sendIntent={sendIntent} />
+          <PartyBuilderPanel
+            saveState={saveState}
+            activeChar={activeChar}
+            sendIntent={sendIntent}
+            selectedPartyIds={selectedPartyIds}
+            onTogglePartyMember={togglePartyMember}
+          />
+        </div>
+      )}
+
+      {/* Combat Stats, Auto-Cast & 4-Slot Ability Loadout (shown on Combat Training & Hunting Grounds) */}
+      {(combatMode === 'training' || combatMode === 'hunting') && (
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -405,9 +528,23 @@ export function CombatView({
           </div>
         )}
       </section>
+      )}
 
-      {/* Active Combat Arena OR Region/Dungeon Launcher */}
-      {inCombat && cs && currentEnemy ? (
+      {/* COMBAT TRAINING (Isolated): 24 Combat Skills Only */}
+      {combatMode === 'training' && (
+        <SkillsView
+          saveState={saveState}
+          activeChar={activeChar}
+          sendIntent={sendIntent}
+          lockedCategory="combat"
+          initialSkillId={initialSkillId}
+          onOpenInCodex={onOpenInCodex}
+          onOpenWorkshopPassives={onOpenWorkshopPassives}
+        />
+      )}
+
+      {/* Active Combat Arena (rendered strictly inside its owning route: hunting / dungeons / infinite / raids) */}
+      {showActiveArenaHere && cs && currentEnemy && (
         <section className="rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -870,18 +1007,23 @@ export function CombatView({
             </div>
           </div>
         </section>
-      ) : (
-        /* Region Selector & Enemy / Dungeon Launcher */
-        <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
+      )}
+
+      {/* HUNTING GROUNDS (Isolated): Region Selector & Enemy Hunting Grid ONLY */}
+      {combatMode === 'hunting' && !isHuntingCombat && (
+        <section
+          data-testid="hunting-grounds-panel"
+          className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Compass className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
               <div>
                 <h2 className="font-display text-base font-bold">
-                  Hunting Grounds &amp; Dungeons
+                  Hunting Grounds
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Safe zones waive death penalties at reduced rewards; Perilous zones grant full rewards and carry full death risk.
+                  Select a region to hunt enemies and farm drops, XP, and bestiary progress.
                 </p>
               </div>
             </div>
@@ -950,41 +1092,6 @@ export function CombatView({
                   )}
                 </div>
               </div>
-
-              {/* Party Recruitment Strip (up to 2 other saved characters on account) */}
-              {otherAvailableChars.length > 0 && (
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold flex items-center gap-1.5">
-                      <Users className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                      Party Recruitment ({selectedPartyIds.length}/2 Selected)
-                    </span>
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      Recruited characters pause active tasks while passives continue running.
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {otherAvailableChars.map((ch) => {
-                      const picked = selectedPartyIds.includes(ch.id);
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          onClick={() => togglePartyMember(ch.id)}
-                          className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold ${
-                            picked
-                              ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
-                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {picked ? '✓ ' : '+ '}
-                          {ch.name} ({ch.classId})
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
 
               {/* Enemies Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1082,84 +1189,42 @@ export function CombatView({
                   );
                 })}
               </div>
-
-              {/* Dungeons in Selected Region */}
-              {selectedRegion.dungeonIds.length > 0 && (
-                <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                    Branching Dungeons
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {selectedRegion.dungeonIds.map((dId) => {
-                      const dungeon = contentRegistry.dungeons.get(dId);
-                      if (!dungeon) return null;
-                      return (
-                        <div
-                          key={dungeon.id}
-                          className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-4 flex flex-wrap items-center justify-between gap-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="font-display text-sm font-bold flex items-center gap-1.5">
-                              <DoorOpen className="h-4 w-4 text-[var(--accent-gold)]" />
-                              {contentRegistry.strings.t(dungeon.nameKey)}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-secondary)]">
-                              Recommended Lv {dungeon.recommendedLevel} ·{' '}
-                              {Object.keys(dungeon.rooms).length} rooms · 2 branching routes to Boss
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              sendIntent({ type: 'START_DUNGEON', dungeonId: dungeon.id })
-                            }
-                            className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
-                          >
-                            Enter Dungeon
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-              {/* Infinite Dungeon Endless Mode Quick-Launcher */}
-              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
-                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Endless Challenge Mode
-                </div>
-                <div className="rounded-xl border border-violet-500/35 bg-violet-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="font-display text-sm font-bold flex items-center gap-1.5">
-                      <Flame className="h-4 w-4 text-violet-400" />
-                      Infinite Dungeon (Personal Best: Floor {saveState.account.deepestInfiniteDungeonFloor ?? 0})
-                    </div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      Infinitely scaling floors, bosses every 5 floors, Resonance &amp; Relic Shards, Perilous death rules.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sendIntent({
-                        type: 'START_INFINITE_DUNGEON',
-                        startFloor: Math.max(1, (saveState.account.deepestInfiniteDungeonFloor ?? 0) + 1),
-                        partyMemberIds: selectedPartyIds.length > 0 ? selectedPartyIds : undefined,
-                      })
-                    }
-                    className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
-                  >
-                    Enter Floor {(saveState.account.deepestInfiniteDungeonFloor ?? 0) + 1}
-                  </button>
-                </div>
-              </div>
             </>
           )}
         </section>
       )}
 
-      {/* Collapsible Summary Combat Log with Filters */}
+      {/* DUNGEONS (Isolated): 50 Dungeons Browser ONLY */}
+      {combatMode === 'dungeons' && (
+        <DungeonsAndRaidsBrowser
+          saveState={saveState}
+          sendIntent={sendIntent}
+          mode="dungeons"
+          selectedPartyIds={selectedPartyIds}
+        />
+      )}
+
+      {/* INFINITE DUNGEON (Isolated): Endless Floor Panel ONLY */}
+      {combatMode === 'infinite' && (
+        <InfiniteDungeonPanel
+          saveState={saveState}
+          sendIntent={sendIntent}
+          selectedPartyIds={selectedPartyIds}
+        />
+      )}
+
+      {/* RAIDS (Isolated): 4-8 Party Raids Browser ONLY */}
+      {combatMode === 'raids' && (
+        <DungeonsAndRaidsBrowser
+          saveState={saveState}
+          sendIntent={sendIntent}
+          mode="raids"
+          selectedPartyIds={selectedPartyIds}
+        />
+      )}
+
+      {/* Collapsible Summary Combat Log (Hunting Grounds or active encounter) */}
+      {(combatMode === 'hunting' || showActiveArenaHere) && (
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden">
         <button
           type="button"
@@ -1237,6 +1302,7 @@ export function CombatView({
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

@@ -492,29 +492,42 @@ export function InteractiveWorldMap({
                     strokeDasharray="6 6"
                   />
 
-                  {/* Kaeldrin Anchor Continent Landmass Silhouette */}
+                  {/* Kaeldrin Anchor Continent Landmass Silhouette + Biome Tints */}
                   <path
                     d="M 118 118 Q 165 62 248 64 Q 338 56 422 72 Q 510 74 524 128 Q 528 192 486 244 Q 466 308 390 326 Q 305 338 228 292 Q 145 288 94 252 Q 72 190 118 118 Z"
                     fill="url(#rw-land-grad)"
                     stroke="#94a3b8"
-                    strokeOpacity="0.35"
-                    strokeWidth="1.8"
+                    strokeOpacity="0.42"
+                    strokeWidth="2"
                   />
+                  {/* Biome Wash Regions: Verdant Heartlands, Frost Peaks, Ember Caldera, Shattered Veil */}
+                  <ellipse cx="220" cy="182" rx="88" ry="54" fill="#10b981" fillOpacity="0.11" />
+                  <ellipse cx="386" cy="108" rx="74" ry="38" fill="#38bdf8" fillOpacity="0.12" />
+                  <ellipse cx="445" cy="236" rx="62" ry="44" fill="#f97316" fillOpacity="0.11" />
+                  <ellipse cx="305" cy="272" rx="78" ry="38" fill="#a855f7" fillOpacity="0.10" />
 
-                  {/* Geographic Terrain: Mountain Ridges & Rivers */}
+                  {/* Ley-Line Contour Curves & Geographic Terrain */}
+                  <path
+                    d="M 136 168 Q 220 120 302 174 T 470 156"
+                    fill="none"
+                    stroke="#d4af37"
+                    strokeOpacity="0.22"
+                    strokeWidth="1.3"
+                    strokeDasharray="2 4"
+                  />
                   <path
                     d="M 328 102 L 344 82 L 360 104 L 378 80 L 396 104 M 462 94 L 478 72 L 496 96"
                     fill="none"
                     stroke="#cbd5e1"
-                    strokeOpacity="0.28"
-                    strokeWidth="1.5"
+                    strokeOpacity="0.32"
+                    strokeWidth="1.6"
                   />
                   <path
                     d="M 276 152 Q 252 192 216 218 Q 168 238 112 248"
                     fill="none"
                     stroke="#38bdf8"
-                    strokeOpacity="0.35"
-                    strokeWidth="2"
+                    strokeOpacity="0.4"
+                    strokeWidth="2.1"
                   />
 
                   {/* Road & Ley-Route Adjacency Edges */}
@@ -584,8 +597,8 @@ export function InteractiveWorldMap({
                     );
                   })}
 
-                  {/* Anchor & Core Region Nodes */}
-                  {anchorRegions.map((reg) => {
+                  {/* Anchor & Core Region Nodes with Threat Halos & Collision-Safe Labels */}
+                  {anchorRegions.map((reg, idx) => {
                     const cx = ((reg.mapCoord?.x ?? 50) / 100) * 600;
                     const cy = ((reg.mapCoord?.y ?? 50) / 100) * 380;
                     const isHere = activeChar.currentRegionId === reg.id;
@@ -593,6 +606,8 @@ export function InteractiveWorldMap({
                     const isDiscovered = discoveredSet.has(reg.id);
                     const safety = getSafetyMeta(reg.safetyProfile);
                     const label = getRegionDisplayName(reg, contentRegistry);
+                    const shortLabel = label.length > 16 ? `${label.slice(0, 15)}…` : label;
+                    const labelYOffset = idx % 2 === 0 ? 21 : -16;
 
                     return (
                       <g
@@ -607,11 +622,19 @@ export function InteractiveWorldMap({
                         }}
                         className="cursor-pointer"
                       >
+                        {/* Subtle Faction / Threat Halo */}
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={14.5}
+                          fill={safety.stroke}
+                          fillOpacity={isDiscovered ? 0.14 : 0.05}
+                        />
                         {isSelected && (
                           <circle
                             cx={cx}
                             cy={cy}
-                            r={16}
+                            r={16.5}
                             fill="none"
                             stroke="#f59e0b"
                             strokeWidth="2"
@@ -646,15 +669,24 @@ export function InteractiveWorldMap({
                         >
                           {reg.levelBand[0]}
                         </text>
+                        <rect
+                          x={cx - 42}
+                          y={cy + labelYOffset - 9}
+                          width={84}
+                          height={13}
+                          rx={4}
+                          fill="#0b1220"
+                          fillOpacity="0.82"
+                        />
                         <text
                           x={cx}
-                          y={cy + 21}
+                          y={cy + labelYOffset}
                           textAnchor="middle"
-                          fontSize="9.5"
+                          fontSize="8.5"
                           fontWeight={isSelected || isHere ? '700' : '600'}
                           fill={isSelected ? '#fde68a' : isDiscovered ? '#e2e8f0' : '#94a3b8'}
                         >
-                          {label.length > 18 ? `${label.slice(0, 17)}…` : label}
+                          {shortLabel}
                         </text>
                       </g>
                     );

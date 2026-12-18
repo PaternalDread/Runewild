@@ -13,6 +13,11 @@ import {
   CURRENT_SCHEMA_VERSION,
   createInitialSaveState,
 } from './stateFactory';
+import {
+  RARITY_RULES,
+  computeHeirloomSlotCapacity,
+  getCanonicalRarityForItem,
+} from './v100Formulas';
 
 export interface MigrationResult {
   ok: boolean;
@@ -82,18 +87,239 @@ function dedupeCombatLogInline(
 function resolveItemInstanceInPlace(inst: ItemInstance, registry: ContentRegistry): void {
   if (!inst || typeof inst.itemId !== 'string') return;
   const resolvedId = registry.resolveId(inst.itemId);
-  if (resolvedId === inst.itemId) return;
-  const oldMax = inst.maxDurability ?? 0;
-  const durRatio =
-    oldMax > 0 && inst.durability !== undefined
-      ? Math.max(0, Math.min(1, inst.durability / oldMax))
-      : 1;
-  inst.itemId = resolvedId;
-  const newDef = registry.items.get(resolvedId);
-  if (newDef?.baseDurability) {
-    inst.maxDurability = newDef.baseDurability;
-    inst.durability = Math.round(newDef.baseDurability * durRatio);
+  if (resolvedId !== inst.itemId) {
+    const oldMax = inst.maxDurability ?? 0;
+    const durRatio =
+      oldMax > 0 && inst.durability !== undefined
+        ? Math.max(0, Math.min(1, inst.durability / oldMax))
+        : 1;
+    inst.itemId = resolvedId;
+    const newDef = registry.items.get(resolvedId);
+    if (newDef?.baseDurability) {
+      inst.maxDurability = newDef.baseDurability;
+      inst.durability = Math.round(newDef.baseDurability * durRatio);
+    }
   }
+  const def = registry.items.get(inst.itemId);
+  // v1.0.0: Enforce canonical single rarity on unique fixed-rarity items (e.g., item_class_change_rune -> rare)
+  inst.tier = getCanonicalRarityForItem(inst.itemId, inst.tier ?? 'common', def);
+  // v1.0.0: Ensure affix count never exceeds rarity bounds
+  if (Array.isArray(inst.affixes)) {
+    const maxAffixes = RARITY_RULES[inst.tier]?.affixCount ?? 0;
+    if (inst.affixes.length > maxAffixes) {
+      inst.affixes = inst.affixes.slice(0, maxAffixes);
+    }
+  }
+  if (inst.affixRerollCount !== undefined && (!Number.isFinite(inst.affixRerollCount) || inst.affixRerollCount < 0)) {
+    inst.affixRerollCount = 0;
+  }
+  if (!Number.isFinite(inst.quantity) || inst.quantity < 1) {
+    inst.quantity = 1;
+  }
+}
+
+/**
+ * Pure lossless v0.9.2 -> v1.0.0 normalization pass.
+ * Backfills bankUpgradesPurchased, stationTiers, affixRerollCounts, heirloomSlots/heirloomVault,
+ * partyState, profile, rebirthTierCounts, accountPrestigeCount; normalizes mixed-rarity unique
+ * stacks (such as Class Change Runes) into single canonical Rare stacks; preserves valid
+ * PAUSED_IN_PARTY snapshots across save/load while clearing stale locks if the party no longer exists.
+ */
+export function normalizeV100SaveInPlace(
+  state: SaveState,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  state.contentVersion = CURRENT_CONTENT_VERSION;
+  const account = state.account;
+
+  // 1. Safe non-negative currencies and bank slots / upgrades
+  account.currencies.gold = Number.isFinite(account.currencies.gold)
+    ? Math.max(0, Math.floor(account.currencies.gold))
+    : 0;
+  account.currencies.resonance = Number.isFinite(account.currencies.resonance)
+    ? Math.max(0, Math.floor(account.currencies.resonance))
+    : 0;
+  account.currencies.relic_shards = Number.isFinite(account.currencies.relic_shards)
+    ? Math.max(0, Math.floor(account.currencies.relic_shards))
+    : 0;
+
+  const safeBankMax = Number.isFinite(state.sharedBank.maxSlots)
+    ? Math.max(40, Math.floor(state.sharedBank.maxSlots))
+    : 40;
+  state.sharedBank.maxSlots = safeBankMax;
+  const derivedUpgrades = Math.max(0, Math.floor((safeBankMax - 40) / 10));
+  const rawUpgrades = account.bankUpgradesPurchased;
+  account.bankUpgradesPurchased =
+    typeof rawUpgrades === 'number' && Number.isFinite(rawUpgrades) && rawUpgrades >= 0
+      ? Math.max(Math.floor(rawUpgrades), derivedUpgrades)
+      : derivedUpgrades;
+
+  // 2. Backfill stationTiers synced with workshopStations
+  const syncedStations: Record<string, number> = {};
+  for (const [sid, tier] of Object.entries(account.workshopStations ?? {})) {
+    const cleanTier = Number.isFinite(tier) ? Math.max(0, Math.floor(tier)) : 0;
+    if (cleanTier > 0) syncedStations[sid] = cleanTier;
+  }
+  for (const [sid, tier] of Object.entries(account.stationTiers ?? {})) {
+    const cleanTier = Number.isFinite(tier) ? Math.max(0, Math.floor(tier)) : 0;
+    if (cleanTier > (syncedStations[sid] ?? 0)) syncedStations[sid] = cleanTier;
+  }
+  account.workshopStations = { ...syncedStations };
+  account.stationTiers = { ...syncedStations };
+
+  // 3. Backfill affixRerollCounts safely (no undefined / NaN)
+  const cleanRerolls: Record<string, number> = {};
+  for (const [k, v] of Object.entries(account.affixRerollCounts ?? {})) {
+    cleanRerolls[k] = Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+  }
+  account.affixRerollCounts = cleanRerolls;
+
+  // 4. Preserve accountPrestigeCount & rebirthTierCounts without reset or inflation
+  let maxCharPrestige = 0;
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    const pc = Number.isFinite(ch.prestigeCount) ? Math.max(0, Math.floor(ch.prestigeCount)) : 0;
+    ch.prestigeCount = pc;
+    if (pc > maxCharPrestige) maxCharPrestige = pc;
+  }
+  const statsPrestige = Number.isFinite(account.stats?.totalPrestiges)
+    ? Math.max(0, Math.floor(account.stats!.totalPrestiges))
+    : 0;
+  const existingAccPrestige = Number.isFinite(account.accountPrestigeCount)
+    ? Math.max(0, Math.floor(account.accountPrestigeCount!))
+    : 0;
+  const preservedPrestige = Math.max(existingAccPrestige, statsPrestige, maxCharPrestige);
+  account.accountPrestigeCount = preservedPrestige;
+  if (account.stats) {
+    account.stats.totalPrestiges = Math.max(account.stats.totalPrestiges, preservedPrestige);
+  }
+  const existingTiers = account.rebirthTierCounts;
+  const t1 = Number.isFinite(existingTiers?.tier1) ? Math.max(0, Math.floor(existingTiers!.tier1)) : 0;
+  const t2 = Number.isFinite(existingTiers?.tier2) ? Math.max(0, Math.floor(existingTiers!.tier2)) : 0;
+  const t3 = Number.isFinite(existingTiers?.tier3) ? Math.max(0, Math.floor(existingTiers!.tier3)) : 0;
+  const tierSum = t1 + t2 + t3;
+  account.rebirthTierCounts = {
+    tier1: tierSum < preservedPrestige ? t1 + (preservedPrestige - tierSum) : t1,
+    tier2: t2,
+    tier3: t3,
+  };
+  account.paragonUnlocked = Boolean(account.paragonUnlocked || account.rebirthTierCounts.tier3 > 0);
+
+  // 5. Backfill Heirloom Vault & heirloomSlots (1 slot per prestige, max 5)
+  const heirloomCap = computeHeirloomSlotCapacity(preservedPrestige);
+  const rawHeirlooms = Array.isArray(account.heirloomVault?.items)
+    ? account.heirloomVault!.items
+    : Array.isArray(account.heirloomSlots)
+      ? account.heirloomSlots
+      : [];
+  for (const h of rawHeirlooms) {
+    resolveItemInstanceInPlace(h, registry);
+    h.isHeirloom = true;
+  }
+  account.heirloomVault = {
+    maxSlots: Math.max(heirloomCap, rawHeirlooms.length),
+    items: rawHeirlooms,
+  };
+  account.heirloomSlots = account.heirloomVault.items;
+
+  // 6. Backfill Profile, dungeon lockouts/clears, raid clears
+  const primaryChar = state.characters[state.activeCharacterId];
+  account.profile = {
+    username: account.profile?.username || primaryChar?.name || 'Wayfarer',
+    avatarId: account.profile?.avatarId || `race_${primaryChar?.raceId ?? 'valeri'}`,
+    title: account.profile?.title || (account.paragonUnlocked ? 'True Paragon' : 'Wayfarer of Kaeldrin'),
+    featuredCharacterId:
+      account.profile?.featuredCharacterId && state.characters[account.profile.featuredCharacterId]
+        ? account.profile.featuredCharacterId
+        : state.activeCharacterId,
+  };
+  account.dungeonLockouts = account.dungeonLockouts ?? {};
+  account.dungeonClears = account.dungeonClears ?? {};
+  account.raidClears = account.raidClears ?? {};
+
+  // 7. Validate persistent partyState & PAUSED_IN_PARTY snapshots across save/load
+  let validParty = account.partyState ?? null;
+  if (validParty) {
+    const leaderExists = Boolean(validParty.leaderId && state.characters[validParty.leaderId]);
+    const validMembers = Array.isArray(validParty.members)
+      ? validParty.members.filter((m) => m && state.characters[m.characterId])
+      : [];
+    if (!validParty.active || !leaderExists || validMembers.length === 0) {
+      validParty = null;
+    } else {
+      validParty.members = validMembers.slice(0, 8);
+    }
+  }
+  account.partyState = validParty;
+
+  const activePartyMemberIds = new Set<string>(
+    validParty ? validParty.members.map((m) => m.characterId) : []
+  );
+  // Also preserve legacy v0.9.x active combat party members if leader is actively in party combat
+  const leaderCombatPartyIds = new Set<string>();
+  for (const ch of Object.values(state.characters)) {
+    if (ch?.combatState?.partyMembers && ch.combatState.partyMembers.length > 0) {
+      for (const pm of ch.combatState.partyMembers) {
+        leaderCombatPartyIds.add(pm.characterId);
+      }
+    }
+  }
+
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    ch.carriedGold = Number.isFinite(ch.carriedGold) ? Math.max(0, Math.floor(ch.carriedGold)) : 0;
+    ch.activeConsumables = Array.isArray(ch.activeConsumables)
+      ? ch.activeConsumables.filter((b) => b && Number.isFinite(b.remainingTicks) && b.remainingTicks > 0)
+      : [];
+    ch.consumableCooldowns = ch.consumableCooldowns ?? {};
+    ch.affixRerollCounts = ch.affixRerollCounts ?? {};
+    ch.dailyQuestResetDay = Number.isFinite(ch.dailyQuestResetDay)
+      ? Math.max(1, Math.floor(ch.dailyQuestResetDay!))
+      : Math.max(1, state.world.inWorldDay);
+    ch.dailyQuestLastEpochMs = Number.isFinite(ch.dailyQuestLastEpochMs)
+      ? Math.max(0, ch.dailyQuestLastEpochMs!)
+      : 0;
+
+    // Preserve PAUSED_IN_PARTY if member belongs to a valid active combat/dungeon/raid/infinite party;
+    // clear stale flags only if party no longer exists (post-Rebirth or corrupt).
+    const inCombatParty =
+      (validParty && validParty.mode !== 'gathering' && activePartyMemberIds.has(ch.id) && ch.id !== validParty.leaderId) ||
+      leaderCombatPartyIds.has(ch.id);
+
+    if (ch.partyPaused) {
+      if (!inCombatParty) {
+        // Stale flag — restore paused snapshot if present and clear lock
+        if (ch.pausedPartySnapshot?.activeTask && ch.activeTask.kind === 'idle') {
+          ch.activeTask = { ...ch.pausedPartySnapshot.activeTask };
+        }
+        ch.partyPaused = false;
+        ch.pausedPartySnapshot = null;
+      } else if (!ch.pausedPartySnapshot) {
+        ch.pausedPartySnapshot = {
+          partyId: validParty?.id ?? 'legacy_party',
+          pausedAtTick: state.totalTicks,
+          activeTask: { ...ch.activeTask },
+        };
+      }
+    } else if (ch.pausedPartySnapshot && !inCombatParty) {
+      ch.pausedPartySnapshot = null;
+    }
+
+    // Re-compact inventory so normalized unique items (e.g. mixed Epic+Rare Class Change Runes) merge into 1 canonical Rare stack
+    compactStacksInPlace(ch.inventory, registry, account, 'inst');
+  }
+
+  compactStacksInPlace(state.sharedBank.items, registry, account, 'bank');
+  compactStacksInPlace(state.overflowStash, registry, account, 'ovf');
+  return state;
+}
+
+export function migrate_v0_9_2_to_v1_0_0(
+  raw: Record<string, unknown>,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const base = migrateV1ToV2(raw, registry);
+  return normalizeV100SaveInPlace(base, registry);
 }
 
 export function migrateV1ToV2(
@@ -546,12 +772,12 @@ export function migrateSaveState(
 
   let current = obj;
   if (version === 1) {
-    const upgraded = migrateV1ToV2(current, registry);
+    const upgraded = migrate_v0_9_2_to_v1_0_0(current, registry);
     return { ok: true, state: upgraded, migratedFromVersion: 1 };
   }
 
-  // v2 normalization/validation pass
-  const normalized = migrateV1ToV2(current, registry);
+  // v2 -> v1.0.0 lossless migration & normalization pass
+  const normalized = migrate_v0_9_2_to_v1_0_0(current, registry);
   return { ok: true, state: normalized, migratedFromVersion: version };
 }
 

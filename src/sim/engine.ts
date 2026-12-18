@@ -21,10 +21,17 @@ import {
   setSlottedAbilityOnDraft,
   startCombatOnDraft,
   startDungeonOnDraft,
+  startDungeonV100OnDraft,
   startInfiniteDungeonOnDraft,
   startPartyCombatOnDraft,
   triggerAbilityOnDraft,
 } from './combat';
+import {
+  disbandPartyOnDraft,
+  formPartyOnDraft,
+  leavePartyOnDraft,
+  setPartyMemberRoleOnDraft,
+} from './party';
 import {
   ensureAccountStats,
   ensureCharacterStats,
@@ -37,12 +44,17 @@ import {
   getLegacyUpgradeBonuses,
   hasRecipeCurrencyCosts,
   performPrestigeOnDraft,
+  performRebirthOnDraft,
+  retrieveHeirloomOnDraft,
   setWorldTierOnDraft,
+  storeHeirloomOnDraft,
   syncCalendarEventsOnDraft,
   syncUnlockedWorldTiersInPlace,
 } from './endgame';
+import { evaluateAchievementsOnDraft } from './achievements';
 import {
   autoEquipBestGearOnDraft,
+  autoEquipLoadoutOnDraft,
   bulkSalvageOnDraft,
   changeSubclassWithRuneOnDraft,
   claimAllOverflowOnDraft,
@@ -57,7 +69,9 @@ import {
   expandBankSlotsOnDraft,
   mergeStacksOnList,
   moveGoldBankOnDraft,
+  repairAllEquipmentAndToolsOnDraft,
   repairEquippedItemOnDraft,
+  rerollItemAffixesOnDraft,
   respecClassOnDraft,
   salvageEquippedItemOnDraft,
   selectSubclassOnDraft,
@@ -101,6 +115,7 @@ import {
   closeDialogueOnDraft,
   completeQuestOnDraft,
   recordQuestProgressOnDraft,
+  resetDailyQuestsOnDraft,
   selectDialogueChoiceOnDraft,
   startDialogueOnDraft,
 } from './quests';
@@ -1225,13 +1240,35 @@ export function advanceState(
   }
 
   // Sync earned passive slot & activity unlocks deterministically after progression
+  // and tick down active consumable buffs & per-group cooldowns in O(1) per character
   for (const ch of Object.values(draft.characters)) {
+    if (ch.activeConsumables && ch.activeConsumables.length > 0) {
+      for (let i = ch.activeConsumables.length - 1; i >= 0; i--) {
+        ch.activeConsumables[i].remainingTicks -= ticks;
+        if (ch.activeConsumables[i].remainingTicks <= 0) {
+          ch.activeConsumables.splice(i, 1);
+        }
+      }
+    }
+    if (ch.consumableCooldowns) {
+      for (const group of Object.keys(ch.consumableCooldowns)) {
+        const nextCd = ch.consumableCooldowns[group] - ticks;
+        if (nextCd <= 0) {
+          delete ch.consumableCooldowns[group];
+        } else {
+          ch.consumableCooldowns[group] = nextCd;
+        }
+      }
+    }
     syncEarnedPassiveUnlocksInPlace(ch, draft.world, registry, events, draft.account);
   }
 
   const nextDay = 1 + Math.floor(draft.totalTicks / TICKS_PER_IN_WORLD_DAY);
   if (nextDay > draft.world.inWorldDay) {
     draft.world.inWorldDay = nextDay;
+    for (const ch of Object.values(draft.characters)) {
+      resetDailyQuestsOnDraft({ state: draft, character: ch, inWorldDay: nextDay, registry });
+    }
     events.push({
       type: 'DAY_ADVANCED',
       inWorldDay: nextDay,
@@ -3041,5 +3078,219 @@ export function dispatchIntent(
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
+
+    case 'REPAIR_ALL_GEAR': {
+      const res = repairAllEquipmentAndToolsOnDraft({
+        state: draft,
+        character: char,
+        includeGear: true,
+        includeTools: true,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'REPAIR_ALL_TOOLS': {
+      const res = repairAllEquipmentAndToolsOnDraft({
+        state: draft,
+        character: char,
+        includeGear: false,
+        includeTools: true,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'AUTO_EQUIP_LOADOUT': {
+      autoEquipLoadoutOnDraft({
+        state: draft,
+        character: char,
+        loadout: intent.loadout,
+        registry,
+        events,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'REROLL_ITEM_AFFIXES': {
+      const ok = rerollItemAffixesOnDraft({
+        state: draft,
+        character: char,
+        instanceId: intent.instanceId,
+        source: intent.source,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'UPDATE_ACCOUNT_PROFILE': {
+      const cur = draft.account.profile ?? {
+        username: char.name || 'Wayfarer',
+        avatarId: `race_${char.raceId}`,
+        title: 'Wayfarer of Kaeldrin',
+        featuredCharacterId: draft.activeCharacterId,
+      };
+      const nextUsername =
+        intent.patch.username !== undefined
+          ? intent.patch.username.trim().slice(0, 24) || cur.username
+          : cur.username;
+      const nextAvatar = intent.patch.avatarId ?? cur.avatarId;
+      const nextTitle =
+        intent.patch.title !== undefined
+          ? intent.patch.title.trim().slice(0, 40) || cur.title
+          : cur.title;
+      const nextFeatured =
+        intent.patch.featuredCharacterId && draft.characters[intent.patch.featuredCharacterId]
+          ? intent.patch.featuredCharacterId
+          : cur.featuredCharacterId;
+      draft.account.profile = {
+        username: nextUsername,
+        avatarId: nextAvatar,
+        title: nextTitle,
+        featuredCharacterId: nextFeatured,
+      };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'FORM_PARTY': {
+      const party = formPartyOnDraft({
+        state: draft,
+        mode: intent.mode,
+        leaderId: draft.activeCharacterId,
+        memberIds: intent.memberIds,
+        roles: intent.roles,
+        targetRegionId: intent.targetRegionId,
+        targetDungeonId: intent.targetDungeonId,
+        difficulty: intent.difficulty,
+        registry,
+        events,
+      });
+      if (!party) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_PARTY_MEMBER_ROLE': {
+      const ok = setPartyMemberRoleOnDraft({
+        state: draft,
+        characterId: intent.characterId,
+        role: intent.role,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'LEAVE_PARTY': {
+      const ok = leavePartyOnDraft({
+        state: draft,
+        characterId: intent.characterId ?? draft.activeCharacterId,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DISBAND_PARTY': {
+      const ok = disbandPartyOnDraft({
+        state: draft,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'START_DUNGEON_V100': {
+      const activePartyIds =
+        intent.partyMemberIds ??
+        (draft.account.partyState?.active &&
+        draft.account.partyState.mode !== 'gathering' &&
+        draft.account.partyState.leaderId === char.id
+          ? draft.account.partyState.members
+              .filter((m) => m.characterId !== char.id)
+              .map((m) => m.characterId)
+          : undefined);
+      const ok = startDungeonV100OnDraft({
+        state: draft,
+        character: char,
+        dungeonId: intent.dungeonId,
+        difficulty: intent.difficulty,
+        partyMemberIds: activePartyIds,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'PERFORM_REBIRTH': {
+      const res = performRebirthOnDraft({
+        state: draft,
+        characterId: intent.characterId ?? char.id,
+        tier: intent.tier,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      evaluateAchievementsOnDraft(draft, registry, events);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'STORE_HEIRLOOM': {
+      const ok = storeHeirloomOnDraft({
+        state: draft,
+        character: char,
+        instanceId: intent.instanceId,
+        registry,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'RETRIEVE_HEIRLOOM': {
+      const ok = retrieveHeirloomOnDraft({
+        state: draft,
+        character: char,
+        instanceId: intent.instanceId,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'RESET_DAILY_QUESTS': {
+      const res = resetDailyQuestsOnDraft({
+        state: draft,
+        character: char,
+        inWorldDay: intent.inWorldDay,
+        deviceEpochMs: intent.deviceEpochMs,
+        registry,
+      });
+      if (res.blockedByRollback) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    default:
+      return { state, events: [] };
   }
 }

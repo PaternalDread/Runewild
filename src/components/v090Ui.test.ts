@@ -129,16 +129,17 @@ describe('Runewild v0.9.0 UI — Sidebar Active Task Cancel Fix, 12-Slot Paperdo
 
     const activeChar = state.characters[state.activeCharacterId];
 
-    // SkillsView renders Stop button for active skill (not Flee)
+    // SkillsView renders Active state on active action card (global Stop button lives in persistent Sidebar Live Activity Card in v1.0.0)
     const skillsHtml = renderToStaticMarkup(
       createElement(SkillsView, {
         saveState: state,
         activeChar,
         sendIntent: () => {},
+        initialSkillId: 'woodcutting',
       })
     );
-    expect(skillsHtml).toContain('Active Training');
-    expect(skillsHtml).toContain('>Stop</button>');
+    expect(skillsHtml).toContain('Active');
+    expect(skillsHtml).not.toContain('>Flee</button>');
 
     // InventoryGearView renders 12-slot paperdoll (no Dedicated Tool Slot) + Unified Pathfinder + Tool Belt Master
     const invHtml = renderToStaticMarkup(

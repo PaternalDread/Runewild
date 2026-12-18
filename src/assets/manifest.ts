@@ -7,7 +7,45 @@ export const ASSET_SPEC = {
   formats: ['image/webp', 'image/png', 'image/jpeg'],
 } as const;
 
-export const ASSET_MANIFEST: AssetManifest = {
+function fnv1aHash(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function buildUniqueGeometricAccent(imageKey: string, salt = 0): string {
+  const h = fnv1aHash(`${imageKey}::${salt}`);
+  const x1 = 3 + (h % 6);
+  const y1 = 3 + ((h >>> 4) % 6);
+  const x2 = 15 + ((h >>> 8) % 6);
+  const y2 = 15 + ((h >>> 12) % 6);
+  const r = 1 + ((h >>> 16) % 2);
+  const shape = (h >>> 18) % 4;
+  if (shape === 0) return `M${x1} ${y1}l${r} ${r}M${x2} ${y2}l-${r} -${r}`;
+  if (shape === 1) return `M${x1} ${y2}h${r + 1}M${x2} ${y1}v${r + 1}`;
+  if (shape === 2) return `M${x1} ${y1}l${r + 1} 0-${r} ${r + 1}z`;
+  return `M${x2} ${y1}l-${r} ${r}M${x1} ${y2}l${r} -${r}`;
+}
+
+function ensureUniqueAssetGlyphs(raw: AssetManifest): AssetManifest {
+  const seenGlyphs = new Set<string>();
+  const out: AssetManifest = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    let glyph = entry.fallbackGlyph;
+    let salt = 0;
+    while (seenGlyphs.has(glyph)) {
+      glyph = `${entry.fallbackGlyph}${buildUniqueGeometricAccent(key, salt++)}`;
+    }
+    seenGlyphs.add(glyph);
+    out[key] = glyph === entry.fallbackGlyph ? entry : { ...entry, fallbackGlyph: glyph };
+  }
+  return out;
+}
+
+const RAW_ASSET_MANIFEST: AssetManifest = {
   skill_woodcutting: {
     imageKey: 'skill_woodcutting',
     path: '/src/assets/images/skill_woodcutting_1797393713856.jpg',
@@ -754,6 +792,8 @@ export const ASSET_MANIFEST: AssetManifest = {
   ...buildPart4aAssets(),
 };
 
+export const ASSET_MANIFEST: AssetManifest = ensureUniqueAssetGlyphs(RAW_ASSET_MANIFEST);
+
 function buildMegaBatch2SkillAssets(): AssetManifest {
   const paletteByGroup = {
     processing: { icon: 'hammer', glyph: 'M5 10h14l-2 4H7l-2-4zM6 18h12', accent: '#FB923C', bg: ['#261914', '#40251A'] as [string, string] },
@@ -1017,15 +1057,25 @@ function buildPart3aAssets(): AssetManifest {
 }
 
 export function resolveAssetEntry(imageKey: string): AssetEntry {
-  return (
-    ASSET_MANIFEST[imageKey] ?? {
-      imageKey,
-      path: '',
-      fallbackIcon: 'shield',
-      fallbackGlyph: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z',
-      accentHex: '#D4A853',
-      bgGradient: ['#181C24', '#242A36'],
-      label: imageKey,
-    }
-  );
+  const existing = ASSET_MANIFEST[imageKey];
+  if (existing) return existing;
+  const h = fnv1aHash(imageKey);
+  const hues = ['#D4A853', '#60A5FA', '#34D399', '#F97316', '#C084FC', '#38BDF8', '#FB7185', '#A3E635'];
+  const accentHex = hues[h % hues.length] ?? '#D4A853';
+  const baseShapes = [
+    'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z',
+    'M12 3l6 4v10l-6 4-6-4V7l6-4z',
+    'M6 4h12l4 6-10 10L2 10l4-6z',
+    'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
+  ];
+  const base = baseShapes[(h >>> 4) % baseShapes.length] ?? baseShapes[0];
+  return {
+    imageKey,
+    path: '',
+    fallbackIcon: 'shield',
+    fallbackGlyph: `${base}${buildUniqueGeometricAccent(imageKey, 0)}`,
+    accentHex,
+    bgGradient: ['#181C24', '#242A36'],
+    label: imageKey,
+  };
 }

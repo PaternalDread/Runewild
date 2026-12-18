@@ -37,9 +37,9 @@ describe('Part 3B Endgame UI Rendering (Zero Console Errors/Warnings)', () => {
 
     expect(html).toContain('Endgame &amp; Meta Progression');
     expect(html).toContain('Account Lv 6');
-    expect(html).toContain('Prestige &amp; Legacy');
+    expect(html).toContain('3-Tier Rebirth &amp; Legacy');
     expect(html).toContain('World Tiers');
-    expect(html).toContain('Infinite Dungeon');
+    expect(html).toContain('Best Floor:');
     expect(html).toContain('Duel Arena');
     expect(html).toContain('Eternal Tutelage');
     expect(errSpy).not.toHaveBeenCalled();
@@ -71,19 +71,20 @@ describe('Part 3B Endgame UI Rendering (Zero Console Errors/Warnings)', () => {
       contentRegistry
     ).state;
 
-    // Idle combat view shows Party Recruitment & Infinite Dungeon quick launcher
-    const idleHtml = renderToStaticMarkup(
+    // Party & Loadout drawer renders PartyBuilderPanel with recruitable alts
+    const partyDrawerHtml = renderToStaticMarkup(
       <CombatView
         saveState={state}
         activeChar={state.characters[leaderId]}
         sendIntent={() => {}}
+        isolatedMode="hunting"
+        initialPartyDrawerOpen
       />
     );
-    expect(idleHtml).toContain('Party Recruitment');
-    expect(idleHtml).toContain('RangerAlly');
-    expect(idleHtml).toContain('Infinite Dungeon');
+    expect(partyDrawerHtml).toContain('Persistent Party');
+    expect(partyDrawerHtml).toContain('RangerAlly');
 
-    // Active Party Combat renders Party Members strip
+    // Active Party Combat renders Party Members strip in Hunting Grounds
     const partyState = dispatchIntent(
       state,
       {
@@ -99,12 +100,13 @@ describe('Part 3B Endgame UI Rendering (Zero Console Errors/Warnings)', () => {
         saveState={partyState}
         activeChar={partyState.characters[leaderId]}
         sendIntent={() => {}}
+        isolatedMode="hunting"
       />
     );
     expect(partyHtml).toContain('Active Party');
     expect(partyHtml).toContain('RangerAlly');
 
-    // Active Infinite Dungeon renders Floor HUD badge
+    // Active Infinite Dungeon renders Floor HUD badge on the dedicated Infinite Dungeon view
     const infState = dispatchIntent(
       state,
       { type: 'START_INFINITE_DUNGEON', startFloor: 1 },
@@ -115,6 +117,7 @@ describe('Part 3B Endgame UI Rendering (Zero Console Errors/Warnings)', () => {
         saveState={infState}
         activeChar={infState.characters[leaderId]}
         sendIntent={() => {}}
+        isolatedMode="infinite"
       />
     );
     expect(infHtml).toContain('Infinite Dungeon Floor 1');

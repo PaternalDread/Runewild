@@ -1,4 +1,5 @@
 import type { ContentId, DungeonDef } from '../../types/schema';
+import { V100_DUNGEONS } from './v100Dungeons';
 
 function buildAnchorDungeon(spec: {
   id: ContentId;
@@ -18,6 +19,11 @@ function buildAnchorDungeon(spec: {
     nameKey: `dungeon.${key}.name`,
     regionId: spec.regionId,
     recommendedLevel: spec.recommendedLevel,
+    tierIndex: Math.min(12, Math.max(1, Math.ceil(spec.recommendedLevel / 40))),
+    pacingTier: spec.recommendedLevel >= 50 ? 'medium' : 'short',
+    targetDurationTicks: spec.recommendedLevel >= 50 ? 24000 : 12000,
+    minPartySize: 1,
+    maxPartySize: 8,
     entryRoomId: entry,
     bossRoomId: boss,
     rooms: {
@@ -62,6 +68,11 @@ export const DUNGEONS: DungeonDef[] = [
     nameKey: 'dungeon.sunken_smeltery.name',
     regionId: 'ironcrag_foothills',
     recommendedLevel: 10,
+    tierIndex: 1,
+    pacingTier: 'short',
+    targetDurationTicks: 9000,
+    minPartySize: 1,
+    maxPartySize: 8,
     entryRoomId: 'room_smeltery_gate',
     bossRoomId: 'room_forgemaster_sanctum',
     rooms: {
@@ -158,4 +169,5 @@ export const DUNGEONS: DungeonDef[] = [
     eliteEnemyId: 'enemy_obsidian_wyrmling',
     bossEnemyId: 'boss_void_archon_malrik',
   }),
+  ...V100_DUNGEONS,
 ];

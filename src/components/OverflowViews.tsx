@@ -41,10 +41,12 @@ import { QuestsAndNpcView } from './QuestsAndNpcView';
 import { StatsView } from './StatsView';
 import { UpdatesPanel } from './UpdatesPanel';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
+import type { AchievementCategory } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import type { SaveMetaIndex } from '../persistence/atomicSave';
 import { contentRegistry } from '../registry/contentRegistry';
 import { lintContentBundle } from '../registry/linter';
+import { getAchievementProgressList } from '../sim/achievements';
 import { getFactionRankInfo, getFactionVendorOffers } from '../sim/factions';
 import type {
   CharacterState,
@@ -78,12 +80,12 @@ const OVERFLOW_ITEMS: {
   subtitle: string;
   icon: typeof ScrollText;
 }[] = [
-  { id: 'endgame', label: 'Endgame & Meta', subtitle: 'Prestige, WT, Infinite & Duels', icon: Sparkles },
-  { id: 'quests', label: 'Quests', subtitle: 'Journal & Anchor NPCs', icon: ScrollText },
+  { id: 'endgame', label: 'Endgame & Meta', subtitle: '3-Tier Rebirth, WT1–10 & Events', icon: Sparkles },
+  { id: 'quests', label: 'Quests & NPCs', subtitle: '210+ Story, Side & Daily Quests', icon: ScrollText },
   { id: 'lore', label: 'Lore Codex', subtitle: 'Kaeldrin & The Runewild', icon: BookOpen },
-  { id: 'map', label: 'Map', subtitle: 'Regions & safety profiles', icon: MapIcon },
-  { id: 'factions', label: 'Factions', subtitle: 'Standings & tokens', icon: Shield },
-  { id: 'achievements', label: 'Achievements', subtitle: 'Milestones & unlocks', icon: Trophy },
+  { id: 'map', label: 'World Map', subtitle: 'Atlas & Infinite Frontier', icon: MapIcon },
+  { id: 'factions', label: 'Factions', subtitle: 'Standings & Quartermasters', icon: Shield },
+  { id: 'achievements', label: 'Achievements', subtitle: '72 MMO-Scale Milestones', icon: Trophy },
   { id: 'stats', label: 'Statistics', subtitle: 'Account & hero records', icon: BarChart3 },
   { id: 'settings', label: 'Settings', subtitle: 'Theme, saves & tools', icon: SettingsIcon },
 ];
@@ -425,25 +427,17 @@ export function FactionsView({
   );
 }
 
-type AchievementCategoryTab =
-  | 'all'
-  | 'combat'
-  | 'gathering'
-  | 'crafting'
-  | 'exploration'
-  | 'progression'
-  | 'endgame'
-  | 'collection';
+type AchievementCategoryTab = 'all' | AchievementCategory;
 
 const ACHIEVEMENT_CATEGORIES: { id: AchievementCategoryTab; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'combat', label: 'Combat' },
-  { id: 'gathering', label: 'Gathering' },
-  { id: 'crafting', label: 'Crafting' },
-  { id: 'exploration', label: 'Exploration' },
-  { id: 'progression', label: 'Progression' },
-  { id: 'endgame', label: 'Endgame' },
-  { id: 'collection', label: 'Collection' },
+  { id: 'Progression', label: 'Progression' },
+  { id: 'Combat', label: 'Combat' },
+  { id: 'Dungeons & Raids', label: 'Dungeons & Raids' },
+  { id: 'Crafting & Gathering', label: 'Crafting & Gathering' },
+  { id: 'Economy', label: 'Economy' },
+  { id: 'Exploration', label: 'Exploration' },
+  { id: 'Rebirth & Legacy', label: 'Rebirth & Legacy' },
 ];
 
 export function AchievementsView({
@@ -454,142 +448,28 @@ export function AchievementsView({
   activeChar: CharacterState;
 }) {
   const [categoryTab, setCategoryTab] = useState<AchievementCategoryTab>('all');
-  const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const allQuests = useMemo(() => contentRegistry.quests.all(), []);
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
-  const allRegions = useMemo(() => contentRegistry.regions.all(), []);
   const allLore = useMemo(() => contentRegistry.lore.all(), []);
 
-  const allEntries = useMemo(() => {
-    const list: {
-      id: string;
-      category: Exclude<AchievementCategoryTab, 'all'>;
-      title: string;
-      subtitle: string;
-      done: boolean;
-    }[] = [];
-
-    for (const sk of allSkills) {
-      const lv = activeChar.skills[sk.id]?.level ?? 1;
-      const cat: Exclude<AchievementCategoryTab, 'all'> =
-        sk.category === 'gathering'
-          ? 'gathering'
-          : sk.category === 'processing'
-            ? 'crafting'
-            : sk.category === 'combat'
-              ? 'combat'
-              : 'progression';
-      for (const mId of sk.milestoneIds) {
-        const m = contentRegistry.milestones.get(mId);
-        if (!m) continue;
-        list.push({
-          id: m.id,
-          category: cat,
-          title: `${contentRegistry.strings.t(sk.nameKey)} Lv ${m.level}`,
-          subtitle: contentRegistry.strings.t(m.nameKey),
-          done: lv >= m.level,
-        });
-      }
-    }
-
-    const discoveredRegions = saveState.world.discoveredRegionIds ?? [];
-    // Exploration achievements
-    list.push({
-      id: 'ach_explore_regions_3',
-      category: 'exploration',
-      title: 'Cartographer of Kaeldrin',
-      subtitle: `Discover 3 regions (${discoveredRegions.length}/${allRegions.length})`,
-      done: discoveredRegions.length >= 3,
-    });
-    list.push({
-      id: 'ach_explore_regions_all',
-      category: 'exploration',
-      title: 'Master of the Anchor',
-      subtitle: `Discover all ${allRegions.length} Anchor & frontier regions`,
-      done: discoveredRegions.length >= allRegions.length,
-    });
-    list.push({
-      id: 'ach_quests_5',
-      category: 'exploration',
-      title: 'Sworn Envoy',
-      subtitle: `Complete 5 quests (${activeChar.completedQuestIds.length}/${allQuests.length})`,
-      done: activeChar.completedQuestIds.length >= 5,
-    });
-
-    // Collection achievements
-    list.push({
-      id: 'ach_lore_10',
-      category: 'collection',
-      title: 'Keeper of Chronicles',
-      subtitle: `Discover 10 Lore Codex entries (${saveState.account.discoveredLoreIds.length}/${allLore.length})`,
-      done: saveState.account.discoveredLoreIds.length >= 10,
-    });
-    list.push({
-      id: 'ach_stations_3',
-      category: 'collection',
-      title: 'Master Builder',
-      subtitle: `Construct 3 Workshop Stations`,
-      done:
-        allStations.filter((s) => (saveState.account.workshopStations[s.id] ?? 0) > 0).length >= 3,
-    });
-    list.push({
-      id: 'ach_classes_5',
-      category: 'collection',
-      title: 'Pathfinder',
-      subtitle: `Unlock 5 Classes (${saveState.account.unlockedClassIds.length}/20)`,
-      done: saveState.account.unlockedClassIds.length >= 5,
-    });
-
-    // Endgame achievements
-    list.push({
-      id: 'ach_endgame_prestige',
-      category: 'endgame',
-      title: 'First Rebirth',
-      subtitle: 'Complete your first Prestige Rebirth',
-      done: (activeChar.prestigeCount ?? 0) >= 1,
-    });
-    list.push({
-      id: 'ach_endgame_wt2',
-      category: 'endgame',
-      title: 'World Tier II',
-      subtitle: 'Unlock World Tier II or higher',
-      done: (saveState.account.highestWorldTierUnlocked ?? 1) >= 2,
-    });
-    list.push({
-      id: 'ach_endgame_anchor_spine',
-      category: 'endgame',
-      title: 'Convergence of the Anchor',
-      subtitle: 'Complete The Convergence of Kaeldrin questline',
-      done: Boolean(saveState.world.storyFlags.anchor_spine_complete),
-    });
-
-    return list;
-  }, [
-    allSkills,
-    activeChar.skills,
-    activeChar.completedQuestIds.length,
-    activeChar.prestigeCount,
-    allQuests.length,
-    allRegions.length,
-    allLore.length,
-    allStations,
-    saveState.world.discoveredRegionIds,
-    saveState.world.storyFlags.anchor_spine_complete,
-    saveState.account.discoveredLoreIds.length,
-    saveState.account.workshopStations,
-    saveState.account.unlockedClassIds.length,
-    saveState.account.highestWorldTierUnlocked,
-  ]);
+  const v100Progress = useMemo(
+    () => getAchievementProgressList(saveState, contentRegistry),
+    [saveState]
+  );
 
   const filteredEntries = useMemo(
     () =>
       categoryTab === 'all'
-        ? allEntries
-        : allEntries.filter((e) => e.category === categoryTab),
-    [allEntries, categoryTab]
+        ? v100Progress
+        : v100Progress.filter((e) => e.def.category === categoryTab),
+    [v100Progress, categoryTab]
   );
 
-  const completedTotal = allEntries.filter((m) => m.done).length;
+  const completedTotal = v100Progress.filter((m) => m.unlocked).length;
+  const totalAccountXpEarned = v100Progress
+    .filter((m) => m.unlocked)
+    .reduce((sum, m) => sum + m.def.accountXpReward, 0);
+  const totalAccountXpPossible = v100Progress.reduce((sum, m) => sum + m.def.accountXpReward, 0);
   const builtStations = allStations.filter(
     (s) => (saveState.account.workshopStations[s.id] ?? 0) > 0
   ).length;
@@ -600,9 +480,11 @@ export function AchievementsView({
         <div className="flex items-center gap-2">
           <Trophy className="h-5 w-5 text-[var(--accent-gold)]" />
           <div>
-            <h2 className="font-display text-lg font-bold">Achievements &amp; Milestones</h2>
+            <h2 className="font-display text-lg font-bold">
+              Achievements &amp; Account Feats ({completedTotal}/{v100Progress.length})
+            </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Organized across Combat, Gathering, Crafting, Exploration, Progression, Endgame &amp; Collection
+              72 MMO-scale account achievements synced with Codex · Unlock Titles &amp; Account XP
             </p>
           </div>
         </div>
@@ -610,20 +492,20 @@ export function AchievementsView({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {[
             {
-              label: 'Completed',
-              value: `${completedTotal}/${allEntries.length}`,
+              label: 'Achievements',
+              value: `${completedTotal}/${v100Progress.length}`,
+            },
+            {
+              label: 'Account XP',
+              value: `${totalAccountXpEarned.toLocaleString()}/${totalAccountXpPossible.toLocaleString()}`,
             },
             {
               label: 'Quests Completed',
               value: `${activeChar.completedQuestIds.length}/${allQuests.length}`,
             },
             {
-              label: 'Stations Built',
-              value: `${builtStations}/${allStations.length}`,
-            },
-            {
-              label: 'Lore Discovered',
-              value: `${saveState.account.discoveredLoreIds.length}/${allLore.length}`,
+              label: 'Stations / Lore',
+              value: `${builtStations}/${allStations.length} · ${saveState.account.discoveredLoreIds.length}/${allLore.length}`,
             },
           ].map((stat) => (
             <div
@@ -638,7 +520,7 @@ export function AchievementsView({
           ))}
         </div>
 
-        {/* Category Filter Tabs (Req #10) */}
+        {/* Category Filter Tabs */}
         <div
           role="tablist"
           aria-label="Achievement Categories"
@@ -647,12 +529,12 @@ export function AchievementsView({
           {ACHIEVEMENT_CATEGORIES.map((cat) => {
             const count =
               cat.id === 'all'
-                ? allEntries.length
-                : allEntries.filter((e) => e.category === cat.id).length;
+                ? v100Progress.length
+                : v100Progress.filter((e) => e.def.category === cat.id).length;
             const doneCount =
               cat.id === 'all'
                 ? completedTotal
-                : allEntries.filter((e) => e.category === cat.id && e.done).length;
+                : v100Progress.filter((e) => e.def.category === cat.id && e.unlocked).length;
             const active = categoryTab === cat.id;
             return (
               <button
@@ -679,23 +561,56 @@ export function AchievementsView({
             {ACHIEVEMENT_CATEGORIES.find((c) => c.id === categoryTab)?.label} Ledger (
             {filteredEntries.length})
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[460px] overflow-y-auto pr-1">
-            {filteredEntries.map((m) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[520px] overflow-y-auto pr-1">
+            {filteredEntries.map((entry) => (
               <div
-                key={m.id}
-                className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
-                  m.done
-                    ? 'border-emerald-500/40 bg-emerald-500/10'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] opacity-75'
+                key={entry.def.id}
+                className={`rounded-xl border p-3 space-y-2 ${
+                  entry.unlocked
+                    ? 'border-emerald-500/45 bg-emerald-500/10'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold truncate">{m.title}</div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {m.subtitle}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold truncate">{entry.def.name}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2">
+                      {entry.def.description}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/25 text-[var(--accent-gold)] font-bold">
+                      +{entry.def.accountXpReward} XP
+                    </span>
+                    {entry.unlocked && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                    )}
                   </div>
                 </div>
-                {m.done && <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />}
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-mono-num text-[var(--text-secondary)]">
+                    <span>
+                      {Math.min(entry.currentValue, entry.targetValue).toLocaleString()} /{' '}
+                      {entry.targetValue.toLocaleString()}
+                    </span>
+                    <span>{entry.pct}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-black/30 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        entry.unlocked ? 'bg-emerald-400' : 'bg-[var(--accent-gold)]'
+                      }`}
+                      style={{ width: `${entry.pct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {entry.def.titleReward && (
+                  <div className="text-[10px] text-[var(--accent-gold)] font-semibold">
+                    Title Reward: {entry.def.titleReward}
+                  </div>
+                )}
               </div>
             ))}
           </div>

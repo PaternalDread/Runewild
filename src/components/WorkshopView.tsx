@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Anvil,
@@ -8,9 +8,13 @@ import {
   Hammer,
   Recycle,
   Search,
+  Sparkles,
 } from 'lucide-react';
+import { ActionQueueDrawer } from './ActionQueueDrawer';
 import { AssetCrest } from './AssetCrest';
 import { CraftingDagViewer } from './CraftingDagViewer';
+import { PassiveSlotsPanel } from './PassiveSlotsPanel';
+import { SkillsView } from './SkillsView';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import { formatTicksDuration } from '../sim/clock';
@@ -35,6 +39,8 @@ import type {
   SaveState,
 } from '../types/schema';
 
+export type WorkshopSubTab = 'craft' | 'skills' | 'passives' | 'dag';
+
 interface WorkshopViewProps {
   saveState: SaveState;
   activeChar: CharacterState;
@@ -42,10 +48,10 @@ interface WorkshopViewProps {
   onJumpToSkillAction?: (skillId: ContentId) => void;
   initialStationId?: ContentId;
   initialSkillId?: ContentId;
+  initialSubTab?: WorkshopSubTab;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
-type WorkshopSubTab = 'craft' | 'dag';
 type RecipeKindFilter = 'all' | 'refined' | 'equipment' | 'tool' | 'consumable';
 
 const TIER_LABELS: Record<ItemTierId, string> = {
@@ -128,6 +134,7 @@ export function WorkshopView({
   onJumpToSkillAction,
   initialStationId,
   initialSkillId,
+  initialSubTab,
   onOpenInCodex,
 }: WorkshopViewProps) {
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
@@ -142,7 +149,7 @@ export function WorkshopView({
     return allStations[0]?.id ?? 'station_forge';
   }, [initialStationId, initialSkillId, allRecipes, allStations]);
 
-  const [subTab, setSubTab] = useState<WorkshopSubTab>('craft');
+  const [subTab, setSubTab] = useState<WorkshopSubTab>(initialSubTab ?? 'craft');
   const [selectedStationId, setSelectedStationId] = useState<ContentId | 'all'>(
     derivedInitialStation
   );
@@ -150,11 +157,24 @@ export function WorkshopView({
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>('all');
   const [recipeSearch, setRecipeSearch] = useState('');
 
-  const craftingSkills = useMemo(() => {
-    const skillIds = new Set<ContentId>();
-    for (const r of allRecipes) skillIds.add(r.skillId);
-    return contentRegistry.skills.all().filter((s) => skillIds.has(s.id));
-  }, [allRecipes]);
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const processingSkills = useMemo(
+    () => contentRegistry.skills.all().filter((s) => s.category === 'processing'),
+    []
+  );
+
+  const processingSkillIdSet = useMemo(
+    () => new Set(processingSkills.map((s) => s.id)),
+    [processingSkills]
+  );
+
+  const workshopRecipes = useMemo(
+    () => allRecipes.filter((r) => processingSkillIdSet.has(r.skillId)),
+    [allRecipes, processingSkillIdSet]
+  );
 
   const inventoryCounts = useMemo(() => {
     const map = new Map<ContentId, number>();
@@ -177,7 +197,7 @@ export function WorkshopView({
 
   const filteredRecipes = useMemo(() => {
     const q = recipeSearch.trim().toLowerCase();
-    return allRecipes.filter((r) => {
+    return workshopRecipes.filter((r) => {
       if (selectedStationId !== 'all') {
         if (r.stationReq?.stationId !== selectedStationId) return false;
       }
@@ -191,7 +211,7 @@ export function WorkshopView({
         r.id.toLowerCase().includes(q)
       );
     });
-  }, [allRecipes, selectedStationId, skillFilter, recipeKindFilter, recipeSearch]);
+  }, [workshopRecipes, selectedStationId, skillFilter, recipeKindFilter, recipeSearch]);
 
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
 
@@ -207,20 +227,21 @@ export function WorkshopView({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid="workshop-view">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-lg font-bold">Workshop</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            Select a station to inspect its recipes · Draws materials from Carried Bag &amp; Shared
-            Bank automatically ({allStations.length} stations, {craftingSkills.length} professions)
+            Processing &amp; Artisan Crafting · {allStations.length} stations,{' '}
+            {processingSkills.length} Processing skills · Draws materials from Carried Bag &amp;
+            Shared Bank automatically
           </p>
         </div>
-        <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
+        <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
           <button
             type="button"
             onClick={() => setSubTab('craft')}
-            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
               subTab === 'craft'
                 ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -231,8 +252,33 @@ export function WorkshopView({
           </button>
           <button
             type="button"
+            onClick={() => setSubTab('skills')}
+            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+              subTab === 'skills'
+                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Anvil className="h-4 w-4" />
+            Processing Skills ({processingSkills.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('passives')}
+            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+              subTab === 'passives'
+                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            Passives ({activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
+            {activeChar.unlockedPassiveSlotCount})
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab('dag')}
-            className={`min-h-[44px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
               subTab === 'dag'
                 ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -250,6 +296,28 @@ export function WorkshopView({
           activeChar={activeChar}
           sendIntent={sendIntent}
           onJumpToSkillAction={onJumpToSkillAction}
+        />
+      ) : subTab === 'skills' ? (
+        <SkillsView
+          saveState={saveState}
+          activeChar={activeChar}
+          sendIntent={sendIntent}
+          lockedCategory="processing"
+          initialSkillId={skillFilter ?? undefined}
+          onOpenInCodex={onOpenInCodex}
+          onOpenWorkshopForSkill={(skillId, stationId) => {
+            setSkillFilter(skillId);
+            if (stationId) setSelectedStationId(stationId);
+            setSubTab('craft');
+          }}
+          onOpenWorkshopPassives={() => setSubTab('passives')}
+        />
+      ) : subTab === 'passives' ? (
+        <PassiveSlotsPanel
+          saveState={saveState}
+          activeChar={activeChar}
+          sendIntent={sendIntent}
+          focusSkillId={skillFilter ?? undefined}
         />
       ) : (
         <>
@@ -277,7 +345,7 @@ export function WorkshopView({
                     : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                 }`}
               >
-                Show All Recipes ({allRecipes.length})
+                Show All Recipes ({workshopRecipes.length})
               </button>
             </div>
 
@@ -700,6 +768,11 @@ export function WorkshopView({
               </div>
             </section>
           )}
+          <ActionQueueDrawer
+            saveState={saveState}
+            activeChar={activeChar}
+            sendIntent={sendIntent}
+          />
         </>
       )}
     </div>

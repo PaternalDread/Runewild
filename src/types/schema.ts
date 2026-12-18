@@ -377,6 +377,25 @@ export interface EquipmentSetDef {
   isGenericFiller?: boolean;
 }
 
+export type ConsumableCategory =
+  | 'healing_food'
+  | 'combat_food'
+  | 'gathering_food'
+  | 'crafting_food'
+  | 'combat_elixir'
+  | 'gathering_elixir'
+  | 'crafting_elixir'
+  | 'resistance_flask'
+  | 'xp_tonic'
+  | 'utility_draught';
+
+export interface ItemAffixRoll {
+  id: string;
+  stat: string;
+  value: number;
+  isCapstone?: boolean;
+}
+
 export interface ItemDef {
   id: ContentId;
   nameKey: string;
@@ -393,6 +412,10 @@ export interface ItemDef {
     | 'lore'
     | 'blueprint';
   materialId?: ContentId;
+  tierIndex?: number;
+  fixedRarity?: ItemTierId;
+  fixedPrice?: number;
+  slotWeight?: number;
   equipSlot?: EquipSlotId;
   setId?: ContentId;
   archetypeTag?: SetArchetypeTag;
@@ -414,7 +437,11 @@ export interface ItemDef {
   consumeEffect?: {
     healHp?: number;
     cooldownTicks?: number;
+    cooldownGroup?: string;
+    category?: ConsumableCategory;
+    durationTicks?: number;
     statusEffectId?: ContentId;
+    modifiers?: Modifier[];
   };
   salvageYieldRatio?: number;
   salvageOutputs?: { itemId: ContentId; quantity: number }[];
@@ -441,6 +468,9 @@ export interface ShopStockEntry {
   itemId: ContentId;
   tier: ItemTierId;
   priceOverride?: number;
+  tokenCost?: number;
+  minFactionRep?: number;
+  requiredQuestId?: ContentId;
 }
 
 export interface ShopDef {
@@ -448,6 +478,11 @@ export interface ShopDef {
   nameKey: string;
   descriptionKey: string;
   regionId: ContentId;
+  shopKind?: 'outfitter' | 'quartermaster' | 'endgame';
+  factionId?: ContentId;
+  minFactionRep?: number;
+  requiredQuestId?: ContentId;
+  tierIndex?: number;
   buyPriceMult: number;
   sellPriceMult: number;
   baseStock: ShopStockEntry[];
@@ -645,6 +680,9 @@ export interface EnemyDef {
   nameKey: string;
   imageKey: string;
   tier: 'common' | 'elite' | 'boss' | 'world_boss';
+  archetype?: string;
+  tierIndex?: number;
+  affixes?: ContentId[];
   combatStyle: CombatStyle;
   level: number;
   maxHp: number;
@@ -690,6 +728,16 @@ export interface DungeonDef {
   nameKey: string;
   regionId: ContentId;
   recommendedLevel: number;
+  tierIndex?: number;
+  pacingTier?: 'short' | 'medium' | 'long';
+  targetDurationTicks?: TickCount;
+  isRaid?: boolean;
+  minPartySize?: number;
+  maxPartySize?: number;
+  lockoutTicks?: TickCount;
+  bossSequenceIds?: ContentId[];
+  resonanceReward?: number;
+  worldTierMin?: number;
   entryRoomId: ContentId;
   bossRoomId: ContentId;
   rooms: Record<ContentId, DungeonRoomDef>;
@@ -863,10 +911,27 @@ export interface QuestDef {
     loreIds?: ContentId[];
   };
   worldStateEffects?: Record<string, string | boolean | number>;
-  questline?: 'main' | 'faction' | 'side' | 'class' | 'class_unlock';
+  questline?: 'main' | 'faction' | 'side' | 'class' | 'class_unlock' | 'dungeon' | 'raid' | 'daily';
+  isDaily?: boolean;
+  chainId?: ContentId;
+  stageIndex?: number;
+  branchChoiceFlags?: string[];
   recommendedLevel?: number;
   chapterOrder?: number;
   unlocksClassId?: ContentId;
+}
+
+export interface AchievementDef {
+  id: ContentId;
+  nameKey: string;
+  descriptionKey: string;
+  category: 'progression' | 'combat' | 'dungeons' | 'crafting' | 'economy' | 'exploration' | 'rebirth';
+  iconKey: string;
+  statKey: string;
+  threshold: number;
+  rewardTitle?: string;
+  rewardGold?: number;
+  rewardLegacyPoints?: number;
 }
 
 export interface LoreEntryDef {
@@ -907,9 +972,12 @@ export interface ItemInstance {
   durability?: number;
   maxDurability?: number;
   enchantmentIds?: ContentId[];
+  affixes?: ItemAffixRoll[];
+  affixRerollCount?: number;
   uniqueEffectId?: ContentId;
   upgradeLevel?: number;
   locked?: boolean;
+  isHeirloom?: boolean;
 }
 
 export interface ActionSnapshot {
@@ -955,7 +1023,7 @@ export interface ActiveTaskState {
   snapshotInputs?: { itemId: ContentId; quantity: number }[];
   actionSnapshot?: ActionSnapshot;
   queueEntryId?: string;
-  pausedReason?: 'inventory_full';
+  pausedReason?: 'inventory_full' | 'PAUSED_IN_PARTY';
 }
 
 export type QueueStopCondition =
@@ -1017,12 +1085,78 @@ export interface CombatLogEntry {
   summary: string;
 }
 
+export type PartyRole = 'tank' | 'healer' | 'dps' | 'support' | 'hybrid';
+export type PartyMode = 'combat' | 'dungeon' | 'raid' | 'infinite' | 'gathering';
+export type LoadoutKind = 'combat' | 'crafting' | 'gathering';
+export type DungeonDifficultyId =
+  | 'novice'
+  | 'adept'
+  | 'veteran'
+  | 'heroic'
+  | 'mythic'
+  | 'torment'
+  | 'cataclysm'
+  | 'astral'
+  | 'sovereign'
+  | 'abyssal';
+
+export interface PausedTaskSnapshot {
+  partyId: string;
+  pausedAtTick: TickCount;
+  activeTask: ActiveTaskState;
+}
+
+export interface PartyMemberState {
+  characterId: string;
+  role: PartyRole;
+  pausedSnapshot?: PausedTaskSnapshot;
+  contributedTicks?: number;
+}
+
+export interface PersistentPartyState {
+  id: string;
+  mode: PartyMode;
+  leaderId: string;
+  members: PartyMemberState[];
+  targetRegionId?: ContentId;
+  targetDungeonId?: ContentId;
+  difficulty?: DungeonDifficultyId;
+  createdAtTick: TickCount;
+  sharedYieldPool?: Record<ContentId, number>;
+  active: boolean;
+}
+
+export interface ActiveConsumableBuff {
+  itemId: ContentId;
+  category: ConsumableCategory;
+  cooldownGroup: string;
+  remainingTicks: TickCount;
+  totalTicks: TickCount;
+  modifiers: Modifier[];
+}
+
+export interface HeirloomVaultState {
+  maxSlots: number;
+  items: ItemInstance[];
+}
+
+export interface AccountProfileState {
+  username: string;
+  avatarId: string;
+  title: string;
+  featuredCharacterId: string;
+}
+
 export interface DungeonRunState {
   dungeonId: ContentId;
+  difficulty?: DungeonDifficultyId;
   currentRoomId: ContentId;
   visitedRoomIds: ContentId[];
   clearedRoomIds: ContentId[];
   enemyQueue: ContentId[];
+  checkpointRoomIds?: ContentId[];
+  bankedLootCount?: number;
+  startedAtTick?: TickCount;
   awaitingBranchChoice: boolean;
   completed: boolean;
 }
@@ -1040,6 +1174,8 @@ export interface InfiniteDungeonRunState {
 
 export interface PartyMemberCombatState {
   characterId: string;
+  role?: PartyRole;
+  threat?: number;
   hp: number;
   maxHp: number;
   shield: number;
@@ -1182,6 +1318,12 @@ export interface CharacterState {
   failedQuestIds: ContentId[];
   trackedQuestId?: ContentId;
   partyPaused: boolean;
+  pausedPartySnapshot?: PausedTaskSnapshot | null;
+  activeConsumables?: ActiveConsumableBuff[];
+  consumableCooldowns?: Record<string, TickCount>;
+  dailyQuestResetDay?: number;
+  dailyQuestLastEpochMs?: number;
+  affixRerollCounts?: Record<string, number>;
   prestigeCount: number;
   stats?: CharacterStats;
 }
@@ -1192,6 +1334,23 @@ export interface AccountState {
   accountXp: number;
   legacyPoints: number;
   legacyUpgrades: Record<ContentId, number>;
+  accountPrestigeCount?: number;
+  rebirthTierCounts?: {
+    tier1: number;
+    tier2: number;
+    tier3: number;
+  };
+  paragonUnlocked?: boolean;
+  bankUpgradesPurchased?: number;
+  stationTiers?: Record<ContentId, number>;
+  affixRerollCounts?: Record<string, number>;
+  heirloomSlots?: ItemInstance[];
+  heirloomVault?: HeirloomVaultState;
+  partyState?: PersistentPartyState | null;
+  profile?: AccountProfileState;
+  dungeonLockouts?: Record<ContentId, TickCount>;
+  dungeonClears?: Record<ContentId, number>;
+  raidClears?: Record<ContentId, number>;
   currencies: Record<CurrencyId, number>;
   masteryTracks: Record<ContentId, { level: number; xp: number }>;
   unlockedAutomationIds: ContentId[];
@@ -1765,6 +1924,53 @@ export type SimEvent =
       reason: string;
     }
   | {
+      type: 'REPAIR_ALL_COMPLETED';
+      scope: 'all' | 'tools';
+      repairedCount: number;
+      totalCost: number;
+      paidFromCarried: number;
+      paidFromBank: number;
+    }
+  | {
+      type: 'LOADOUT_EQUIPPED';
+      loadout: LoadoutKind;
+      equippedCount: number;
+      slotsChanged: string[];
+    }
+  | {
+      type: 'AFFIXES_REROLLED';
+      instanceId: string;
+      costGold: number;
+      rerollCount: number;
+    }
+  | {
+      type: 'REBIRTH_COMPLETED';
+      characterId: string;
+      rebirthTier: 1 | 2 | 3;
+      prestigeCount: number;
+      legacyPointsEarned: number;
+      totalLegacyPoints: number;
+      goldCarriedOver: number;
+    }
+  | {
+      type: 'PARTY_UPDATED';
+      partyId: string | null;
+      mode?: PartyMode;
+      memberIds: string[];
+      active: boolean;
+    }
+  | {
+      type: 'CONSUMABLE_BUFF_APPLIED';
+      characterId: string;
+      itemId: ContentId;
+      category: ConsumableCategory;
+      durationTicks: TickCount;
+    }
+  | {
+      type: 'ACHIEVEMENT_UNLOCKED';
+      achievementId: ContentId;
+    }
+  | {
       type: 'DEV_CHEAT_APPLIED';
       action: string;
       summary: string;
@@ -2247,4 +2453,69 @@ export type GameIntent =
   | {
       type: 'SET_SIM_SPEED';
       multiplier: number;
+    }
+  | {
+      type: 'REPAIR_ALL_GEAR';
+    }
+  | {
+      type: 'REPAIR_ALL_TOOLS';
+    }
+  | {
+      type: 'AUTO_EQUIP_LOADOUT';
+      loadout: LoadoutKind;
+    }
+  | {
+      type: 'REROLL_ITEM_AFFIXES';
+      instanceId: string;
+      source: 'inventory' | 'equipment';
+      slot?: EquipSlotId;
+    }
+  | {
+      type: 'STORE_HEIRLOOM';
+      instanceId: string;
+    }
+  | {
+      type: 'RETRIEVE_HEIRLOOM';
+      instanceId: string;
+    }
+  | {
+      type: 'PERFORM_REBIRTH';
+      tier: 1 | 2 | 3;
+      characterId?: string;
+    }
+  | {
+      type: 'FORM_PARTY';
+      mode: PartyMode;
+      memberIds: string[];
+      roles?: Record<string, PartyRole>;
+      targetRegionId?: ContentId;
+      targetDungeonId?: ContentId;
+      difficulty?: DungeonDifficultyId;
+    }
+  | {
+      type: 'SET_PARTY_MEMBER_ROLE';
+      characterId: string;
+      role: PartyRole;
+    }
+  | {
+      type: 'LEAVE_PARTY';
+      characterId?: string;
+    }
+  | {
+      type: 'DISBAND_PARTY';
+    }
+  | {
+      type: 'START_DUNGEON_V100';
+      dungeonId: ContentId;
+      difficulty?: DungeonDifficultyId;
+      partyMemberIds?: string[];
+    }
+  | {
+      type: 'UPDATE_ACCOUNT_PROFILE';
+      patch: Partial<AccountProfileState>;
+    }
+  | {
+      type: 'RESET_DAILY_QUESTS';
+      inWorldDay?: number;
+      deviceEpochMs?: number;
     };

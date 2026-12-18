@@ -12,7 +12,7 @@ import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.9.2';
+export const CURRENT_CONTENT_VERSION = '1.0.1';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -92,6 +92,12 @@ export function createInitialCharacter(params: {
     completedQuestIds: [],
     failedQuestIds: [],
     partyPaused: false,
+    pausedPartySnapshot: null,
+    activeConsumables: [],
+    consumableCooldowns: {},
+    dailyQuestResetDay: 1,
+    dailyQuestLastEpochMs: 0,
+    affixRerollCounts: {},
     prestigeCount: 0,
     stats: createEmptyCharacterStats(),
   };
@@ -132,6 +138,24 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       accountXp: 0,
       legacyPoints: 0,
       legacyUpgrades: {},
+      accountPrestigeCount: 0,
+      rebirthTierCounts: { tier1: 0, tier2: 0, tier3: 0 },
+      paragonUnlocked: false,
+      bankUpgradesPurchased: 0,
+      stationTiers: {},
+      affixRerollCounts: {},
+      heirloomSlots: [],
+      heirloomVault: { maxSlots: 0, items: [] },
+      partyState: null,
+      profile: {
+        username: options.characterName ?? 'Wayfarer',
+        avatarId: `race_${options.raceId ?? 'valeri'}`,
+        title: 'Wayfarer of Kaeldrin',
+        featuredCharacterId: charId,
+      },
+      dungeonLockouts: {},
+      dungeonClears: {},
+      raidClears: {},
       currencies: {
         gold: 0,
         resonance: 0,
