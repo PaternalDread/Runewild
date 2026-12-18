@@ -30,12 +30,22 @@ import {
   grantEndgameCurrencyOnDraft,
   syncUnlockedWorldTiersInPlace,
 } from './endgame';
+import {
+  recordAbilityCastStatInPlace,
+  recordDamageDealtStatInPlace,
+  recordDamageTakenStatInPlace,
+  recordDeathStatInPlace,
+  recordDungeonClearStatInPlace,
+  recordInfiniteFloorClearStatInPlace,
+  recordKillStatInPlace,
+} from './stats';
 import type {
   AbilityDef,
   AccountState,
   ActiveStatusEffect,
   BossDef,
   CharacterState,
+  CombatAutoCastMode,
   CombatLogEntry,
   CombatLogKind,
   CombatRuntimeState,
@@ -61,6 +71,53 @@ import type {
   SimEvent,
   TickCount,
 } from '../types/schema';
+
+export const AUTO_CAST_BASIC_UNLOCK_CLASS_LEVEL = 10;
+export const AUTO_CAST_FULL_UNLOCK_CLASS_LEVEL = 20;
+
+export function getMaxUnlockedAutoCastMode(
+  character: CharacterState,
+  ignoreRequirements = false
+): CombatAutoCastMode {
+  if (ignoreRequirements) return 'full';
+  const classLv = character.classLevels[character.classId]?.level ?? 1;
+  if (classLv >= AUTO_CAST_FULL_UNLOCK_CLASS_LEVEL) return 'full';
+  if (classLv >= AUTO_CAST_BASIC_UNLOCK_CLASS_LEVEL) return 'basic';
+  return 'manual';
+}
+
+export function getEffectiveCombatAutoCastMode(
+  state: SaveState,
+  character: CharacterState
+): CombatAutoCastMode {
+  const ignoreReqs = Boolean(state.settings.devCheats?.ignoreRequirements);
+  const maxMode = getMaxUnlockedAutoCastMode(character, ignoreReqs);
+  // Explicit character choice takes priority; legacy settings.autoCastEnabled only bridges if set to true on an unlocked character
+  const requested: CombatAutoCastMode =
+    character.combatAutoCastMode ??
+    (state.settings.autoCastEnabled === true && maxMode !== 'manual' ? maxMode : 'manual');
+  if (requested === 'manual') return 'manual';
+  if (requested === 'full') {
+    return maxMode;
+  }
+  // requested === 'basic'
+  return maxMode === 'manual' ? 'manual' : 'basic';
+}
+
+export function setCombatAutoCastModeOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  mode: CombatAutoCastMode;
+}): boolean {
+  const { state, character, mode } = params;
+  const ignoreReqs = Boolean(state.settings.devCheats?.ignoreRequirements);
+  const maxMode = getMaxUnlockedAutoCastMode(character, ignoreReqs);
+  if (mode === 'basic' && maxMode === 'manual') return false;
+  if (mode === 'full' && maxMode !== 'full') return false;
+  character.combatAutoCastMode = mode;
+  state.settings.autoCastEnabled = mode !== 'manual';
+  return true;
+}
 
 export const COMBAT_TRIANGLE = {
   advantageDmgMult: 1.25,
@@ -496,6 +553,7 @@ function getEffectiveEnemyCombatProfile(
   accuracy: number;
   stunned: boolean;
   magicVulnPct: number;
+  resistBonus: number;
   unlockedBossAbilities: { abilityId: ContentId; hiddenCooldownTicks: TickCount }[];
 } {
   let interval = enemy.attackIntervalTicks;
@@ -555,6 +613,7 @@ function getEffectiveEnemyCombatProfile(
   const wtDef = getWorldTierDef(account?.activeWorldTier ?? 1);
   const infDmgMult = cs.infiniteDungeonRun?.enemyDmgMult ?? 1;
   const infArmorBonus = cs.infiniteDungeonRun ? Math.floor((cs.infiniteDungeonRun.floor - 1) * 1.5) : 0;
+  const resistBonus = (wtDef as { enemyResistBonus?: number }).enemyResistBonus ?? 0;
 
   return {
     attackIntervalTicks: Math.max(6, Math.round(interval / 6) * 6),
@@ -564,6 +623,7 @@ function getEffectiveEnemyCombatProfile(
     accuracy: 65 + (enemy.stats.accuracy ?? enemy.level * 2),
     stunned,
     magicVulnPct,
+    resistBonus,
     unlockedBossAbilities,
   };
 }
@@ -864,6 +924,173 @@ function grantLootFromTable(params: {
   return goldDropped;
 }
 
+const WEAPON_CLASS_TO_SKILL_MAP: Record<string, ContentId> = {
+  sword: 'blades',
+  blades: 'blades',
+  blade: 'blades',
+  daggers: 'blades',
+  dagger: 'blades',
+  rapiers: 'blades',
+  rapier: 'blades',
+  sabres: 'blades',
+  axe: 'axes',
+  axes: 'axes',
+  mace: 'blunt',
+  maces: 'blunt',
+  hammer: 'blunt',
+  hammers: 'blunt',
+  blunt: 'blunt',
+  flails: 'blunt',
+  spear: 'polearms',
+  spears: 'polearms',
+  polearm: 'polearms',
+  polearms: 'polearms',
+  lances: 'polearms',
+  halberds: 'polearms',
+  javelins: 'throwing',
+  bow: 'archery',
+  bows: 'archery',
+  archery: 'archery',
+  crossbow: 'crossbow',
+  crossbows: 'crossbow',
+  throwing: 'throwing',
+  hand_cannons: 'explosives',
+  bombs: 'explosives',
+  wand: 'magic_combat',
+  wands: 'magic_combat',
+  staff: 'magic_combat',
+  staves: 'magic_combat',
+  tome: 'magic_combat',
+  tomes: 'magic_combat',
+  focus: 'magic_combat',
+  foci: 'magic_combat',
+  totems: 'magic_combat',
+  unarmed: 'unarmed',
+  fist: 'unarmed',
+  claws: 'unarmed',
+  instruments: 'music',
+};
+
+const CLASS_COMBAT_DISCIPLINE_SKILLS: Record<string, readonly ContentId[]> = {
+  warrior: ['combat_tactics', 'war_lore'],
+  guardian: ['combat_tactics', 'shield'],
+  berserker: ['combat_tactics', 'war_lore'],
+  paladin: ['divine_magic', 'combat_tactics'],
+  monk: ['unarmed', 'wrestling'],
+  duelist: ['dueling', 'combat_tactics'],
+  ranger: ['tracking', 'archery'],
+  marksman: ['crossbow', 'siege_weapons'],
+  lancer: ['polearms', 'combat_tactics'],
+  mage: ['elemental_magic', 'magic_combat'],
+  warlock: ['shadow_magic', 'magic_combat'],
+  necromancer: ['necromancy', 'shadow_magic'],
+  cleric: ['divine_magic', 'religion'],
+  druid: ['nature_magic', 'animal_handling'],
+  shaman: ['elemental_magic', 'nature_magic'],
+  spellblade: ['magic_combat', 'dueling'],
+  beastmaster: ['animal_handling', 'tracking'],
+  bard: ['music', 'dueling'],
+  artificer: ['artificing', 'explosives'],
+  assassin: ['stealth', 'dueling'],
+};
+
+function grantSingleCombatSkillXpInPlace(
+  character: CharacterState,
+  account: AccountState,
+  skillId: ContentId,
+  xpPart: number,
+  registry: ContentRegistry,
+  events: SimEvent[]
+): void {
+  if (xpPart <= 0) return;
+  const skillDef = registry.skills.get(skillId);
+  if (!skillDef) return;
+  let prog = character.skills[skillId];
+  if (!prog) {
+    prog = { level: 1, xp: 0 };
+    character.skills[skillId] = prog;
+  }
+  const res = applyXpGainInPlace(prog, xpPart, skillDef.xpCurve);
+  if (res.leveledUp) {
+    if (skillId === 'constitution') {
+      syncCharacterMaxHp(character, registry);
+      character.hp = Math.min(character.maxHp, character.hp + (res.newLevel - res.oldLevel) * 5);
+    }
+    events.push({
+      type: 'SKILL_LEVELED_UP',
+      characterId: character.id,
+      skillId,
+      oldLevel: res.oldLevel,
+      newLevel: res.newLevel,
+    });
+    checkMilestonesForSkill(skillId, res.newLevel, account, registry, events);
+  }
+}
+
+function awardCombatDisciplineXpInPlace(
+  character: CharacterState,
+  account: AccountState,
+  totalSkillXp: number,
+  registry: ContentRegistry,
+  events: SimEvent[]
+): void {
+  const classDef = registry.classes.get(character.classId);
+  const weaponInst = character.equipment.main_hand;
+  const weaponDef = weaponInst ? registry.items.get(weaponInst.itemId) : undefined;
+  const offhandInst = character.equipment.off_hand;
+  const offhandDef = offhandInst ? registry.items.get(offhandInst.itemId) : undefined;
+
+  const style: CombatStyle =
+    weaponDef?.combatStyle ??
+    (classDef?.category === 'magic' ? 'magic' : classDef?.category === 'ranged' ? 'ranged' : 'melee');
+
+  // 1. Primary style skill (melee / ranged / magic_combat)
+  const styleSkillId: ContentId =
+    style === 'magic' ? 'magic_combat' : style === 'ranged' ? 'ranged' : 'melee';
+  const primaryBonusXp = Math.max(1, Math.round(totalSkillXp * 0.25));
+  grantSingleCombatSkillXpInPlace(character, account, styleSkillId, primaryBonusXp, registry, events);
+
+  // 2. Equipped weapon archetype skill (or unarmed + wrestling when barehanded)
+  const wClass = weaponDef?.weaponClass?.toLowerCase();
+  const weaponSkillId: ContentId = wClass
+    ? WEAPON_CLASS_TO_SKILL_MAP[wClass] ?? (style === 'magic' ? 'magic_combat' : 'blades')
+    : 'unarmed';
+  if (weaponSkillId !== styleSkillId) {
+    grantSingleCombatSkillXpInPlace(character, account, weaponSkillId, primaryBonusXp, registry, events);
+  }
+  if (!weaponDef) {
+    grantSingleCombatSkillXpInPlace(
+      character,
+      account,
+      'wrestling',
+      Math.max(1, Math.round(totalSkillXp * 0.12)),
+      registry,
+      events
+    );
+  }
+
+  // 3. Stance/offhand skill (two_handed / shield / dual_wield)
+  const stanceXp = Math.max(1, Math.round(totalSkillXp * 0.18));
+  if (weaponDef?.isTwoHanded) {
+    grantSingleCombatSkillXpInPlace(character, account, 'two_handed', stanceXp, registry, events);
+  } else if (offhandDef?.weaponClass === 'shield' || offhandDef?.tags?.includes('shield')) {
+    grantSingleCombatSkillXpInPlace(character, account, 'shield', stanceXp, registry, events);
+  } else if (weaponDef && offhandDef && offhandDef.weaponClass && offhandDef.weaponClass !== 'focus' && offhandDef.weaponClass !== 'tome') {
+    grantSingleCombatSkillXpInPlace(character, account, 'dual_wield', stanceXp, registry, events);
+  }
+
+  // 4. Class signature combat discipline skills (avoid double-awarding same skill already granted above)
+  const classSkills = CLASS_COMBAT_DISCIPLINE_SKILLS[character.classId];
+  if (classSkills) {
+    const classSkillXp = Math.max(1, Math.round(totalSkillXp * 0.14));
+    for (let i = 0; i < classSkills.length; i++) {
+      const sk = classSkills[i];
+      if (sk === styleSkillId || sk === weaponSkillId) continue;
+      grantSingleCombatSkillXpInPlace(character, account, sk, classSkillXp, registry, events);
+    }
+  }
+}
+
 function awardCombatKillXp(params: {
   character: CharacterState;
   account: AccountState;
@@ -881,7 +1108,7 @@ function awardCombatKillXp(params: {
   );
 
   const classDef = registry.classes.get(character.classId);
-  const weights: [ContentId, number][] =
+  const weights: readonly [ContentId, number][] =
     classDef?.category === 'magic'
       ? [
           ['attack', 0.4],
@@ -898,30 +1125,12 @@ function awardCombatKillXp(params: {
 
   for (let i = 0; i < weights.length; i++) {
     const [skillId, share] = weights[i];
-    const skillDef = registry.skills.get(skillId);
-    if (!skillDef) continue;
     const xpPart = Math.max(1, Math.round(totalSkillXp * share));
-    let prog = character.skills[skillId];
-    if (!prog) {
-      prog = { level: 1, xp: 0 };
-      character.skills[skillId] = prog;
-    }
-    const res = applyXpGainInPlace(prog, xpPart, skillDef.xpCurve);
-    if (res.leveledUp) {
-      if (skillId === 'constitution') {
-        syncCharacterMaxHp(character, registry);
-        character.hp = Math.min(character.maxHp, character.hp + (res.newLevel - res.oldLevel) * 5);
-      }
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId,
-        oldLevel: res.oldLevel,
-        newLevel: res.newLevel,
-      });
-      checkMilestonesForSkill(skillId, res.newLevel, account, registry, events);
-    }
+    grantSingleCombatSkillXpInPlace(character, account, skillId, xpPart, registry, events);
   }
+
+  // Also grant weapon, combat style, offhand/stance, and class discipline combat skill XP
+  awardCombatDisciplineXpInPlace(character, account, totalSkillXp, registry, events);
 
   // Class XP
   if (classDef) {
@@ -1510,9 +1719,13 @@ export function setSlottedAbilityOnDraft(params: {
   slotIndex: number;
   abilityId: ContentId | null;
   registry: ContentRegistry;
+  ignoreRequirements?: boolean;
 }): boolean {
-  const { character, slotIndex, abilityId, registry } = params;
+  const { character, slotIndex, abilityId, registry, ignoreRequirements } = params;
   if (slotIndex < 0 || slotIndex >= 4) return false;
+  while (character.slottedAbilityIds.length < 4) {
+    character.slottedAbilityIds.push(null);
+  }
   if (abilityId === null) {
     character.slottedAbilityIds[slotIndex] = null;
     return true;
@@ -1531,8 +1744,14 @@ export function setSlottedAbilityOnDraft(params: {
   if (!allowed) return false;
 
   const classLv = character.classLevels[character.classId]?.level ?? 1;
-  if (classLv < abDef.unlockClassLevel) return false;
+  if (!ignoreRequirements && classLv < abDef.unlockClassLevel) return false;
 
+  // Swap cleanly if this ability is already in another slot so players never get stuck
+  const existingIdx = character.slottedAbilityIds.indexOf(abilityId);
+  if (existingIdx >= 0 && existingIdx !== slotIndex) {
+    const prevInTarget = character.slottedAbilityIds[slotIndex] ?? null;
+    character.slottedAbilityIds[existingIdx] = prevInTarget;
+  }
   character.slottedAbilityIds[slotIndex] = abilityId;
   return true;
 }
@@ -1648,7 +1867,7 @@ function executePlayerAbilityInCombat(params: {
   }
 
   if (ability.damageCoeff > 0 && ability.targeting !== 'self') {
-    const eProfile = getEffectiveEnemyCombatProfile(enemy, cs, stats, registry);
+    const eProfile = getEffectiveEnemyCombatProfile(enemy, cs, stats, registry, account);
     const tri = getCombatTriangleModifiers(stats.combatStyle, enemy.combatStyle);
     const rawStat =
       stats.combatStyle === 'magic'
@@ -1661,7 +1880,7 @@ function executePlayerAbilityInCombat(params: {
       ability.id === 'ab_drakoni_breath_weapon'
         ? character.racialChoice?.drakoniElement ?? 'fire'
         : ability.damageType ?? (stats.combatStyle === 'magic' ? 'arcane' : 'physical');
-    const enemyResist = enemy.resistances[dmgType] ?? 0;
+    const enemyResist = (enemy.resistances[dmgType] ?? 0) + eProfile.resistBonus;
     const magicBonus =
       stats.combatStyle === 'magic' || dmgType !== 'physical'
         ? 1 + eProfile.magicVulnPct / 100
@@ -1694,7 +1913,7 @@ function executePlayerAbilityInCombat(params: {
       mitigation *
       summonMult *
       depthHunterMult *
-      Math.max(0.2, 1 - enemyResist / 100);
+      Math.max(0.15, 1 - enemyResist / 100);
 
     dmgDealt = cheats?.oneShot
       ? Math.max(1, cs.enemyHp + cs.enemyShield)
@@ -1705,7 +1924,9 @@ function executePlayerAbilityInCombat(params: {
       dmgDealt -= absorbed;
     }
     cs.enemyHp = Math.max(0, cs.enemyHp - dmgDealt);
+    recordDamageDealtStatInPlace(character, dmgDealt);
   }
+  recordAbilityCastStatInPlace(character);
 
   if (ability.appliesStatus) {
     for (const app of ability.appliesStatus) {
@@ -1956,6 +2177,13 @@ function handleEnemyDefeatedInCombat(params: {
       pinnedIds: [],
     });
   codex.killCounts[enemy.id] = (codex.killCounts[enemy.id] ?? 0) + 1;
+  recordKillStatInPlace(
+    state,
+    character,
+    1,
+    enemy.tier === 'boss' || enemy.tier === 'world_boss',
+    goldDropped
+  );
 
   recordQuestProgressOnDraft({
     character,
@@ -2068,6 +2296,7 @@ function handleEnemyDefeatedInCombat(params: {
           });
         }
         run.completed = true;
+        recordDungeonClearStatInPlace(state, character);
         // Endgame rewards for clearing Anchor Dungeon
         grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'resonance', baseAmount: 8, registry });
         grantEndgameCurrencyOnDraft({ account: state.account, currencyId: 'relic_shards', baseAmount: 5, registry });
@@ -2140,6 +2369,7 @@ function handleEnemyDefeatedInCombat(params: {
     inf.killsOnFloor += 1;
     if (inf.killsOnFloor >= inf.killsRequired) {
       const clearedFloor = inf.floor;
+      recordInfiniteFloorClearStatInPlace(state, character);
       state.account.deepestInfiniteDungeonFloor = Math.max(
         state.account.deepestInfiniteDungeonFloor ?? 0,
         clearedFloor
@@ -2233,7 +2463,7 @@ function handleEnemyDefeatedInCombat(params: {
 export function getNextCombatEventDelta(
   character: CharacterState,
   registry: ContentRegistry = contentRegistry,
-  autoCastEnabled = true,
+  autoCastMode: CombatAutoCastMode | boolean = 'manual',
   inWorldDay = 1
 ): number {
   const cs = character.combatState;
@@ -2267,8 +2497,11 @@ export function getNextCombatEventDelta(
     if (enemyDelta < minDelta) minDelta = enemyDelta;
   }
 
+  const resolvedMode: CombatAutoCastMode =
+    typeof autoCastMode === 'boolean' ? (autoCastMode ? 'full' : 'manual') : autoCastMode;
+
   // Player Auto-Cast ability readiness & cooldown expiry (ensures exact 1-tick vs batched parity)
-  if (autoCastEnabled && character.hp > 0 && !stats.stunned && cs.enemyHp > 0) {
+  if (resolvedMode !== 'manual' && character.hp > 0 && !stats.stunned && cs.enemyHp > 0) {
     const hpRatio = character.hp / Math.max(1, stats.maxHp);
     for (let i = 0; i < character.slottedAbilityIds.length; i++) {
       const abId = character.slottedAbilityIds[i];
@@ -2293,6 +2526,10 @@ export function getNextCombatEventDelta(
         (c) => (character.resources[c.resourceId] ?? 0) >= c.amount
       );
       if (!canAfford) continue;
+
+      if (resolvedMode === 'basic') {
+        return 1;
+      }
 
       const hasHeal = (abDef.healCoeff ?? 0) > 0;
       const selfStatus = abDef.appliesStatus?.find((s) => s.target === 'self');
@@ -2607,9 +2844,10 @@ export function advanceCombatInPlace(params: {
     }
   }
 
-  // 3.5 Deterministic Combat Auto-Cast (when enabled in settings)
+  // 3.5 Deterministic Combat Auto-Cast (Manual by default; Basic unlocked Lv 10; Full unlocked Lv 20)
+  const autoCastMode = getEffectiveCombatAutoCastMode(state, character);
   if (
-    state.settings.autoCastEnabled !== false &&
+    autoCastMode !== 'manual' &&
     character.hp > 0 &&
     !stats.stunned &&
     cs.enemyHp > 0
@@ -2638,6 +2876,12 @@ export function advanceCombatInPlace(params: {
         (c) => (character.resources[c.resourceId] ?? 0) >= c.amount
       );
       if (!canAfford) continue;
+
+      if (autoCastMode === 'basic') {
+        // Basic Auto-Cast fires the first ready slotted ability in left-to-right slot order (0..3)
+        chosenAbility = abDef;
+        break;
+      }
 
       const hasHeal = (abDef.healCoeff ?? 0) > 0;
       const selfStatus = abDef.appliesStatus?.find((s) => s.target === 'self');
@@ -2727,7 +2971,7 @@ export function advanceCombatInPlace(params: {
             ? 7 + Math.max(stats.magicPower, stats.attack) * 1.4
             : 6 + stats.attack * 0.65 + stats.strength * 0.8;
         const dmgType: DamageType = stats.combatStyle === 'magic' ? 'arcane' : 'physical';
-        const enemyResist = enemy.resistances[dmgType] ?? 0;
+        const enemyResist = (enemy.resistances[dmgType] ?? 0) + eProfile.resistBonus;
         const magicVulnMult =
           stats.combatStyle === 'magic' ? 1 + eProfile.magicVulnPct / 100 : 1;
         const armorMit =
@@ -2765,7 +3009,7 @@ export function advanceCombatInPlace(params: {
                   magicVulnMult *
                   armorMit *
                   depthHunterMult *
-                  Math.max(0.2, 1 - enemyResist / 100)
+                  Math.max(0.15, 1 - enemyResist / 100)
               )
             );
         if (cs.enemyShield > 0) {
@@ -2774,6 +3018,7 @@ export function advanceCombatInPlace(params: {
           dmg -= abs;
         }
         cs.enemyHp = Math.max(0, cs.enemyHp - dmg);
+        recordDamageDealtStatInPlace(character, dmg);
         if (stats.lifestealPct > 0 && dmg > 0) {
           const leech = Math.max(1, Math.round((dmg * stats.lifestealPct) / 100));
           character.hp = Math.min(stats.maxHp, character.hp + leech);
@@ -2977,6 +3222,7 @@ export function advanceCombatInPlace(params: {
             abDmg -= abs;
           }
           character.hp = Math.max(0, character.hp - abDmg);
+          recordDamageTakenStatInPlace(character, abDmg);
           if (abDef.appliesStatus) {
             const poisonImmune =
               getRacialRuleValue(character, 'tireless', 'poisonImmune', registry) > 0;
@@ -3085,6 +3331,7 @@ export function advanceCombatInPlace(params: {
               eDmg -= abs;
             }
             character.hp = Math.max(0, character.hp - eDmg);
+            recordDamageTakenStatInPlace(character, eDmg);
             appendCombatLog(
               cs,
               character.id,
@@ -3161,6 +3408,7 @@ export function advanceCombatInPlace(params: {
 
   if (character.hp <= 0 && !anyPartyAlive) {
     cs.deaths += 1;
+    recordDeathStatInPlace(state, character);
     applyCombatDeathPenalty({
       character,
       account: state.account,
@@ -3281,30 +3529,10 @@ export function applyBatchedOfflineCombatEpochs(params: {
 
   for (let i = 0; i < weights.length; i++) {
     const [skillId, share] = weights[i];
-    const skillDef = registry.skills.get(skillId);
-    if (!skillDef) continue;
     const xpPart = Math.max(1, Math.round(totalSkillXp * share));
-    let prog = character.skills[skillId];
-    if (!prog) {
-      prog = { level: 1, xp: 0 };
-      character.skills[skillId] = prog;
-    }
-    const res = applyXpGainInPlace(prog, xpPart, skillDef.xpCurve);
-    if (res.leveledUp) {
-      if (skillId === 'constitution') {
-        syncCharacterMaxHp(character, registry);
-        character.hp = Math.min(character.maxHp, character.hp + (res.newLevel - res.oldLevel) * 5);
-      }
-      events.push({
-        type: 'SKILL_LEVELED_UP',
-        characterId: character.id,
-        skillId,
-        oldLevel: res.oldLevel,
-        newLevel: res.newLevel,
-      });
-      checkMilestonesForSkill(skillId, res.newLevel, state.account, registry, events);
-    }
+    grantSingleCombatSkillXpInPlace(character, state.account, skillId, xpPart, registry, events);
   }
+  awardCombatDisciplineXpInPlace(character, state.account, totalSkillXp, registry, events);
 
   if (classDef) {
     let cProg = character.classLevels[character.classId];
@@ -3394,6 +3622,13 @@ export function applyBatchedOfflineCombatEpochs(params: {
       pinnedIds: [],
     });
   codex.killCounts[enemy.id] = (codex.killCounts[enemy.id] ?? 0) + scaledKills;
+  recordKillStatInPlace(
+    state,
+    character,
+    scaledKills,
+    enemy.tier === 'boss' || enemy.tier === 'world_boss',
+    goldGain
+  );
 
   appendCombatLog(
     cs,

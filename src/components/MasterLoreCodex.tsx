@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -26,6 +26,7 @@ import {
   type CodexEntrySummary,
 } from '../content/lore/codexUnified';
 import { getRegionById } from '../sim/frontier';
+import { formatPassiveActivityRequirement } from '../sim/passives';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
 export interface CodexNavigationTarget {
@@ -91,10 +92,18 @@ export function MasterLoreCodex({
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<string>('overview');
 
-  // Sync when external "Open in Codex" shortcut updates initialTarget
+  const entryByIdRef = useRef(entryById);
+  entryByIdRef.current = entryById;
+  const lastAppliedTargetKeyRef = useRef<string | null>(null);
+
+  // Sync ONLY when external "Open in Codex" shortcut updates initialTarget (never on 10Hz sim ticks)
   useEffect(() => {
     if (!initialTarget?.entryId) return;
-    const found = entryById.get(initialTarget.entryId);
+    const targetKey = `${initialTarget.entryId}::${initialTarget.category ?? ''}::${initialTarget.nonce ?? 0}`;
+    if (lastAppliedTargetKeyRef.current === targetKey) return;
+    lastAppliedTargetKeyRef.current = targetKey;
+
+    const found = entryByIdRef.current.get(initialTarget.entryId);
     if (found) {
       setActiveCategory(found.category);
       setSelectedEntryId(found.id);
@@ -103,7 +112,7 @@ export function MasterLoreCodex({
     } else if (initialTarget.category) {
       setActiveCategory(initialTarget.category);
     }
-  }, [initialTarget?.entryId, initialTarget?.category, initialTarget?.nonce, entryById]);
+  }, [initialTarget?.entryId, initialTarget?.category, initialTarget?.nonce]);
 
   // Compute per-category counts & unread counts cleanly
   const categoryStats = useMemo(() => {
@@ -949,7 +958,7 @@ function CodexDetailSubPane({
               >
                 <div className="font-bold">{contentRegistry.strings.t(p.nameKey)}</div>
                 <div className="font-mono-num text-[11px] text-[var(--text-secondary)]">
-                  Cycle Mult: {p.cycleMultiplierTicks}x · Unlock Gold: {p.goldUnlockCost ?? 0}g
+                  Cycle Mult: {p.cycleMultiplierTicks}x · {formatPassiveActivityRequirement(p, contentRegistry)}
                 </div>
               </div>
             ))

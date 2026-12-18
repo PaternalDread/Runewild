@@ -167,13 +167,21 @@ describe('M7: Anchor NPCs, Branching Dialogue & 3 Playable Quests', () => {
     });
     expect(prereqBlocked.state.characters[charId].activeQuests.quest_sunken_smeltery).toBeUndefined();
 
-    // Buff hero stats for crisp combat wins
+    // Buff hero stats and equip a starter blade for crisp combat wins (auto-cast defaults to manual in v0.8.0)
     state.characters[charId].skills.attack.level = 30;
     state.characters[charId].skills.strength.level = 30;
     state.characters[charId].skills.defense.level = 30;
     state.characters[charId].skills.constitution.level = 30;
     state.characters[charId].maxHp = 245;
     state.characters[charId].hp = 245;
+    state.characters[charId].equipment.main_hand = {
+      instanceId: 'q2_blade',
+      itemId: 'item_copper_blade',
+      tier: 'uncommon',
+      quantity: 1,
+      durability: 100,
+      maxDurability: 100,
+    };
 
     // Accept Quest 2
     state = dispatchIntent(state, { type: 'ACCEPT_QUEST', questId: 'quest_ironcrag_cull' }).state;

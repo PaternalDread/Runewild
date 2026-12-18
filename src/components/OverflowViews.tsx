@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Award,
+  BarChart3,
   Bell,
   BookOpen,
   CheckCircle2,
@@ -37,6 +38,7 @@ import { EndgameView } from './EndgameView';
 import { InteractiveWorldMap } from './InteractiveWorldMap';
 import { MasterLoreCodex, type CodexNavigationTarget } from './MasterLoreCodex';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
+import { StatsView } from './StatsView';
 import { UpdatesPanel } from './UpdatesPanel';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
@@ -60,6 +62,7 @@ export type OverflowRoute =
   | 'map'
   | 'factions'
   | 'achievements'
+  | 'stats'
   | 'settings';
 
 interface OverflowSheetProps {
@@ -81,6 +84,7 @@ const OVERFLOW_ITEMS: {
   { id: 'map', label: 'Map', subtitle: 'Regions & safety profiles', icon: MapIcon },
   { id: 'factions', label: 'Factions', subtitle: 'Standings & tokens', icon: Shield },
   { id: 'achievements', label: 'Achievements', subtitle: 'Milestones & unlocks', icon: Trophy },
+  { id: 'stats', label: 'Statistics', subtitle: 'Account & hero records', icon: BarChart3 },
   { id: 'settings', label: 'Settings', subtitle: 'Theme, saves & tools', icon: SettingsIcon },
 ];
 
@@ -1409,6 +1413,9 @@ export function OverflowScreenRenderer({
   }
   if (route === 'achievements') {
     return <AchievementsView saveState={saveState} activeChar={activeChar} />;
+  }
+  if (route === 'stats') {
+    return <StatsView saveState={saveState} activeChar={activeChar} />;
   }
   return (
     <SettingsView

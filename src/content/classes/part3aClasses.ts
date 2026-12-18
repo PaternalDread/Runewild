@@ -82,7 +82,7 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
     xpCurve: STANDARD_CLASS_XP_CURVE,
     isStarter: spec.isStarter,
     unlockConditions: spec.unlockConditions,
-    goldUnlockCost: spec.goldUnlockCost,
+    goldUnlockCost: undefined,
     coreAbilityIds: [...spec.coreAbilityIds, ...extraCore],
     subclasses: subs,
     skillBonuses: spec.skillBonuses.map(([skillId, xpPct, qsBonus]) => ({
@@ -148,8 +148,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['light', 'medium'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 8 }],
-    goldUnlockCost: 350,
+    unlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 15 }],
     coreAbilityIds: [
       'ab_berserker_savage_hew',
       'ab_berserker_blood_frenzy',
@@ -193,10 +192,9 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowShield: true,
     isStarter: false,
     unlockConditions: [
-      { type: 'skill_level', targetId: 'defense', amount: 8 },
-      { type: 'skill_level', targetId: 'religion', amount: 4 },
+      { type: 'skill_level', targetId: 'defense', amount: 15 },
+      { type: 'skill_level', targetId: 'religion', amount: 10 },
     ],
-    goldUnlockCost: 450,
     coreAbilityIds: [
       'ab_paladin_smite',
       'ab_paladin_lay_of_light',
@@ -239,8 +237,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['cloth', 'light'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'unarmed', amount: 5 }],
-    goldUnlockCost: 350,
+    unlockConditions: [{ type: 'skill_level', targetId: 'unarmed', amount: 12 }],
     coreAbilityIds: [
       'ab_monk_palm_strike',
       'ab_monk_flurry_blows',
@@ -283,8 +280,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['light'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'dueling', amount: 5 }],
-    goldUnlockCost: 400,
+    unlockConditions: [{ type: 'skill_level', targetId: 'dueling', amount: 12 }],
     coreAbilityIds: [
       'ab_duelist_riposte',
       'ab_duelist_feint_lunge',
@@ -373,8 +369,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['medium'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'crossbow', amount: 5 }],
-    goldUnlockCost: 450,
+    unlockConditions: [{ type: 'skill_level', targetId: 'crossbow', amount: 12 }],
     coreAbilityIds: [
       'ab_marksman_heavy_bolt',
       'ab_marksman_blast_quarrel',
@@ -417,8 +412,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['medium', 'heavy'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'polearms', amount: 5 }],
-    goldUnlockCost: 400,
+    unlockConditions: [{ type: 'skill_level', targetId: 'polearms', amount: 12 }],
     coreAbilityIds: [
       'ab_lancer_piercing_thrust',
       'ab_lancer_javelin_toss',
@@ -463,8 +457,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['cloth', 'light'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'hexcraft', amount: 5 }],
-    goldUnlockCost: 500,
+    unlockConditions: [{ type: 'skill_level', targetId: 'hexcraft', amount: 12 }],
     coreAbilityIds: [
       'ab_warlock_eldritch_hex',
       'ab_warlock_siphon_life',
@@ -507,8 +500,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['cloth'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'necromancy', amount: 5 }],
-    goldUnlockCost: 500,
+    unlockConditions: [{ type: 'skill_level', targetId: 'necromancy', amount: 12 }],
     coreAbilityIds: [
       'ab_necro_grave_bolt',
       'ab_necro_raise_skeleton',
@@ -595,8 +587,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowShield: false,
     disallowMetalArmor: true,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'druidism', amount: 5 }],
-    goldUnlockCost: 450,
+    unlockConditions: [{ type: 'skill_level', targetId: 'druidism', amount: 12 }],
     coreAbilityIds: [
       'ab_druid_thorn_lash',
       'ab_druid_grove_mend',
@@ -639,8 +630,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['medium'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'shamanism', amount: 5 }],
-    goldUnlockCost: 450,
+    unlockConditions: [{ type: 'skill_level', targetId: 'shamanism', amount: 12 }],
     coreAbilityIds: [
       'ab_shaman_lightning_jolt',
       'ab_shaman_earth_totem',
@@ -684,10 +674,9 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowShield: false,
     isStarter: false,
     unlockConditions: [
-      { type: 'skill_level', targetId: 'blades', amount: 5 },
-      { type: 'skill_level', targetId: 'arcana', amount: 5 },
+      { type: 'skill_level', targetId: 'blades', amount: 12 },
+      { type: 'skill_level', targetId: 'arcana', amount: 12 },
     ],
-    goldUnlockCost: 550,
     coreAbilityIds: [
       'ab_spellblade_rune_slash',
       'ab_spellblade_aether_guard',
@@ -732,8 +721,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['light', 'medium'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'animal_handling', amount: 5 }],
-    goldUnlockCost: 400,
+    unlockConditions: [{ type: 'skill_level', targetId: 'animal_handling', amount: 12 }],
     coreAbilityIds: [
       'ab_beastmaster_pack_strike',
       'ab_beastmaster_lash_command',
@@ -777,8 +765,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['cloth', 'light'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'diplomacy', amount: 5 }],
-    goldUnlockCost: 400,
+    unlockConditions: [{ type: 'skill_level', targetId: 'diplomacy', amount: 12 }],
     coreAbilityIds: [
       'ab_bard_discordant_chord',
       'ab_bard_ballad_of_valor',
@@ -822,8 +809,7 @@ const PART3A_CLASS_SPECS: readonly ClassBuilderSpec[] = [
     allowedArmorWeights: ['medium'],
     allowShield: false,
     isStarter: false,
-    unlockConditions: [{ type: 'skill_level', targetId: 'artificing', amount: 5 }],
-    goldUnlockCost: 500,
+    unlockConditions: [{ type: 'skill_level', targetId: 'artificing', amount: 12 }],
     coreAbilityIds: [
       'ab_artificer_arc_bolt',
       'ab_artificer_clockwork_turret',

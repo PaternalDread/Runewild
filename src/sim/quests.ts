@@ -19,6 +19,7 @@ import {
   routeItemWithSpillover,
 } from './inventoryRules';
 import { checkMilestonesForSkill, consumeCombinedInputs } from './skills';
+import { recordGoldStatInPlace } from './stats';
 import { applyXpGainInPlace } from './xp';
 
 export function addFactionReputationWithRaceBonus(
@@ -294,6 +295,7 @@ export function completeQuestOnDraft(params: {
 
   if (quest.rewards.gold > 0) {
     character.carriedGold += quest.rewards.gold;
+    recordGoldStatInPlace(state.account, character, quest.rewards.gold);
   }
 
   let effectiveRep = 0;
@@ -365,6 +367,20 @@ export function completeQuestOnDraft(params: {
     for (const [k, v] of Object.entries(quest.worldStateEffects)) {
       state.world.storyFlags[k] = v;
     }
+  }
+
+  if (
+    quest.unlocksClassId &&
+    !state.account.unlockedClassIds.includes(quest.unlocksClassId)
+  ) {
+    state.account.unlockedClassIds.push(quest.unlocksClassId);
+    events.push({
+      type: 'CLASS_UNLOCKED',
+      characterId: character.id,
+      classId: quest.unlocksClassId,
+      viaGold: false,
+      goldSpent: 0,
+    });
   }
 
   events.push({
@@ -467,6 +483,7 @@ export function selectDialogueChoiceOnDraft(params: {
     }
     if (choice.effects.giveGold && choice.effects.giveGold > 0) {
       character.carriedGold += choice.effects.giveGold;
+      recordGoldStatInPlace(state.account, character, choice.effects.giveGold);
     }
     if (choice.effects.discoverLoreId) {
       discoverLoreOnDraft({

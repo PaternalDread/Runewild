@@ -8,10 +8,11 @@ import {
   getDefaultResourcesForClass,
   getDefaultSlottedAbilitiesForClass,
 } from './raceClass';
+import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '0.7.0-final';
+export const CURRENT_CONTENT_VERSION = '0.8.0';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -61,6 +62,7 @@ export function createInitialCharacter(params: {
     maxHp,
     resources: getDefaultResourcesForClass(params.classId),
     slottedAbilityIds: getDefaultSlottedAbilitiesForClass(params.classId),
+    combatAutoCastMode: 'manual',
     equipment: {},
     toolBelt: {},
     inventory: [],
@@ -91,6 +93,7 @@ export function createInitialCharacter(params: {
     failedQuestIds: [],
     partyPaused: false,
     prestigeCount: 0,
+    stats: createEmptyCharacterStats(),
   };
 }
 
@@ -159,6 +162,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       },
       lastDuelResult: null,
       nextCombatLogSeq: 0,
+      stats: createEmptyAccountStats(),
     },
     world: {
       anchorRegionStates: Object.fromEntries(
@@ -195,7 +199,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       autoDiscardCommonLoot: false,
       autoSellJunkWhenFull: false,
       autoEquipBestGearEnabled: false,
-      autoCastEnabled: true,
+      autoCastEnabled: false,
       simSpeedMultiplier: 1,
       autoCheckUpdates: true,
       devCheats: {},

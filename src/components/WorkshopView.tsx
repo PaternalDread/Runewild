@@ -20,13 +20,17 @@ import {
   getDefaultToolTypeForSkill,
   getMilestoneQsBonus,
   getRecipeBlockingStatus,
+  getTierRank,
 } from '../sim/crafting';
+import { getStationSpeedBonusPct } from '../sim/itemTiers';
+import { computeEffectiveDurationTicks } from '../sim/skills';
 import { getEffectiveMasteryLevel } from '../sim/xp';
 import { formatCompactNumber } from '../utils/formatters';
 import type {
   CharacterState,
   ContentId,
   GameIntent,
+  ItemTierId,
   RecipeDef,
   SaveState,
 } from '../types/schema';
@@ -37,11 +41,75 @@ interface WorkshopViewProps {
   sendIntent: (intent: GameIntent) => void;
   onJumpToSkillAction?: (skillId: ContentId) => void;
   initialStationId?: ContentId;
+  initialSkillId?: ContentId;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
 }
 
 type WorkshopSubTab = 'craft' | 'dag';
 type RecipeKindFilter = 'all' | 'refined' | 'equipment' | 'tool' | 'consumable';
+
+const TIER_LABELS: Record<ItemTierId, string> = {
+  poor: 'Poor',
+  common: 'Common',
+  uncommon: 'Uncommon',
+  rare: 'Rare',
+  epic: 'Epic',
+  artifact: 'Artifact',
+  transcendent: 'Transcendent',
+};
+
+function rankToTierId(rank: number): ItemTierId {
+  const found = contentRegistry.itemTiers.all().find((t) => t.rank === rank);
+  return found?.id ?? 'common';
+}
+
+function previewRecipeInputRarity(
+  recipe: RecipeDef,
+  inventory: readonly CharacterState['inventory'][number][],
+  bank: readonly SaveState['sharedBank']['items'][number][]
+): { label: string; isGuaranteed: boolean } | null {
+  if (recipe.inputs.length === 0) return null;
+  let minRank = Infinity;
+  let maxRank = -Infinity;
+  for (const req of recipe.inputs) {
+    let remaining = req.quantity;
+    const pool = [
+      ...inventory.filter((i) => i.itemId === req.itemId && i.quantity > 0),
+      ...bank.filter((i) => i.itemId === req.itemId && i.quantity > 0),
+    ].sort((a, b) => getTierRank(b.tier, contentRegistry) - getTierRank(a.tier, contentRegistry));
+    for (const inst of pool) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, inst.quantity);
+      if (take > 0) {
+        const r = getTierRank(inst.tier, contentRegistry);
+        if (r < minRank) minRank = r;
+        if (r > maxRank) maxRank = r;
+        remaining -= take;
+      }
+    }
+    if (remaining > 0) return null;
+  }
+  if (!Number.isFinite(minRank) || !Number.isFinite(maxRank)) return null;
+  const outDef = contentRegistry.items.get(recipe.outputs[0]?.itemId ?? '');
+  const matDef = outDef?.materialId ? contentRegistry.materials.get(outDef.materialId) : undefined;
+  const ceilingRank = getTierRank(matDef?.maxItemTierCeiling ?? 'common', contentRegistry);
+  const epicRank = getTierRank('epic', contentRegistry);
+  const maxAllowedRank = recipe.allowsHighTierCraft
+    ? ceilingRank
+    : Math.min(ceilingRank, epicRank);
+  const effMin = Math.min(minRank, maxAllowedRank);
+  const effMax = Math.min(maxRank, maxAllowedRank);
+  if (effMin === effMax) {
+    return {
+      label: `Guaranteed ${TIER_LABELS[rankToTierId(effMin)]}`,
+      isGuaranteed: true,
+    };
+  }
+  return {
+    label: `${TIER_LABELS[rankToTierId(effMin)]}–${TIER_LABELS[rankToTierId(effMax)]} (QS nudged)`,
+    isGuaranteed: false,
+  };
+}
 
 function matchesRecipeKindFilter(recipe: RecipeDef, filter: RecipeKindFilter): boolean {
   if (filter === 'all') return true;
@@ -59,15 +127,26 @@ export function WorkshopView({
   sendIntent,
   onJumpToSkillAction,
   initialStationId,
+  initialSkillId,
   onOpenInCodex,
 }: WorkshopViewProps) {
   const allStations = useMemo(() => contentRegistry.stations.all(), []);
   const allRecipes = useMemo(() => contentRegistry.recipes.all(), []);
 
+  const derivedInitialStation = useMemo(() => {
+    if (initialStationId) return initialStationId;
+    if (initialSkillId) {
+      const skillRec = allRecipes.find((r) => r.skillId === initialSkillId && r.stationReq);
+      if (skillRec?.stationReq?.stationId) return skillRec.stationReq.stationId;
+    }
+    return allStations[0]?.id ?? 'station_forge';
+  }, [initialStationId, initialSkillId, allRecipes, allStations]);
+
   const [subTab, setSubTab] = useState<WorkshopSubTab>('craft');
   const [selectedStationId, setSelectedStationId] = useState<ContentId | 'all'>(
-    initialStationId ?? allStations[0]?.id ?? 'station_forge'
+    derivedInitialStation
   );
+  const [skillFilter, setSkillFilter] = useState<ContentId | null>(initialSkillId ?? null);
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>('all');
   const [recipeSearch, setRecipeSearch] = useState('');
 
@@ -102,6 +181,7 @@ export function WorkshopView({
       if (selectedStationId !== 'all') {
         if (r.stationReq?.stationId !== selectedStationId) return false;
       }
+      if (skillFilter && r.skillId !== skillFilter) return false;
       if (!matchesRecipeKindFilter(r, recipeKindFilter)) return false;
       if (!q) return true;
       const name = contentRegistry.strings.t(r.nameKey).toLowerCase();
@@ -111,7 +191,7 @@ export function WorkshopView({
         r.id.toLowerCase().includes(q)
       );
     });
-  }, [allRecipes, selectedStationId, recipeKindFilter, recipeSearch]);
+  }, [allRecipes, selectedStationId, skillFilter, recipeKindFilter, recipeSearch]);
 
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
 
@@ -248,20 +328,36 @@ export function WorkshopView({
                       </div>
                       <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
                         {curTierDef
-                          ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus} QS`
+                          ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus} QS${
+                              (curTierDef.speedBonusPct ?? 0) > 0
+                                ? ` · +${curTierDef.speedBonusPct}% Speed`
+                                : ''
+                            }`
                           : 'Not yet built'}{' '}
                         · {stationRecipeCount} recipes
                       </div>
+                      {curTierDef?.perks && curTierDef.perks.length > 0 && (
+                        <div className="text-[10px] text-emerald-300/90 leading-snug">
+                          {curTierDef.perks.join(' · ')}
+                        </div>
+                      )}
                       {nextTierDef && (
                         <div className="text-[11px] text-[var(--text-secondary)]">
-                          Next (T{nextTierDef.tier}): {nextTierDef.goldCost}g
+                          Next (T{nextTierDef.tier}
+                          {(nextTierDef.speedBonusPct ?? 0) > 0
+                            ? `, +${nextTierDef.speedBonusPct}% Spd`
+                            : ''}
+                          ): {nextTierDef.goldCost}g
                           {nextTierDef.buildCost.length > 0 &&
                             ` · ${nextTierDef.buildCost
                               .map((m) => {
                                 const def = contentRegistry.items.get(m.itemId);
                                 return `${m.quantity}× ${
                                   def ? contentRegistry.strings.t(def.nameKey) : m.itemId
-                                } (${formatCompactNumber(inventoryCounts.get(m.itemId) ?? 0)})`;
+                                } (${formatCompactNumber(
+                                  (inventoryCounts.get(m.itemId) ?? 0) +
+                                    (bankCounts.get(m.itemId) ?? 0)
+                                )})`;
                               })
                               .join(', ')}`}
                         </div>
@@ -311,9 +407,27 @@ export function WorkshopView({
                   ({filteredRecipes.length})
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Uses materials from Carried Bag first, then Shared Bank · Tool Belt management is
-                  located in Inventory
+                  Uses materials from Carried Bag first, then Shared Bank · Matching input rarity
+                  guarantees matching output rarity; mixed rarities roll between lowest &amp; highest
+                  input tier nudged by QS
                 </p>
+                {skillFilter && (
+                  <div className="mt-1.5 flex items-center gap-2 text-[11px]">
+                    <span className="text-[var(--accent-gold)] font-semibold">
+                      Filtered to skill:{' '}
+                      {contentRegistry.strings.t(
+                        contentRegistry.skills.get(skillFilter)?.nameKey ?? skillFilter
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSkillFilter(null)}
+                      className="px-2 py-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      Clear skill filter
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative min-w-[160px] flex-1 sm:flex-initial">
@@ -394,6 +508,18 @@ export function WorkshopView({
                   const matDef = outDef?.materialId
                     ? contentRegistry.materials.get(outDef.materialId)
                     : undefined;
+                  const stationSpeedBonus = rec.stationReq
+                    ? getStationSpeedBonusPct(rec.stationReq.stationId, stationTier, contentRegistry)
+                    : 0;
+                  const effectiveCraftTicks = computeEffectiveDurationTicks(
+                    rec.durationTicks,
+                    stationSpeedBonus
+                  );
+                  const rarityPreview = previewRecipeInputRarity(
+                    rec,
+                    activeChar.inventory,
+                    saveState.sharedBank.items
+                  );
                   const isRunning =
                     activeChar.activeTask.kind === 'craft' &&
                     activeChar.activeTask.targetId === rec.id;
@@ -419,8 +545,10 @@ export function WorkshopView({
                               {contentRegistry.strings.t(rec.nameKey)}
                             </div>
                             <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
-                              {rec.skillId} Lv {rec.levelReq} · {formatTicksDuration(rec.durationTicks)}{' '}
-                              · +{rec.xp} XP
+                              {rec.skillId} Lv {rec.levelReq} ·{' '}
+                              {formatTicksDuration(effectiveCraftTicks)}
+                              {stationSpeedBonus > 0 ? ` (+${stationSpeedBonus}% stn)` : ''} · +
+                              {rec.xp} XP
                             </div>
                             <div className="text-[11px] font-mono-num text-[var(--accent-gold)]">
                               QS {qsPreview.toFixed(2)}
@@ -428,6 +556,17 @@ export function WorkshopView({
                               {` · M${effMastery}`}
                               {rec.allowsHighTierCraft ? ' · Artifact/Transcendent' : ''}
                             </div>
+                            {rarityPreview && (
+                              <div
+                                className={`text-[10px] font-semibold ${
+                                  rarityPreview.isGuaranteed
+                                    ? 'text-emerald-300'
+                                    : 'text-sky-300'
+                                }`}
+                              >
+                                Output Rarity: {rarityPreview.label}
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -531,11 +670,11 @@ export function WorkshopView({
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold truncate">
-                          {contentRegistry.strings.t(def.nameKey)} ×
+                          {contentRegistry.strings.t(def.nameKey)} ({TIER_LABELS[inst.tier]}) ×
                           {formatCompactNumber(inst.quantity)}
                         </div>
                         <div className="text-[10px] font-mono-num text-[var(--text-secondary)] truncate">
-                          +{out.xpGained} XP ·{' '}
+                          +{out.xpGained} XP · Returns {TIER_LABELS[inst.tier]}:{' '}
                           {out.returnedItems
                             .map(
                               (r) =>

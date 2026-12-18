@@ -61,6 +61,7 @@ import {
   grantEndgameCurrencyOnDraft,
 } from './endgame';
 import { getSetSkillBonusesForCategory, type SetSkillBonusAggregate } from './equipmentSets';
+import { recordGatherOrCraftStatInPlace } from './stats';
 
 export interface SkillBonusSummary {
   speedPct: number;
@@ -346,12 +347,19 @@ export function consumeInventoryInputsWithMeta(
   inputs: readonly { itemId: ContentId; quantity: number }[],
   registry: ContentRegistry = contentRegistry,
   preferHighestTier = true
-): { ok: boolean; avgInputTierRank: number } {
+): {
+  ok: boolean;
+  avgInputTierRank: number;
+  minInputTierRank?: number;
+  maxInputTierRank?: number;
+} {
   if (inputs.length === 0) return { ok: true, avgInputTierRank: 1 };
   if (!hasInventoryInputs(inventory, inputs)) return { ok: false, avgInputTierRank: 1 };
 
   let totalRankWeight = 0;
   let totalConsumed = 0;
+  let minRank = Infinity;
+  let maxRank = -Infinity;
 
   for (const req of inputs) {
     let remaining = req.quantity;
@@ -371,7 +379,10 @@ export function consumeInventoryInputsWithMeta(
         const inst = inventory[firstIdx];
         const take = Math.min(remaining, inst.quantity);
         if (take > 0) {
-          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          const rank = getTierRank(inst.tier, registry);
+          if (rank < minRank) minRank = rank;
+          if (rank > maxRank) maxRank = rank;
+          totalRankWeight += rank * take;
           totalConsumed += take;
           inst.quantity -= take;
           remaining -= take;
@@ -392,7 +403,10 @@ export function consumeInventoryInputsWithMeta(
           const inst = inventory[matchingIndices[m]];
           const take = Math.min(remaining, inst.quantity);
           if (take > 0) {
-            totalRankWeight += getTierRank(inst.tier, registry) * take;
+            const rank = getTierRank(inst.tier, registry);
+            if (rank < minRank) minRank = rank;
+            if (rank > maxRank) maxRank = rank;
+            totalRankWeight += rank * take;
             totalConsumed += take;
             inst.quantity -= take;
             remaining -= take;
@@ -405,7 +419,10 @@ export function consumeInventoryInputsWithMeta(
         if (inst.itemId !== req.itemId) continue;
         const take = Math.min(remaining, inst.quantity);
         if (take > 0) {
-          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          const rank = getTierRank(inst.tier, registry);
+          if (rank < minRank) minRank = rank;
+          if (rank > maxRank) maxRank = rank;
+          totalRankWeight += rank * take;
           totalConsumed += take;
           inst.quantity -= take;
           remaining -= take;
@@ -423,6 +440,8 @@ export function consumeInventoryInputsWithMeta(
   return {
     ok: true,
     avgInputTierRank: totalConsumed > 0 ? totalRankWeight / totalConsumed : 1,
+    minInputTierRank: totalConsumed > 0 ? minRank : undefined,
+    maxInputTierRank: totalConsumed > 0 ? maxRank : undefined,
   };
 }
 
@@ -501,7 +520,12 @@ export function consumeCombinedInputsWithMeta(
   inputs: readonly { itemId: ContentId; quantity: number }[],
   registry: ContentRegistry = contentRegistry,
   preferHighestTier = true
-): { ok: boolean; avgInputTierRank: number } {
+): {
+  ok: boolean;
+  avgInputTierRank: number;
+  minInputTierRank?: number;
+  maxInputTierRank?: number;
+} {
   if (inputs.length === 0) return { ok: true, avgInputTierRank: 1 };
   if (!bankItems || bankItems.length === 0) {
     return consumeInventoryInputsWithMeta(inventory, inputs, registry, preferHighestTier);
@@ -512,6 +536,8 @@ export function consumeCombinedInputsWithMeta(
 
   let totalRankWeight = 0;
   let totalConsumed = 0;
+  let minRank = Infinity;
+  let maxRank = -Infinity;
 
   const consumeFromList = (list: ItemInstance[], itemId: ContentId, needed: number): number => {
     let remaining = needed;
@@ -534,7 +560,10 @@ export function consumeCombinedInputsWithMeta(
         const inst = list[matchingIndices[m]];
         const take = Math.min(remaining, inst.quantity);
         if (take > 0) {
-          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          const rank = getTierRank(inst.tier, registry);
+          if (rank < minRank) minRank = rank;
+          if (rank > maxRank) maxRank = rank;
+          totalRankWeight += rank * take;
           totalConsumed += take;
           inst.quantity -= take;
           remaining -= take;
@@ -546,7 +575,10 @@ export function consumeCombinedInputsWithMeta(
         if (inst.itemId !== itemId || inst.quantity <= 0) continue;
         const take = Math.min(remaining, inst.quantity);
         if (take > 0) {
-          totalRankWeight += getTierRank(inst.tier, registry) * take;
+          const rank = getTierRank(inst.tier, registry);
+          if (rank < minRank) minRank = rank;
+          if (rank > maxRank) maxRank = rank;
+          totalRankWeight += rank * take;
           totalConsumed += take;
           inst.quantity -= take;
           remaining -= take;
@@ -574,6 +606,8 @@ export function consumeCombinedInputsWithMeta(
   return {
     ok: true,
     avgInputTierRank: totalConsumed > 0 ? totalRankWeight / totalConsumed : 1,
+    minInputTierRank: totalConsumed > 0 ? minRank : undefined,
+    maxInputTierRank: totalConsumed > 0 ? maxRank : undefined,
   };
 }
 
@@ -923,7 +957,9 @@ function resolveCycleOutputsCold(
           snapshot.tierRollWeights,
           maxAllowedRank,
           rng,
-          plan.tiers
+          plan.tiers,
+          snapshot.minInputTierRank,
+          snapshot.maxInputTierRank
         );
       } else {
         const matDef = outDef?.materialId ? registry.materials.get(outDef.materialId) : undefined;
@@ -934,7 +970,9 @@ function resolveCycleOutputsCold(
           materialCeiling,
           !!snapshot.allowsHighTierCraft,
           rng,
-          registry
+          registry,
+          snapshot.minInputTierRank,
+          snapshot.maxInputTierRank
         );
         const ceilingRank = getTierRank(materialCeiling, registry);
         maxAllowedRank = snapshot.allowsHighTierCraft
@@ -980,6 +1018,8 @@ function resolveCycleOutputsCold(
     if (outDef && (outDef.kind === 'equipment' || outDef.kind === 'tool')) {
       craftedEquipmentOrTool = true;
     }
+
+    recordGatherOrCraftStatInPlace(account, character, Boolean(snapshot.recipeId), qty);
 
     if (state) {
       let fastMerged = false;

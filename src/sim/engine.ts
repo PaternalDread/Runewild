@@ -8,13 +8,16 @@ import {
   repairToolOnDraft,
   salvageItemOnDraft,
 } from './crafting';
+import { getStationSpeedBonusPct } from './itemTiers';
 import {
   advanceCombatInPlace,
   applyBatchedOfflineCombatEpochs,
   chooseDungeonRoomOnDraft,
   fleeCombatOnDraft,
+  getEffectiveCombatAutoCastMode,
   getNextCombatEventDelta,
   runCharacterDuelOnDraft,
+  setCombatAutoCastModeOnDraft,
   setSlottedAbilityOnDraft,
   startCombatOnDraft,
   startDungeonOnDraft,
@@ -22,6 +25,11 @@ import {
   startPartyCombatOnDraft,
   triggerAbilityOnDraft,
 } from './combat';
+import {
+  ensureAccountStats,
+  ensureCharacterStats,
+  recordQuestCompletedStatInPlace,
+} from './stats';
 import {
   buyEndgameVendorOfferOnDraft,
   buyLegacyUpgradeOnDraft,
@@ -397,6 +405,8 @@ function tryStartNextQueueEntry(
         character: char,
         account: draft.account,
         avgInputTierRank: consumed.avgInputTierRank,
+        minInputTierRank: consumed.minInputTierRank,
+        maxInputTierRank: consumed.maxInputTierRank,
         registry,
       });
       char.activeTask = {
@@ -548,7 +558,13 @@ function prepareNextActiveCycle(
       return false;
     }
     consumeRecipeCurrencyCosts(latestRecipe, draft.account);
-    const nextDur = computeEffectiveDurationTicks(latestRecipe.durationTicks, lastSpeedPct);
+    const stationSpeedBonusPct = latestRecipe.stationReq
+      ? getStationSpeedBonusPct(latestRecipe.stationReq.stationId, nextStationTier, registry)
+      : 0;
+    const nextDur = computeEffectiveDurationTicks(
+      latestRecipe.durationTicks,
+      lastSpeedPct + stationSpeedBonusPct
+    );
 
     if (
       !toolBroken &&
@@ -559,6 +575,8 @@ function prepareNextActiveCycle(
       latestRecipe.masteryXp === snap.masteryXp
     ) {
       snap.avgInputTierRank = consumed.avgInputTierRank;
+      snap.minInputTierRank = consumed.minInputTierRank;
+      snap.maxInputTierRank = consumed.maxInputTierRank;
       return true;
     }
 
@@ -567,6 +585,8 @@ function prepareNextActiveCycle(
       character: char,
       account: draft.account,
       avgInputTierRank: consumed.avgInputTierRank,
+      minInputTierRank: consumed.minInputTierRank,
+      maxInputTierRank: consumed.maxInputTierRank,
       registry,
     });
     char.activeTask.actionSnapshot = nextSnap;
@@ -785,7 +805,7 @@ export function advanceState(
           const cDelta = getNextCombatEventDelta(
             char,
             registry,
-            draft.settings.autoCastEnabled !== false,
+            getEffectiveCombatAutoCastMode(draft, char),
             draft.world.inWorldDay
           );
           if (cDelta > 0 && cDelta < minDelta) minDelta = cDelta;
@@ -1153,9 +1173,16 @@ export function advanceState(
   draft.totalTicks += ticks;
   draft.rngState = rng;
 
+  // Record played ticks once per advanceState call (O(1) overhead)
+  ensureAccountStats(draft.account).totalTicksPlayed += ticks;
+  const activeForStats = draft.characters[draft.activeCharacterId];
+  if (activeForStats) {
+    ensureCharacterStats(activeForStats).ticksPlayed += ticks;
+  }
+
   // Sync earned passive slot & activity unlocks deterministically after progression
   for (const ch of Object.values(draft.characters)) {
-    syncEarnedPassiveUnlocksInPlace(ch, draft.world, registry, events);
+    syncEarnedPassiveUnlocksInPlace(ch, draft.world, registry, events, draft.account);
   }
 
   const nextDay = 1 + Math.floor(draft.totalTicks / TICKS_PER_IN_WORLD_DAY);
@@ -1273,6 +1300,8 @@ export function dispatchIntent(
       const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
       const instantActs = Boolean(draft.settings.devCheats?.instantActions);
       let avgInputTierRank = 1;
+      let minInputTierRank: number | undefined;
+      let maxInputTierRank: number | undefined;
       if (!ignoreReqs) {
         const blocking = getRecipeBlockingStatus(
           recipeDef,
@@ -1306,6 +1335,8 @@ export function dispatchIntent(
           return { state, events: [] };
         }
         avgInputTierRank = consumed.avgInputTierRank;
+        minInputTierRank = consumed.minInputTierRank;
+        maxInputTierRank = consumed.maxInputTierRank;
       }
 
       const snapshot = createRecipeSnapshot({
@@ -1313,6 +1344,8 @@ export function dispatchIntent(
         character: char,
         account: draft.account,
         avgInputTierRank,
+        minInputTierRank,
+        maxInputTierRank,
         registry,
       });
       if (instantActs) {
@@ -1371,7 +1404,10 @@ export function dispatchIntent(
       const actionDef = passiveDef ? registry.actions.get(passiveDef.actionId) : undefined;
 
       if (passiveDef) {
-        if (!isPassiveActivityUnlocked(passiveDef, char, draft.world)) {
+        if (
+          !isPassiveActivityUnlocked(passiveDef, char, draft.world, draft.account) &&
+          !draft.settings.devCheats?.ignoreRequirements
+        ) {
           return { state, events: [] };
         }
       }
@@ -1412,18 +1448,13 @@ export function dispatchIntent(
       if (targetIndex === undefined) return { state, events: [] };
       const rule = getPassiveSlotRule(targetIndex);
       if (!rule) return { state, events: [] };
-      if (isPassiveSlotUnlocked(targetIndex, char)) return { state, events: [] };
+      if (isPassiveSlotUnlocked(targetIndex, char, draft.account)) return { state, events: [] };
 
-      const earnedFree = isPassiveSlotEarnedByProgression(targetIndex, char);
-      let viaGold = false;
-      let goldSpent = 0;
+      const earnedFree =
+        isPassiveSlotEarnedByProgression(targetIndex, char) ||
+        Boolean(draft.settings.devCheats?.ignoreRequirements);
       if (!earnedFree) {
-        if (!intent.useGold) return { state, events: [] };
-        if (!spendGoldFromCarriedThenBank(char, draft, rule.goldCost)) {
-          return { state, events: [] };
-        }
-        viaGold = true;
-        goldSpent = rule.goldCost;
+        return { state, events: [] };
       }
 
       const slotObj = char.passiveSlots.find((s) => s.slotIndex === targetIndex);
@@ -1435,8 +1466,8 @@ export function dispatchIntent(
         type: 'PASSIVE_SLOT_UNLOCKED',
         characterId: char.id,
         slotIndex: targetIndex,
-        viaGold,
-        goldSpent,
+        viaGold: false,
+        goldSpent: 0,
       });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -1452,17 +1483,11 @@ export function dispatchIntent(
         return { state, events: [] };
       }
 
-      const earnedFree = isPassiveActivityEarnedByProgression(passiveDef, char, draft.world);
-      let viaGold = false;
-      let goldSpent = 0;
+      const earnedFree =
+        isPassiveActivityEarnedByProgression(passiveDef, char, draft.world, draft.account) ||
+        Boolean(draft.settings.devCheats?.ignoreRequirements);
       if (!earnedFree) {
-        const cost = passiveDef.goldUnlockCost ?? 0;
-        if (!intent.useGold || cost <= 0) return { state, events: [] };
-        if (!spendGoldFromCarriedThenBank(char, draft, cost)) {
-          return { state, events: [] };
-        }
-        viaGold = true;
-        goldSpent = cost;
+        return { state, events: [] };
       }
 
       char.unlockedPassiveIds.push(passiveDef.id);
@@ -1470,8 +1495,8 @@ export function dispatchIntent(
         type: 'PASSIVE_ACTIVITY_UNLOCKED',
         characterId: char.id,
         passiveId: passiveDef.id,
-        viaGold,
-        goldSpent,
+        viaGold: false,
+        goldSpent: 0,
       });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -1705,6 +1730,7 @@ export function dispatchIntent(
         character: char,
         instanceId: intent.instanceId,
         destination: intent.destination,
+        quantity: intent.quantity,
         registry,
         events,
       });
@@ -2047,6 +2073,18 @@ export function dispatchIntent(
         slotIndex: intent.slotIndex,
         abilityId: intent.abilityId,
         registry,
+        ignoreRequirements: Boolean(draft.settings.devCheats?.ignoreRequirements),
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_COMBAT_AUTO_CAST_MODE': {
+      const ok = setCombatAutoCastModeOnDraft({
+        state: draft,
+        character: char,
+        mode: intent.mode,
       });
       if (!ok) return { state, events: [] };
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
@@ -2123,7 +2161,8 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
-      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      recordQuestCompletedStatInPlace(draft.account, char);
+      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events, draft.account);
       syncUnlockedWorldTiersInPlace(draft);
       syncCalendarEventsOnDraft({ state: draft, registry, events });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
@@ -2464,7 +2503,7 @@ export function dispatchIntent(
         char.hp = char.maxHp;
       }
       checkMilestonesForSkill(skillDef.id, targetLv, draft.account, registry, events);
-      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events, draft.account);
       events.push({
         type: 'DEV_CHEAT_APPLIED',
         action: 'set_skill_level',
@@ -2487,7 +2526,7 @@ export function dispatchIntent(
         char.hp = char.maxHp;
       }
       checkMilestonesForSkill(skillDef.id, char.skills[skillDef.id].level, draft.account, registry, events);
-      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events, draft.account);
       events.push({
         type: 'DEV_CHEAT_APPLIED',
         action: 'set_skill_xp',
@@ -2505,7 +2544,7 @@ export function dispatchIntent(
       }
       syncCharacterMaxHp(char, registry);
       char.hp = char.maxHp;
-      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events);
+      syncEarnedPassiveUnlocksInPlace(char, draft.world, registry, events, draft.account);
       events.push({
         type: 'DEV_CHEAT_APPLIED',
         action: 'set_all_skills_level',

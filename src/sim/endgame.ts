@@ -24,6 +24,7 @@ import {
   syncLegacyPassiveSlotsInPlace,
 } from './passives';
 import { getDefaultResourcesForClass, getDefaultSlottedAbilitiesForClass } from './raceClass';
+import { recordPrestigeStatInPlace } from './stats';
 
 // ---------------------------------------------------------------------------
 // 1. Account Level & Account XP
@@ -180,11 +181,14 @@ export function buyLegacyUpgradeOnDraft(params: {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Prestige / Rebirth & Legacy Points
+// 3. Account-Wide Prestige / Rebirth & Steep Lv 100-500 Legacy Points
 // ---------------------------------------------------------------------------
 
+export const PRESTIGE_MIN_ALL_SKILLS_LEVEL = 100;
+
 export const PRESTIGE_THRESHOLDS = {
-  minTotalSkillLevel: 60,
+  minAllSkillsLevel: PRESTIGE_MIN_ALL_SKILLS_LEVEL,
+  minTotalSkillLevel: 15000,
   minAccountLevel: 5,
   requiredQuestId: 'quest_sunken_smeltery' as ContentId,
 } as const;
@@ -192,94 +196,146 @@ export const PRESTIGE_THRESHOLDS = {
 export interface PrestigeEligibility {
   eligible: boolean;
   totalSkillLevel: number;
+  averageSkillLevel: number;
+  lowestSkillLevel: number;
+  skillsAtMinCount: number;
+  totalSkillsRequired: number;
   accountLevel: number;
   smelteryCleared: boolean;
   projectedLegacyPoints: number;
+  bandLabel: string;
   reason?: string;
+}
+
+export function getCharacterSkillProgressSummary(
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): {
+  totalSkillsRequired: number;
+  skillsAtMinCount: number;
+  lowestSkillLevel: number;
+  averageSkillLevel: number;
+  rawTotalSkillLevel: number;
+} {
+  const allSkills = registry.skills.all();
+  const totalSkillsRequired = allSkills.length;
+  let skillsAtMinCount = 0;
+  let lowestSkillLevel = 500;
+  let sum = 0;
+  for (let i = 0; i < allSkills.length; i++) {
+    const lv = character.skills[allSkills[i].id]?.level ?? 1;
+    sum += lv;
+    if (lv >= PRESTIGE_MIN_ALL_SKILLS_LEVEL) skillsAtMinCount++;
+    if (lv < lowestSkillLevel) lowestSkillLevel = lv;
+  }
+  if (totalSkillsRequired === 0) lowestSkillLevel = 1;
+  return {
+    totalSkillsRequired,
+    skillsAtMinCount,
+    lowestSkillLevel,
+    averageSkillLevel: totalSkillsRequired > 0 ? sum / totalSkillsRequired : 1,
+    rawTotalSkillLevel: sum,
+  };
+}
+
+function interpolateSteepBandLp(avgLevel: number): number {
+  // Anchors: Lv 100 -> 25 LP, Lv 200 -> 120 LP, Lv 300 -> 350 LP, Lv 400 -> 800 LP, Lv 500 -> 1800 LP
+  if (avgLevel < 100) {
+    return Math.max(5, Math.round((avgLevel / 100) * 25));
+  }
+  if (avgLevel <= 200) {
+    return Math.round(25 + ((avgLevel - 100) / 100) * (120 - 25));
+  }
+  if (avgLevel <= 300) {
+    return Math.round(120 + ((avgLevel - 200) / 100) * (350 - 120));
+  }
+  if (avgLevel <= 400) {
+    return Math.round(350 + ((avgLevel - 300) / 100) * (800 - 350));
+  }
+  const clamped = Math.min(500, avgLevel);
+  return Math.round(800 + ((clamped - 400) / 100) * (1800 - 800));
+}
+
+function getPrestigeBandLabel(avgLevel: number): string {
+  if (avgLevel >= 450) return 'Apex Sovereign (Lv 450–500)';
+  if (avgLevel >= 350) return 'Transcendent (Lv 350–449)';
+  if (avgLevel >= 250) return 'Mythic Ascendant (Lv 250–349)';
+  if (avgLevel >= 150) return 'Grandmaster (Lv 150–249)';
+  if (avgLevel >= 100) return 'Awakened Baseline (Lv 100–149)';
+  return 'Below Awakening (< Lv 100)';
 }
 
 export function calculatePrestigeLegacyPoints(
   character: CharacterState,
-  account: AccountState
+  account: AccountState,
+  registry: ContentRegistry = contentRegistry
 ): number {
-  const totalSkillLv = getCharacterTotalSkillLevel(character);
-  const fromSkills = Math.floor(Math.max(0, totalSkillLv - 8) / 8);
-  const fromAccount = Math.floor(Math.max(1, account.accountLevel) * 1.5);
-  const fromWorldTier = Math.max(0, (account.highestWorldTierUnlocked ?? 1) - 1) * 5;
-  const fromInfinite = Math.floor(Math.max(0, account.deepestInfiniteDungeonFloor ?? 0) * 1.5);
+  const summary = getCharacterSkillProgressSummary(character, registry);
+  const baseBandLp = interpolateSteepBandLp(summary.averageSkillLevel);
+  const fromAccount = Math.floor(Math.max(1, account.accountLevel) * 1.2);
+  const fromWorldTier = Math.max(0, (account.highestWorldTierUnlocked ?? 1) - 1) * 6;
+  const fromInfinite = Math.floor(Math.max(0, account.deepestInfiniteDungeonFloor ?? 0) * 1.2);
   const fromAchievements = (account.unlockedAchievementIds?.length ?? 0) * 2;
-  return Math.max(5, fromSkills + fromAccount + fromWorldTier + fromInfinite + fromAchievements);
+  return Math.max(25, baseBandLp + fromAccount + fromWorldTier + fromInfinite + fromAchievements);
 }
 
 export function getPrestigeEligibility(
   character: CharacterState,
-  account: AccountState
+  account: AccountState,
+  registry: ContentRegistry = contentRegistry
 ): PrestigeEligibility {
   const totalSkillLevel = getCharacterTotalSkillLevel(character);
+  const summary = getCharacterSkillProgressSummary(character, registry);
   const accountLevel = account.accountLevel ?? 1;
   const smelteryCleared = character.completedQuestIds.includes(PRESTIGE_THRESHOLDS.requiredQuestId);
-  const projectedLegacyPoints = calculatePrestigeLegacyPoints(character, account);
+  const projectedLegacyPoints = calculatePrestigeLegacyPoints(character, account, registry);
+  const bandLabel = getPrestigeBandLabel(summary.averageSkillLevel);
 
   if (character.partyPaused) {
     return {
       eligible: false,
       totalSkillLevel,
+      averageSkillLevel: Number(summary.averageSkillLevel.toFixed(1)),
+      lowestSkillLevel: summary.lowestSkillLevel,
+      skillsAtMinCount: summary.skillsAtMinCount,
+      totalSkillsRequired: summary.totalSkillsRequired,
       accountLevel,
       smelteryCleared,
       projectedLegacyPoints,
+      bandLabel,
       reason: 'Cannot prestige while deployed in an active party.',
     };
   }
 
-  const meetsThreshold =
-    totalSkillLevel >= PRESTIGE_THRESHOLDS.minTotalSkillLevel ||
-    accountLevel >= PRESTIGE_THRESHOLDS.minAccountLevel ||
-    smelteryCleared;
+  const meetsAllSkills =
+    summary.totalSkillsRequired > 0 &&
+    summary.skillsAtMinCount >= summary.totalSkillsRequired &&
+    summary.lowestSkillLevel >= PRESTIGE_MIN_ALL_SKILLS_LEVEL;
 
   return {
-    eligible: meetsThreshold,
+    eligible: meetsAllSkills,
     totalSkillLevel,
+    averageSkillLevel: Number(summary.averageSkillLevel.toFixed(1)),
+    lowestSkillLevel: summary.lowestSkillLevel,
+    skillsAtMinCount: summary.skillsAtMinCount,
+    totalSkillsRequired: summary.totalSkillsRequired,
     accountLevel,
     smelteryCleared,
     projectedLegacyPoints,
-    reason: meetsThreshold
+    bandLabel,
+    reason: meetsAllSkills
       ? undefined
-      : `Requires Total Skill Lv ${PRESTIGE_THRESHOLDS.minTotalSkillLevel}, Account Lv ${PRESTIGE_THRESHOLDS.minAccountLevel}, or Sunken Smeltery cleared.`,
+      : `Requires ALL ${summary.totalSkillsRequired} skills at Lv ${PRESTIGE_MIN_ALL_SKILLS_LEVEL}+ (${summary.skillsAtMinCount}/${summary.totalSkillsRequired} ready; lowest Lv ${summary.lowestSkillLevel}).`,
   };
 }
 
-export function performPrestigeOnDraft(params: {
-  state: SaveState;
-  characterId: string;
-  registry?: ContentRegistry;
-  events: SimEvent[];
-}): { ok: boolean; legacyPointsEarned: number } {
-  const { state, characterId, events } = params;
-  const registry = params.registry ?? contentRegistry;
-  const char = state.characters[characterId];
-  if (!char) return { ok: false, legacyPointsEarned: 0 };
-
-  const eligibility = getPrestigeEligibility(char, state.account);
-  if (!eligibility.eligible) return { ok: false, legacyPointsEarned: 0 };
-
-  // Release any recruited party members if active in party combat
-  if (char.combatState?.partyMembers && char.combatState.partyMembers.length > 0) {
-    for (const pm of char.combatState.partyMembers) {
-      const mChar = state.characters[pm.characterId];
-      if (mChar) mChar.partyPaused = false;
-    }
-  }
-
-  const earnedLp = eligibility.projectedLegacyPoints;
-  state.account.legacyPoints = (state.account.legacyPoints ?? 0) + earnedLp;
-  char.prestigeCount = (char.prestigeCount ?? 0) + 1;
-
-  // Grant Account XP for completing a Prestige rebirth
-  grantAccountXpOnDraft(state, 100 + earnedLp * 10, events);
-
-  // Reset per-character state while preserving ALL account-wide records:
-  // Shared Bank, unlocks, achievements, Lore Codex, collections, masteryTracks (capped at skill level),
-  // currencies, Account Level, Legacy Points, Legacy Upgrades, World Tier, workshopStations.
+function resetSingleCharacterForAccountPrestige(
+  char: CharacterState,
+  state: SaveState,
+  legacyBonuses: LegacyUpgradeBonuses,
+  registry: ContentRegistry,
+  events: SimEvent[]
+): void {
   const allSkills = registry.skills.all();
   const resetSkills: CharacterState['skills'] = {};
   for (let i = 0; i < allSkills.length; i++) {
@@ -288,8 +344,9 @@ export function performPrestigeOnDraft(params: {
   char.skills = resetSkills;
   char.subclassId = undefined;
   char.classLevels = { [char.classId]: { level: 1, xp: 0 } };
-  char.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(char.classId);
-  char.resources = getDefaultResourcesForClass(char.classId);
+  char.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(char.classId, registry);
+  char.resources = getDefaultResourcesForClass(char.classId, registry);
+  char.combatAutoCastMode = 'manual';
 
   const raceBonusHp = char.raceId === 'dweorg' ? 15 : char.raceId === 'ironbound' ? 35 : 0;
   char.maxHp = 100 + raceBonusHp;
@@ -299,7 +356,6 @@ export function performPrestigeOnDraft(params: {
   char.equipment = {};
   char.toolBelt = {};
 
-  const legacyBonuses = getLegacyUpgradeBonuses(state.account);
   char.carriedGold = 50 + legacyBonuses.starterKitRank * 150;
   char.currentRegionId = 'oakhaven_reach';
   char.activeTask = {
@@ -332,7 +388,6 @@ export function performPrestigeOnDraft(params: {
   char.npcStanding = {};
   char.partyPaused = false;
 
-  // Apply upgraded starter kit items from Ancestral Armory (leg_starter_kit)
   if (legacyBonuses.starterKitRank > 0) {
     routeItemWithSpillover({
       state,
@@ -371,8 +426,49 @@ export function performPrestigeOnDraft(params: {
     }
   }
 
-  syncEarnedPassiveUnlocksInPlace(char, state.world, registry);
-  syncUnlockedWorldTiersInPlace(state);
+  syncEarnedPassiveUnlocksInPlace(char, state.world, registry, undefined, state.account);
+}
+
+export function performPrestigeOnDraft(params: {
+  state: SaveState;
+  characterId: string;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): { ok: boolean; legacyPointsEarned: number } {
+  const { state, characterId, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  const char = state.characters[characterId];
+  if (!char) return { ok: false, legacyPointsEarned: 0 };
+
+  const eligibility = getPrestigeEligibility(char, state.account, registry);
+  if (!eligibility.eligible) return { ok: false, legacyPointsEarned: 0 };
+
+  const earnedLp = eligibility.projectedLegacyPoints;
+  state.account.legacyPoints = (state.account.legacyPoints ?? 0) + earnedLp;
+  recordPrestigeStatInPlace(state.account);
+
+  // Increment prestige count on the triggering character (and keep account meta prestige synced)
+  char.prestigeCount = (char.prestigeCount ?? 0) + 1;
+
+  // Grant Account XP for completing an Account-Wide Prestige rebirth
+  grantAccountXpOnDraft(state, 150 + earnedLp * 8, events);
+
+  // Account-Wide Economic Reset (anti-exploit): clear Shared Bank, Overflow Stash & Bank Gold
+  // while preserving permanent meta progression: Legacy Points/Upgrades, Workshop Stations,
+  // Masteries, Lore Codex, Achievements, Unlocked Classes, World Tiers, Resonance/Relic Shards, Stats.
+  state.sharedBank.items = [];
+  state.overflowStash = [];
+  state.account.currencies.gold = 0;
+
+  const legacyBonuses = getLegacyUpgradeBonuses(state.account);
+
+  // Reset ALL characters on the account
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    resetSingleCharacterForAccountPrestige(ch, state, legacyBonuses, registry, events);
+  }
+
+  syncUnlockedWorldTiersInPlace(state, registry);
 
   events.push({
     type: 'PRESTIGE_COMPLETED',
@@ -386,52 +482,190 @@ export function performPrestigeOnDraft(params: {
 }
 
 // ---------------------------------------------------------------------------
-// 4. World Tiers
+// 4. World Tiers (WT 1-10)
 // ---------------------------------------------------------------------------
 
 export function getWorldTierDef(tier: number): WorldTierDef {
   const safeTier = Math.max(1, Math.floor(tier || 1));
   const found = WORLD_TIERS.find((w) => w.tier === safeTier);
   if (found) return found;
-  // Endless WT scaling beyond WT 5
   const last = WORLD_TIERS[WORLD_TIERS.length - 1];
   const extra = safeTier - last.tier;
   return {
     tier: safeTier,
     name: `WT ${safeTier} — Mythic Frontier`,
-    unlockRequirementLabel: `Account Lv ${35 + extra * 15} OR ${3 + extra} Prestiges`,
-    minAccountLevel: 35 + extra * 15,
-    minPrestigeCount: 3 + extra,
-    minInfiniteFloor: 25 + extra * 10,
-    enemyHpMult: Number((last.enemyHpMult * Math.pow(1.55, extra)).toFixed(2)),
-    enemyDmgMult: Number((last.enemyDmgMult * Math.pow(1.32, extra)).toFixed(2)),
-    xpMult: Number((last.xpMult + extra * 0.8).toFixed(2)),
-    currencyMult: Number((last.currencyMult + extra * 1.4).toFixed(2)),
+    unlockRequirementLabel: `Account Lv ${100 + extra * 15} · ${8 + extra * 2} Prestiges`,
+    minAccountLevel: 100 + extra * 15,
+    minPrestigeCount: 8 + extra * 2,
+    minInfiniteFloor: 120 + extra * 25,
+    minAverageSkillLevel: Math.min(500, 430 + extra * 20),
+    minFrontierRing: 12 + extra * 3,
+    requireAllGates: true,
+    enemyHpMult: Number((last.enemyHpMult * Math.pow(1.45, extra)).toFixed(2)),
+    enemyDmgMult: Number((last.enemyDmgMult * Math.pow(1.28, extra)).toFixed(2)),
+    enemyResistBonus: Math.min(75, last.enemyResistBonus + extra * 4),
+    xpMult: Number((last.xpMult + extra * 2.0).toFixed(2)),
+    currencyMult: Number((last.currencyMult + extra * 3.5).toFixed(2)),
     lootTierBoost: last.lootTierBoost + extra,
     maxMaterialTier: 12,
-    deathSeverityStep: 2,
+    deathSeverityStep: 3,
   };
 }
 
-export function syncUnlockedWorldTiersInPlace(state: SaveState): number {
+export interface WorldTierAccountSnapshot {
+  accountLevel: number;
+  maxPrestige: number;
+  deepestInfiniteFloor: number;
+  bestAverageSkillLevel: number;
+  deepestFrontierRing: number;
+  bestGearPower: number;
+  anySmelteryCleared: boolean;
+  killCounts: Record<string, number>;
+}
+
+function computeCharacterGearPower(
+  ch: CharacterState,
+  registry: ContentRegistry
+): number {
+  let power = 0;
+  for (const inst of Object.values(ch.equipment)) {
+    if (!inst) continue;
+    const def = registry.items.get(inst.itemId);
+    if (!def?.baseStats) continue;
+    const mult = registry.itemTiers.get(inst.tier)?.statMult ?? 1;
+    const upgMult = 1 + (inst.upgradeLevel ?? 0) * 0.08;
+    const s = def.baseStats;
+    power +=
+      ((s.attack ?? 0) * 2 +
+        (s.strength ?? 0) * 2 +
+        (s.magicPower ?? 0) * 2 +
+        (s.armor ?? 0) * 1.5 +
+        (s.defense ?? 0) * 1.5 +
+        (s.maxHp ?? 0) * 0.5 +
+        (s.critChancePct ?? 0) * 2) *
+      mult *
+      upgMult;
+  }
+  return Math.round(power);
+}
+
+export function getWorldTierAccountSnapshot(
+  state: SaveState,
+  registry: ContentRegistry = contentRegistry
+): WorldTierAccountSnapshot {
   const account = state.account;
-  let maxPrestige = 0;
+  let maxPrestige = account.stats?.totalPrestiges ?? 0;
   let anySmelteryCleared = Boolean(state.world.storyFlags?.sunken_smeltery_cleared);
+  let bestAverageSkillLevel = 1;
+  let bestGearPower = 0;
+
   for (const ch of Object.values(state.characters)) {
     if (!ch) continue;
     if ((ch.prestigeCount ?? 0) > maxPrestige) maxPrestige = ch.prestigeCount ?? 0;
     if (ch.completedQuestIds.includes('quest_sunken_smeltery')) anySmelteryCleared = true;
+
+    const summary = getCharacterSkillProgressSummary(ch, registry);
+    if (summary.averageSkillLevel > bestAverageSkillLevel) {
+      bestAverageSkillLevel = summary.averageSkillLevel;
+    }
+
+    const gearPower = computeCharacterGearPower(ch, registry);
+    if (gearPower > bestGearPower) bestGearPower = gearPower;
   }
+
+  let deepestFrontierRing = 0;
+  for (const reg of Object.values(state.world.generatedFrontierRegions ?? {})) {
+    const ring = reg?.frontierMeta?.ringDepth;
+    if (typeof ring === 'number' && ring > deepestFrontierRing) {
+      deepestFrontierRing = ring;
+    }
+  }
+
+  return {
+    accountLevel: account.accountLevel ?? 1,
+    maxPrestige,
+    deepestInfiniteFloor: account.deepestInfiniteDungeonFloor ?? 0,
+    bestAverageSkillLevel: Number(bestAverageSkillLevel.toFixed(1)),
+    deepestFrontierRing,
+    bestGearPower,
+    anySmelteryCleared,
+    killCounts: account.codex?.killCounts ?? {},
+  };
+}
+
+export function evaluateWorldTierUnlock(
+  wt: WorldTierDef,
+  snap: WorldTierAccountSnapshot
+): { unlocked: boolean; checks: { label: string; met: boolean }[] } {
+  if (wt.tier <= 1) return { unlocked: true, checks: [] };
+
+  const checks: { label: string; met: boolean }[] = [
+    {
+      label: `Account Lv ${snap.accountLevel}/${wt.minAccountLevel}`,
+      met: snap.accountLevel >= wt.minAccountLevel,
+    },
+    {
+      label: `Prestiges ${snap.maxPrestige}/${wt.minPrestigeCount}`,
+      met: snap.maxPrestige >= wt.minPrestigeCount,
+    },
+    {
+      label: `Inf. Floor ${snap.deepestInfiniteFloor}/${wt.minInfiniteFloor}`,
+      met: snap.deepestInfiniteFloor >= wt.minInfiniteFloor,
+    },
+  ];
+
+  if (wt.minAverageSkillLevel !== undefined) {
+    checks.push({
+      label: `Avg Skill Lv ${snap.bestAverageSkillLevel}/${wt.minAverageSkillLevel}`,
+      met: snap.bestAverageSkillLevel >= wt.minAverageSkillLevel,
+    });
+  }
+  if (wt.minFrontierRing !== undefined) {
+    checks.push({
+      label: `Frontier Ring ${snap.deepestFrontierRing}/${wt.minFrontierRing}`,
+      met: snap.deepestFrontierRing >= wt.minFrontierRing,
+    });
+  }
+  if (wt.minGearPower !== undefined) {
+    checks.push({
+      label: `Gear Power ${snap.bestGearPower}/${wt.minGearPower}`,
+      met: snap.bestGearPower >= wt.minGearPower,
+    });
+  }
+  if (wt.requiredBossIds && wt.requiredBossIds.length > 0) {
+    const defeatedAll = wt.requiredBossIds.every((id) => (snap.killCounts[id] ?? 0) > 0);
+    checks.push({
+      label: `Bosses Cleared (${wt.requiredBossIds.filter((id) => (snap.killCounts[id] ?? 0) > 0).length}/${wt.requiredBossIds.length})`,
+      met: defeatedAll,
+    });
+  }
+
+  if (wt.requireAllGates) {
+    return {
+      unlocked: checks.every((c) => c.met),
+      checks,
+    };
+  }
+
+  const unlocked =
+    checks.some((c) => c.met) || (wt.tier === 2 && snap.anySmelteryCleared);
+  return { unlocked, checks };
+}
+
+export function syncUnlockedWorldTiersInPlace(
+  state: SaveState,
+  registry: ContentRegistry = contentRegistry
+): number {
+  const account = state.account;
+  const snap = getWorldTierAccountSnapshot(state, registry);
 
   let highest = Math.max(1, account.highestWorldTierUnlocked ?? 1);
   for (const wt of WORLD_TIERS) {
     if (wt.tier <= highest) continue;
-    const unlocked =
-      account.accountLevel >= wt.minAccountLevel ||
-      maxPrestige >= wt.minPrestigeCount ||
-      (account.deepestInfiniteDungeonFloor ?? 0) >= wt.minInfiniteFloor ||
-      (wt.tier === 2 && anySmelteryCleared);
-    if (unlocked) {
+    // Sequential gate for WT 6-10: must have unlocked WT (tier - 1) first
+    if (wt.requireAllGates && wt.tier > highest + 1) continue;
+    const evalRes = evaluateWorldTierUnlock(wt, snap);
+    if (evalRes.unlocked) {
       highest = wt.tier;
     }
   }

@@ -21,10 +21,13 @@ import {
   getInfiniteDungeonFloorConfig,
 } from '../sim/combat';
 import {
+  PRESTIGE_MIN_ALL_SKILLS_LEVEL,
+  evaluateWorldTierUnlock,
   getAccountLevelBonuses,
   getAurelianCalendarDate,
   getLegacyUpgradeCost,
   getPrestigeEligibility,
+  getWorldTierAccountSnapshot,
   getWorldTierDef,
   xpForAccountLevel,
 } from '../sim/endgame';
@@ -75,7 +78,11 @@ export function EndgameView({
   const accBonuses = getAccountLevelBonuses(account.accountLevel);
   const accNextXp = xpForAccountLevel(account.accountLevel);
   const accXpPct = Math.min(100, Math.round(((account.accountXp ?? 0) / Math.max(1, accNextXp)) * 100));
-  const eligibility = getPrestigeEligibility(activeChar, account);
+  const eligibility = getPrestigeEligibility(activeChar, account, contentRegistry);
+  const wtSnapshot = useMemo(
+    () => getWorldTierAccountSnapshot(saveState, contentRegistry),
+    [saveState]
+  );
   const activeWt = getWorldTierDef(account.activeWorldTier);
   const aurelianDate = getAurelianCalendarDate(saveState.world.inWorldDay);
   const activeEventIds = account.eventState?.activeEventIds ?? [];
@@ -183,38 +190,82 @@ export function EndgameView({
               <div>
                 <h3 className="font-display text-sm font-bold flex items-center gap-2">
                   <RotateCcw className="h-4 w-4 text-[var(--accent-gold)]" />
-                  Prestige / Rebirth ({activeChar.name} · Rebirths: {activeChar.prestigeCount})
+                  Account-Wide Prestige / Rebirth (Account Rebirths:{' '}
+                  {Math.max(activeChar.prestigeCount, account.stats?.totalPrestiges ?? 0)})
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Voluntary rebirth resets this character&apos;s levels, inventory, gear, and quests while keeping all Shared Bank, Masteries, Stations, Unlocks, Currencies, and Legacy Upgrades.
+                  Requires ALL {eligibility.totalSkillsRequired} skills at Lv{' '}
+                  {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+. Resets ALL characters, Shared Bank, Overflow
+                  Stash &amp; Gold for massive Legacy Point rewards scaling steeply from Lv 100 to
+                  Lv 500.
                 </p>
               </div>
               <div className="text-right font-mono-num">
-                <div className="text-[11px] text-[var(--text-secondary)]">Projected Reward</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {eligibility.bandLabel}
+                </div>
                 <div className="text-sm font-bold text-amber-300">
                   +{eligibility.projectedLegacyPoints} Legacy Points
                 </div>
               </div>
             </div>
 
+            {/* Skill Readiness Progress Bar */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold">
+                  Awakening Gate: All Skills Lv {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+
+                </span>
+                <span className="font-mono-num text-[var(--accent-gold)]">
+                  {eligibility.skillsAtMinCount} / {eligibility.totalSkillsRequired} Ready · Avg Lv{' '}
+                  {eligibility.averageSkillLevel} · Lowest Lv {eligibility.lowestSkillLevel}
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-black/30 overflow-hidden">
+                <div
+                  className="h-full bg-[var(--accent-gold)] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (eligibility.skillsAtMinCount /
+                          Math.max(1, eligibility.totalSkillsRequired)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] font-mono-num">
+                Steep LP Bands: Lv 100 (~25+ LP) · Lv 200 (~120+ LP) · Lv 300 (~350+ LP) · Lv 400
+                (~800+ LP) · Lv 500 (~1,800+ LP)
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-3 space-y-1">
-                <div className="font-semibold text-red-300">Resets (Per Character)</div>
+              <div className="rounded-xl border border-red-500/35 bg-red-500/8 p-3 space-y-1">
+                <div className="font-semibold text-red-300">
+                  Resets (Account-Wide: All Characters + Bank)
+                </div>
                 <div className="text-[var(--text-secondary)]">
-                  Skill &amp; Class levels, carried inventory, equipped gear &amp; tools, active/passive tasks, character quests, and character faction rep.
+                  ALL {allChars.length} character(s)&apos; skill &amp; class levels, carried
+                  inventories, equipped gear, tools, quests, faction rep, Shared Account Bank,
+                  Overflow Stash, and Gold.
                 </div>
               </div>
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1">
-                <div className="font-semibold text-emerald-300">Persists (Account-Wide)</div>
+                <div className="font-semibold text-emerald-300">Persists Permanently</div>
                 <div className="text-[var(--text-secondary)]">
-                  Shared Account Bank, Workshop Stations, Masteries (capped to current skill level), Lore Codex, Achievements, Currencies, Account Level, World Tier, and Legacy Upgrades.
+                  Legacy Points &amp; Legacy Upgrades, Account Level, Workshop Stations, Unlocked
+                  Classes, Masteries, Lore Codex, Achievements, World Tiers, Resonance/Relic Shards,
+                  and Statistics.
                 </div>
               </div>
             </div>
 
             {!eligibility.eligible && eligibility.reason && (
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                Status: {eligibility.reason} (Current Total Skill Lv {eligibility.totalSkillLevel}, Account Lv {eligibility.accountLevel})
+                Status: {eligibility.reason}
               </div>
             )}
 
@@ -226,7 +277,7 @@ export function EndgameView({
                   onClick={() => setConfirmPrestige(true)}
                   className="min-h-[42px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  Prestige {activeChar.name} (+{eligibility.projectedLegacyPoints} LP)
+                  Account-Wide Prestige (+{eligibility.projectedLegacyPoints} LP)
                 </button>
               ) : (
                 <>
@@ -238,7 +289,8 @@ export function EndgameView({
                     }}
                     className="min-h-[42px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
                   >
-                    Confirm Voluntary Rebirth (+{eligibility.projectedLegacyPoints} LP)
+                    Confirm Full Account Rebirth — Wipes All Characters &amp; Bank (+
+                    {eligibility.projectedLegacyPoints} LP)
                   </button>
                   <button
                     type="button"
@@ -293,46 +345,80 @@ export function EndgameView({
         </div>
       )}
 
-      {/* 2. WORLD TIERS */}
+      {/* 2. WORLD TIERS 1-10 */}
       {subTab === 'world_tier' && (
         <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
           <div>
             <h3 className="font-display text-sm font-bold">
-              Account-Wide World Tier Selector (Unlocked up to WT {account.highestWorldTierUnlocked})
+              Account-Wide World Tiers 1–10 (Unlocked up to WT {account.highestWorldTierUnlocked})
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
-              Higher World Tiers amplify enemy HP, damage, XP, currency drops, loot tier ceilings, material tier unlocks, and death severity.
+              WT 1–5 scale core progression. WT 6–10 unleash brutal endgame resistance, HP, damage,
+              and death severity gated behind multi-criteria prestige, infinite floor, skill, and
+              frontier mastery.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {WORLD_TIERS.map((wt) => {
               const unlocked = wt.tier <= account.highestWorldTierUnlocked;
               const isSelected = wt.tier === account.activeWorldTier;
+              const evalGate = evaluateWorldTierUnlock(wt, wtSnapshot);
               return (
                 <div
                   key={wt.tier}
-                  className={`rounded-xl border p-3.5 space-y-2 ${
+                  className={`rounded-xl border p-3.5 space-y-2.5 flex flex-col justify-between ${
                     isSelected
                       ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                      : wt.tier >= 6
+                        ? 'border-red-500/35 bg-[var(--bg-elevated)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-sm font-bold">{wt.name}</span>
-                    <span className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                      {isSelected ? 'ACTIVE' : unlocked ? 'UNLOCKED' : 'LOCKED'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 text-[11px] font-mono-num text-[var(--text-secondary)]">
-                    <span>Enemy HP: {wt.enemyHpMult}x</span>
-                    <span>Enemy Dmg: {wt.enemyDmgMult}x</span>
-                    <span>XP Mult: {wt.xpMult}x</span>
-                    <span>Currency: {wt.currencyMult}x</span>
-                    <span>Loot Boost: +{wt.lootTierBoost} tier</span>
-                    <span>Death Step: +{wt.deathSeverityStep}</span>
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    Unlock: {wt.unlockRequirementLabel}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-bold">{wt.name}</span>
+                      <span
+                        className={`text-[10px] font-mono-num px-2 py-0.5 rounded border ${
+                          isSelected
+                            ? 'border-[var(--accent-gold)]/60 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                            : unlocked
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {isSelected ? 'ACTIVE' : unlocked ? 'UNLOCKED' : 'LOCKED'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 text-[11px] font-mono-num text-[var(--text-secondary)]">
+                      <span>Enemy HP: {wt.enemyHpMult}x</span>
+                      <span>Enemy Dmg: {wt.enemyDmgMult}x</span>
+                      <span>Enemy Resist: +{wt.enemyResistBonus}%</span>
+                      <span>XP Mult: {wt.xpMult}x</span>
+                      <span>Currency: {wt.currencyMult}x</span>
+                      <span>
+                        Loot: +{wt.lootTierBoost} · Death +{wt.deathSeverityStep}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {wt.requireAllGates ? 'All Gates Required' : 'Unlock Any'}:{' '}
+                      {wt.unlockRequirementLabel}
+                    </div>
+                    {!unlocked && evalGate.checks.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {evalGate.checks.map((chk) => (
+                          <span
+                            key={chk.label}
+                            className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded border ${
+                              chk.met
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {chk.met ? '✓' : '·'} {chk.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"

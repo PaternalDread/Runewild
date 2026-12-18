@@ -57,6 +57,7 @@ import {
   hasCombinedInputs,
 } from './skills';
 import { createInitialCharacter } from './stateFactory';
+import { recordGoldStatInPlace, recordSalvageStatInPlace } from './stats';
 import { applyXpGainInPlace } from './xp';
 import {
   CANONICAL_EQUIP_SLOTS,
@@ -263,8 +264,14 @@ export function checkEquipEligibility(
     }
   }
 
-  // Racial armor restrictions (e.g., Lumen Small Stature cannot equip Heavy Armor)
+  const isShieldOrWeapon =
+    itemDef.weaponClass === 'shield' ||
+    itemDef.equipSlot === 'main_hand' ||
+    itemDef.equipSlot === 'off_hand';
+
+  // Racial armor restrictions (e.g., Lumen Small Stature cannot equip Heavy Armor — never applies to shields/weapons)
   if (
+    !isShieldOrWeapon &&
     itemDef.armorWeight === 'heavy' &&
     getRacialRuleValue(character, 'small_stature', 'disallowHeavyArmor', registry) > 0
   ) {
@@ -277,7 +284,11 @@ export function checkEquipEligibility(
   // Evaluate ClassDef weapon/armor rules automatically
   const classDef = registry.classes.get(character.classId);
   if (classDef) {
-    if (itemDef.weaponClass === 'shield' && !classDef.allowShield) {
+    if (
+      (itemDef.weaponClass === 'shield' ||
+        (itemDef.equipSlot === 'off_hand' && itemDef.tags.includes('shield'))) &&
+      !classDef.allowShield
+    ) {
       return { canEquip: false, reason: `${character.classId} cannot wield shields.` };
     }
     if (itemDef.weaponClass && itemDef.weaponClass !== 'shield') {
@@ -293,7 +304,11 @@ export function checkEquipEligibility(
         };
       }
     }
-    if (itemDef.armorWeight && !classDef.allowedArmorWeights.includes(itemDef.armorWeight)) {
+    if (
+      !isShieldOrWeapon &&
+      itemDef.armorWeight &&
+      !classDef.allowedArmorWeights.includes(itemDef.armorWeight)
+    ) {
       return {
         canEquip: false,
         reason: `${character.classId} cannot wear ${itemDef.armorWeight} armor.`,
@@ -319,9 +334,9 @@ export function checkEquipEligibility(
   return { canEquip: true };
 }
 
-const WEAPON_CLASS_ALIASES: Record<string, string[]> = {
-  sword: ['blades'],
-  blades: ['sword', 'daggers'],
+export const WEAPON_CLASS_ALIASES: Record<string, string[]> = {
+  sword: ['blades', 'two_handed'],
+  blades: ['sword', 'daggers', 'two_handed'],
   dagger: ['daggers', 'blades'],
   daggers: ['blades'],
   bow: ['bows'],
@@ -329,14 +344,29 @@ const WEAPON_CLASS_ALIASES: Record<string, string[]> = {
   wand: ['wands', 'focus'],
   wands: ['focus'],
   focus: ['wands', 'staves'],
-  hammer: ['blunt', 'hammers'],
-  hammers: ['blunt'],
-  blunt: ['hammers'],
-  axe: ['axes'],
+  hammer: ['blunt', 'hammers', 'two_handed'],
+  hammers: ['blunt', 'two_handed'],
+  blunt: ['hammers', 'two_handed'],
+  axe: ['axes', 'two_handed'],
+  axes: ['axe', 'two_handed'],
   staff: ['staves'],
+  staves: ['staff', 'focus'],
   crossbow: ['crossbows'],
-  polearm: ['polearms'],
+  crossbows: ['crossbow'],
+  polearm: ['polearms', 'two_handed'],
+  polearms: ['polearm', 'spear', 'two_handed'],
+  spear: ['polearms'],
+  scythe: ['scythes', 'two_handed'],
+  scythes: ['scythe', 'two_handed'],
   totem: ['totems'],
+  totems: ['totem', 'focus'],
+  instrument: ['instruments'],
+  instruments: ['instrument'],
+  wrench: ['wrenches'],
+  wrenches: ['wrench'],
+  throwing: ['daggers'],
+  unarmed: ['knuckles'],
+  knuckles: ['unarmed'],
 };
 
 function normalizeWeaponClass(wc: string): string[] {
@@ -758,7 +788,7 @@ export function salvageEquippedItemOnDraft(params: {
 
   const incomingSpecs: IncomingItemSpec[] = preview.returnedItems.map((ret) => ({
     itemId: ret.itemId,
-    tier: 'common',
+    tier: inst.tier,
     quantity: ret.quantity,
   }));
   if (!canFitItemsInContainer(character.inventory, incomingSpecs, BASE_INVENTORY_SLOTS, registry)) {
@@ -777,7 +807,7 @@ export function salvageEquippedItemOnDraft(params: {
   for (const ret of preview.returnedItems) {
     addItemToContainerWithCap({
       items: character.inventory,
-      spec: { itemId: ret.itemId, tier: 'common', quantity: ret.quantity },
+      spec: { itemId: ret.itemId, tier: inst.tier, quantity: ret.quantity },
       maxSlots: BASE_INVENTORY_SLOTS,
       account,
       idPrefix: 'inst',
@@ -785,6 +815,8 @@ export function salvageEquippedItemOnDraft(params: {
     });
     totalReturned.push({ itemId: ret.itemId, quantity: ret.quantity });
   }
+
+  recordSalvageStatInPlace(account, character, 1);
 
   const skillDef = registry.skills.get(preview.skillId);
   if (skillDef && preview.xpGained > 0) {
@@ -1225,6 +1257,7 @@ export function shopBuyOnDraft(params: {
   }
 
   character.carriedGold -= totalCost;
+  recordGoldStatInPlace(state.account, character, -totalCost);
   addItemToContainerWithCap({
     items: character.inventory,
     spec: buySpec,
@@ -1283,6 +1316,7 @@ export function shopSellOnDraft(params: {
   } else {
     character.carriedGold += totalGold;
   }
+  recordGoldStatInPlace(state.account, character, totalGold);
 
   events.push({
     type: 'SHOP_TRADED',
@@ -1622,12 +1656,14 @@ export function unlockClassOnDraft(params: {
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
-  const { state, character, classId, useGold, registry, events } = params;
+  const { state, character, classId, registry, events } = params;
   const classDef = registry.classes.get(classId);
   if (!classDef) return false;
   if (state.account.unlockedClassIds.includes(classId)) return false;
 
-  const earned = isClassEarnedByProgression(classDef, character, state.world);
+  const earned =
+    isClassEarnedByProgression(classDef, character, state.world) ||
+    Boolean(state.settings.devCheats?.ignoreRequirements);
   if (earned) {
     state.account.unlockedClassIds.push(classId);
     events.push({
@@ -1636,21 +1672,6 @@ export function unlockClassOnDraft(params: {
       classId,
       viaGold: false,
       goldSpent: 0,
-    });
-    return true;
-  }
-
-  if (useGold !== false && classDef.goldUnlockCost && classDef.goldUnlockCost > 0) {
-    if (!spendGoldFromCarriedThenBank(character, state, classDef.goldUnlockCost)) {
-      return false;
-    }
-    state.account.unlockedClassIds.push(classId);
-    events.push({
-      type: 'CLASS_UNLOCKED',
-      characterId: character.id,
-      classId,
-      viaGold: true,
-      goldSpent: classDef.goldUnlockCost,
     });
     return true;
   }
@@ -1764,6 +1785,7 @@ export function claimOverflowItemOnDraft(params: {
   character: CharacterState;
   instanceId: string;
   destination: 'inventory' | 'bank';
+  quantity?: number;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
@@ -1772,6 +1794,10 @@ export function claimOverflowItemOnDraft(params: {
   if (idx < 0) return false;
 
   const inst = state.overflowStash[idx];
+  const claimQty =
+    params.quantity !== undefined && params.quantity > 0
+      ? Math.min(inst.quantity, Math.floor(params.quantity))
+      : inst.quantity;
   const targetList = destination === 'bank' ? state.sharedBank.items : character.inventory;
   const maxSlots = destination === 'bank' ? state.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
   const idPrefix = destination === 'bank' ? 'bank' : 'inst';
@@ -1781,7 +1807,7 @@ export function claimOverflowItemOnDraft(params: {
     spec: {
       itemId: inst.itemId,
       tier: inst.tier,
-      quantity: inst.quantity,
+      quantity: claimQty,
       durability: inst.durability,
       maxDurability: inst.maxDurability,
       enchantmentIds: inst.enchantmentIds,
@@ -1807,10 +1833,11 @@ export function claimOverflowItemOnDraft(params: {
     return false;
   }
 
-  if (res.remainderQty <= 0) {
+  const remainingInOverflow = inst.quantity - res.addedQty;
+  if (remainingInOverflow <= 0) {
     state.overflowStash.splice(idx, 1);
   } else {
-    inst.quantity = res.remainderQty;
+    inst.quantity = remainingInOverflow;
   }
   if (state.overflowStash.length === 0) {
     state.account.needsOverflowResolutionModal = false;
@@ -1878,7 +1905,7 @@ export function shopSellBulkOnDraft(params: {
   state: SaveState;
   character: CharacterState;
   shopId: ContentId;
-  source: 'inventory' | 'bank';
+  source: 'inventory' | 'bank' | 'overflow';
   filter: BulkActionFilter;
   sendProceedsToBank: boolean;
   registry: ContentRegistry;
@@ -1888,7 +1915,12 @@ export function shopSellBulkOnDraft(params: {
   const shop = registry.shops.get(shopId);
   if (!shop) return false;
 
-  const sourceList = source === 'bank' ? state.sharedBank.items : character.inventory;
+  const sourceList =
+    source === 'bank'
+      ? state.sharedBank.items
+      : source === 'overflow'
+        ? state.overflowStash
+        : character.inventory;
   const preview = previewBulkSell({
     items: sourceList,
     filter,
@@ -1905,6 +1937,9 @@ export function shopSellBulkOnDraft(params: {
       sourceList.splice(i, 1);
     }
   }
+  if (source === 'overflow' && state.overflowStash.length === 0) {
+    state.account.needsOverflowResolutionModal = false;
+  }
 
   const toVault = sendProceedsToBank || source === 'bank';
   if (toVault) {
@@ -1912,10 +1947,11 @@ export function shopSellBulkOnDraft(params: {
   } else {
     character.carriedGold += preview.grandTotalGold;
   }
+  recordGoldStatInPlace(state.account, character, preview.grandTotalGold);
 
   events.push({
     type: 'BULK_SOLD',
-    source,
+    source: source === 'bank' ? 'bank' : 'inventory',
     shopId,
     itemCount: preview.totalItemCount,
     stackCount: preview.totalStackCount,
@@ -1928,14 +1964,24 @@ export function shopSellBulkOnDraft(params: {
 export function bulkSalvageOnDraft(params: {
   state: SaveState;
   character: CharacterState;
-  source: 'inventory' | 'bank';
+  source: 'inventory' | 'bank' | 'overflow';
   filter: BulkActionFilter;
   registry: ContentRegistry;
   events: SimEvent[];
 }): boolean {
   const { state, character, source, filter, registry, events } = params;
-  const sourceList = source === 'bank' ? state.sharedBank.items : character.inventory;
-  const maxSlots = source === 'bank' ? state.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
+  const sourceList =
+    source === 'bank'
+      ? state.sharedBank.items
+      : source === 'overflow'
+        ? state.overflowStash
+        : character.inventory;
+  const maxSlots =
+    source === 'bank'
+      ? state.sharedBank.maxSlots
+      : source === 'overflow'
+        ? Number.MAX_SAFE_INTEGER
+        : BASE_INVENTORY_SLOTS;
 
   const preview = previewBulkSalvage({
     items: sourceList,
@@ -1978,15 +2024,30 @@ export function bulkSalvageOnDraft(params: {
   let returnedCount = 0;
   for (const ret of preview.returnedTotals) {
     returnedCount += ret.quantity;
-    addItemToContainerWithCap({
-      items: sourceList,
-      spec: { itemId: ret.itemId, tier: 'common', quantity: ret.quantity },
-      maxSlots,
-      account: state.account,
-      idPrefix: source === 'bank' ? 'bank' : 'inst',
-      registry,
-    });
+    if (source === 'overflow') {
+      routeItemWithSpillover({
+        state,
+        character,
+        spec: { itemId: ret.itemId, tier: ret.tier, quantity: ret.quantity },
+        source: 'salvage',
+        registry,
+        events,
+      });
+    } else {
+      addItemToContainerWithCap({
+        items: sourceList,
+        spec: { itemId: ret.itemId, tier: ret.tier, quantity: ret.quantity },
+        maxSlots,
+        account: state.account,
+        idPrefix: source === 'bank' ? 'bank' : 'inst',
+        registry,
+      });
+    }
   }
+  if (source === 'overflow' && state.overflowStash.length === 0) {
+    state.account.needsOverflowResolutionModal = false;
+  }
+  recordSalvageStatInPlace(state.account, character, preview.totalItemCount);
 
   for (const [skillId, xp] of xpBySkill.entries()) {
     const skillDef = registry.skills.get(skillId);
@@ -2011,7 +2072,7 @@ export function bulkSalvageOnDraft(params: {
 
   events.push({
     type: 'BULK_SALVAGED',
-    source,
+    source: source === 'bank' ? 'bank' : 'inventory',
     itemCount: preview.totalItemCount,
     stackCount: preview.totalStackCount,
     xpGained: preview.totalXp,

@@ -24,6 +24,7 @@ import {
   findEquippedTool,
   getMilestoneQsBonus,
   getStationQsBonus,
+  getStationSpeedBonusPct,
   getTierRank,
   rollCraftedItemTier,
 } from './itemTiers';
@@ -36,6 +37,7 @@ import {
   consumeCombinedInputs,
   hasCombinedInputs,
 } from './skills';
+import { recordSalvageStatInPlace } from './stats';
 import { applyXpGainInPlace, getEffectiveMasteryLevel } from './xp';
 import { hasRecipeCurrencyCosts } from './endgame';
 
@@ -217,15 +219,20 @@ export function createRecipeSnapshot(params: {
   character: CharacterState;
   account: AccountState;
   avgInputTierRank: number;
+  minInputTierRank?: number;
+  maxInputTierRank?: number;
   registry?: ContentRegistry;
 }): ActionSnapshot {
   const reg = params.registry ?? contentRegistry;
-  const { recipe, character, account, avgInputTierRank } = params;
+  const { recipe, character, account, avgInputTierRank, minInputTierRank, maxInputTierRank } = params;
   const masteryId = recipe.masteryId ?? `mast_${recipe.id}`;
   const toolType = recipe.toolReq?.toolType ?? getDefaultToolTypeForSkill(recipe.skillId);
   const equippedTool = toolType ? findEquippedTool(character, toolType, reg) : null;
   const stationTier = recipe.stationReq
     ? account.workshopStations[recipe.stationReq.stationId] ?? 0
+    : 0;
+  const stationSpeedBonusPct = recipe.stationReq
+    ? getStationSpeedBonusPct(recipe.stationReq.stationId, stationTier, reg)
     : 0;
   const skillDef = reg.skills.get(recipe.skillId);
 
@@ -235,7 +242,10 @@ export function createRecipeSnapshot(params: {
     { skillId: recipe.skillId, masteryId, toolType },
     reg
   );
-  const durationTicks = computeEffectiveDurationTicks(recipe.durationTicks, bonuses.speedPct);
+  const durationTicks = computeEffectiveDurationTicks(
+    recipe.durationTicks,
+    bonuses.speedPct + stationSpeedBonusPct
+  );
 
   return {
     actionId: recipe.id,
@@ -267,6 +277,8 @@ export function createRecipeSnapshot(params: {
       : 0,
     stationTierSnapshot: stationTier,
     avgInputTierRank,
+    minInputTierRank,
+    maxInputTierRank,
     mechanicType: recipe.mechanicType ?? skillDef?.mechanicType,
     mechanicParams: recipe.mechanicParams ?? skillDef?.mechanicParams,
   };
@@ -571,7 +583,7 @@ export function salvageItemOnDraft(params: {
     .filter((entry) => entry.quantity > 0);
   const incomingSpecs: IncomingItemSpec[] = preview.returnedItems.map((ret) => ({
     itemId: ret.itemId,
-    tier: 'common',
+    tier: inst.tier,
     quantity: ret.quantity * qtyToSalvage,
   }));
   if (!canFitItemsInContainer(simulatedInv, incomingSpecs, BASE_INVENTORY_SLOTS, registry)) {
@@ -594,7 +606,7 @@ export function salvageItemOnDraft(params: {
     const amount = ret.quantity * qtyToSalvage;
     addItemToContainerWithCap({
       items: character.inventory,
-      spec: { itemId: ret.itemId, tier: 'common', quantity: amount },
+      spec: { itemId: ret.itemId, tier: inst.tier, quantity: amount },
       maxSlots: BASE_INVENTORY_SLOTS,
       account,
       idPrefix: 'inst',
@@ -602,6 +614,8 @@ export function salvageItemOnDraft(params: {
     });
     totalReturned.push({ itemId: ret.itemId, quantity: amount });
   }
+
+  recordSalvageStatInPlace(account, character, qtyToSalvage);
 
   const totalXp = preview.xpGained * qtyToSalvage;
   const skillDef = registry.skills.get(preview.skillId);

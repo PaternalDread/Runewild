@@ -30,15 +30,43 @@ function makeStation(spec: {
     nameKey,
     imageKey: spec.imageKey,
     tiers: [
-      { tier: 1, nameKey: t1Key, buildCost: spec.t1Cost, goldCost: spec.t1Gold, qsBonus: 0.25 },
-      { tier: 2, nameKey: t2Key, buildCost: spec.t2Cost, goldCost: spec.t2Gold, qsBonus: 0.55 },
-      { tier: 3, nameKey: t3Key, buildCost: spec.t3Cost, goldCost: spec.t3Gold, qsBonus: 0.9 },
+      {
+        tier: 1,
+        nameKey: t1Key,
+        buildCost: spec.t1Cost,
+        goldCost: spec.t1Gold,
+        qsBonus: 0.25,
+        speedBonusPct: 0,
+        perks: ['Unlocks Tier 1 Workshop recipes', '+0.25 Quality Score'],
+      },
+      {
+        tier: 2,
+        nameKey: t2Key,
+        buildCost: spec.t2Cost,
+        goldCost: spec.t2Gold,
+        qsBonus: 0.55,
+        speedBonusPct: 10,
+        perks: ['+10% Crafting Speed', '+0.55 Quality Score', 'Unlocks T2 masterwork & passive crafting'],
+      },
+      {
+        tier: 3,
+        nameKey: t3Key,
+        buildCost: spec.t3Cost,
+        goldCost: spec.t3Gold,
+        qsBonus: 0.9,
+        speedBonusPct: 22,
+        perks: ['+22% Crafting Speed', '+0.90 Quality Score', 'Unlocks T3 Artisan & High-Tier crafts'],
+      },
     ],
   };
 }
 
+EXPANDED_STATION_STRINGS['station.smelter.t3'] = 'Blast Crucible Foundry';
+EXPANDED_STATION_STRINGS['station.forge.t3'] = 'Grand Runic Anvil';
+EXPANDED_STATION_STRINGS['station.hearth.t3'] = 'Royal Banquet Hearth';
+
 export const STATIONS: StationDef[] = [
-  // Existing 3 MVP Workshop Stations (preserved identically)
+  // Existing 3 MVP Workshop Stations (upgraded with speed bonuses, perks, and Tier 3)
   {
     id: 'station_smelter',
     nameKey: 'station.smelter.name',
@@ -50,6 +78,8 @@ export const STATIONS: StationDef[] = [
         buildCost: [{ itemId: 'item_copper_ore', quantity: 5 }],
         goldCost: 25,
         qsBonus: 0.25,
+        speedBonusPct: 0,
+        perks: ['Unlocks Bronze & Copper smelting', '+0.25 Quality Score'],
       },
       {
         tier: 2,
@@ -60,6 +90,20 @@ export const STATIONS: StationDef[] = [
         ],
         goldCost: 120,
         qsBonus: 0.55,
+        speedBonusPct: 10,
+        perks: ['+10% Smelting Speed', '+0.55 Quality Score', 'Unlocks Iron/Steel & passive smelting'],
+      },
+      {
+        tier: 3,
+        nameKey: 'station.smelter.t3',
+        buildCost: [
+          { itemId: 'item_steel_ingot', quantity: 6 },
+          { itemId: 'item_granite_block', quantity: 6 },
+        ],
+        goldCost: 480,
+        qsBonus: 0.9,
+        speedBonusPct: 22,
+        perks: ['+22% Smelting Speed', '+0.90 Quality Score', 'High-heat alloy & Starmetal refinement'],
       },
     ],
   },
@@ -77,6 +121,8 @@ export const STATIONS: StationDef[] = [
         ],
         goldCost: 30,
         qsBonus: 0.25,
+        speedBonusPct: 0,
+        perks: ['Unlocks Copper & Bronze arms/armor', '+0.25 Quality Score'],
       },
       {
         tier: 2,
@@ -87,6 +133,20 @@ export const STATIONS: StationDef[] = [
         ],
         goldCost: 160,
         qsBonus: 0.55,
+        speedBonusPct: 10,
+        perks: ['+10% Forging Speed', '+0.55 Quality Score', 'Unlocks Iron/Steel gear & passive forging'],
+      },
+      {
+        tier: 3,
+        nameKey: 'station.forge.t3',
+        buildCost: [
+          { itemId: 'item_steel_ingot', quantity: 8 },
+          { itemId: 'item_silver_ingot', quantity: 4 },
+        ],
+        goldCost: 560,
+        qsBonus: 0.9,
+        speedBonusPct: 22,
+        perks: ['+22% Forging Speed', '+0.90 Quality Score', 'Masterwork Artifact & Set forging'],
       },
     ],
   },
@@ -101,6 +161,8 @@ export const STATIONS: StationDef[] = [
         buildCost: [{ itemId: 'item_birch_log', quantity: 4 }],
         goldCost: 15,
         qsBonus: 0.2,
+        speedBonusPct: 0,
+        perks: ['Unlocks Hearth rations & field meals', '+0.20 Quality Score'],
       },
       {
         tier: 2,
@@ -111,6 +173,20 @@ export const STATIONS: StationDef[] = [
         ],
         goldCost: 90,
         qsBonus: 0.5,
+        speedBonusPct: 10,
+        perks: ['+10% Cooking Speed', '+0.50 Quality Score', 'Unlocks hearty feasts & passive cooking'],
+      },
+      {
+        tier: 3,
+        nameKey: 'station.hearth.t3',
+        buildCost: [
+          { itemId: 'item_marble_slab', quantity: 4 },
+          { itemId: 'item_steel_ingot', quantity: 4 },
+        ],
+        goldCost: 400,
+        qsBonus: 0.85,
+        speedBonusPct: 22,
+        perks: ['+22% Cooking Speed', '+0.85 Quality Score', 'Master culinary feast quality boost'],
       },
     ],
   },

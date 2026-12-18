@@ -248,8 +248,8 @@ describe('Runewild M4 — Crafting DAG, 4-Tier Chain, Stations, Tools & 7-Tier Q
       type: 'START_CRAFTING_RECIPE',
       recipeId: 'recipe_steel_longsword',
     }).state;
-    // Iron hammer gives +18% speed -> 70 / 1.18 = 59.3 -> 60 ticks
-    expect(state.characters.char_primary.activeTask.durationTicks).toBe(60);
+    // Iron hammer (+18%) + Anvil Forge T3 (+22% v0.8.0 station speed) -> 70 / 1.40 = 50 ticks
+    expect(state.characters.char_primary.activeTask.durationTicks).toBe(50);
 
     const afterBreak = advanceState(state, 200);
     expect(afterBreak.state.characters.char_primary.toolBelt.hammer).not.toBeNull();

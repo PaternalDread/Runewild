@@ -353,6 +353,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
         skipFirstRunModal: true,
       });
       const ch = s.characters[s.activeCharacterId];
+      ch.classLevels.warrior = { level: 20, xp: 0 };
       ch.skills.attack.level = 12;
       ch.skills.strength.level = 12;
       ch.skills.defense.level = 12;
@@ -360,8 +361,8 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
       ch.maxHp = 200;
       ch.hp = 200;
       s = dispatchIntent(s, {
-        type: 'UPDATE_SETTINGS',
-        patch: { autoCastEnabled },
+        type: 'SET_COMBAT_AUTO_CAST_MODE',
+        mode: autoCastEnabled ? 'full' : 'manual',
       }).state;
       s = dispatchIntent(s, {
         type: 'START_COMBAT',
@@ -500,7 +501,8 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     expect(mig.ok).toBe(true);
     expect(mig.state?.contentVersion).toBe(CURRENT_CONTENT_VERSION);
     expect(mig.state?.account.codex).toBeDefined();
-    expect(mig.state?.settings.autoCastEnabled).toBe(true);
+    expect(mig.state?.settings.autoCastEnabled).toBe(false);
+    expect(mig.state?.characters[charId].combatAutoCastMode).toBe('manual');
     expect(mig.state?.settings.simSpeedMultiplier).toBe(1);
 
     const perfState = dispatchIntent(mig.state!, {

@@ -179,6 +179,18 @@ export function getStationQsBonus(
   return tierDef?.qsBonus ?? stationTier * 0.15;
 }
 
+export function getStationSpeedBonusPct(
+  stationId: ContentId | undefined,
+  stationTier: number,
+  registry: ContentRegistry = contentRegistry
+): number {
+  if (!stationId || stationTier <= 0) return 0;
+  const station = registry.stations.get(stationId);
+  const tierDef = station?.tiers.find((t) => t.tier === stationTier);
+  if (tierDef?.speedBonusPct !== undefined) return tierDef.speedBonusPct;
+  return stationTier >= 3 ? 22 : stationTier === 2 ? 10 : 0;
+}
+
 /**
  * Unified Quality Score formula (Section 6.4, extended smoothly to Lv 500):
  * Base skill margin up to +2.0 for (skill - req)/50, plus gentle +0.005/level bonus beyond +100 margin up to +3.5 at Lv 500.
@@ -260,9 +272,65 @@ export function rollCraftedItemTierWithMaxRank(
   baseWeights: Record<ItemTierId, number>,
   maxAllowedRank: number,
   rng: RngStateTuple,
-  tiers: readonly { id: ItemTierId; rank: number; shiftCoef: number }[]
+  tiers: readonly { id: ItemTierId; rank: number; shiftCoef: number }[],
+  minInputTierRank?: number,
+  maxInputTierRank?: number
 ): ItemTierId {
   const len = tiers.length;
+
+  // v0.8.0 Input-Rarity Crafting Rules:
+  // - Matching rarity inputs guarantee output of that rarity (bounded by material ceiling & allowsHighTierCraft).
+  // - Mixed rarity inputs roll strictly within [minInputRank, maxInputRank] (clamped by maxAllowedRank),
+  //   nudged upward by Quality Score (skill/mastery/station/synergy/tool).
+  if (minInputTierRank !== undefined && maxInputTierRank !== undefined) {
+    const effMin = Math.max(0, Math.min(minInputTierRank, maxAllowedRank));
+    const effMax = Math.max(effMin, Math.min(maxInputTierRank, maxAllowedRank));
+    if (effMin === effMax) {
+      for (let i = 0; i < len; i++) {
+        if (tiers[i].rank === effMin) return tiers[i].id;
+      }
+      return tiers[0]?.id ?? 'common';
+    }
+
+    let totalWeight = 0;
+    let lastEligibleIdx = -1;
+    const qsBoost = Math.max(0, qs);
+    for (let i = 0; i < len; i++) {
+      const t = tiers[i];
+      if (t.rank < effMin || t.rank > effMax) {
+        TIER_WEIGHT_SCRATCH[i] = 0;
+        continue;
+      }
+      const rawBase = baseWeights[t.id] ?? 0;
+      const baseW = rawBase > 0 ? rawBase : 20;
+      // Nudge probability smoothly toward higher ranks within [effMin, effMax] as QS increases
+      const stepFromMin = t.rank - effMin;
+      const adjW = baseW * Math.pow(1 + qsBoost * 0.5, stepFromMin);
+      TIER_WEIGHT_SCRATCH[i] = adjW;
+      totalWeight += adjW;
+      lastEligibleIdx = i;
+    }
+
+    if (lastEligibleIdx === -1 || totalWeight <= 0) {
+      for (let i = 0; i < len; i++) {
+        if (tiers[i].rank === effMin) return tiers[i].id;
+      }
+      return tiers[0]?.id ?? 'common';
+    }
+
+    let roll = nextFloatInPlace(rng) * totalWeight;
+    for (let i = 0; i < len; i++) {
+      const w = TIER_WEIGHT_SCRATCH[i];
+      if (w > 0) {
+        roll -= w;
+        if (roll <= 0) {
+          return tiers[i].id;
+        }
+      }
+    }
+    return tiers[lastEligibleIdx].id;
+  }
+
   let totalWeight = 0;
   let lastEligibleIdx = -1;
 
@@ -314,7 +382,9 @@ export function rollCraftedItemTierFast(
   materialCeiling: ItemTierId,
   allowsHighTierCraft: boolean,
   rng: RngStateTuple,
-  reg: ContentRegistry = contentRegistry
+  reg: ContentRegistry = contentRegistry,
+  minInputTierRank?: number,
+  maxInputTierRank?: number
 ): ItemTierId {
   const tiers = reg.itemTiers.all();
   const ranks = getTierRankTable(reg);
@@ -325,7 +395,15 @@ export function rollCraftedItemTierFast(
     : ceilingRank < epicRank
       ? ceilingRank
       : epicRank;
-  return rollCraftedItemTierWithMaxRank(qs, baseWeights, maxAllowedRank, rng, tiers);
+  return rollCraftedItemTierWithMaxRank(
+    qs,
+    baseWeights,
+    maxAllowedRank,
+    rng,
+    tiers,
+    minInputTierRank,
+    maxInputTierRank
+  );
 }
 
 export function rollCraftedItemTier(params: {
@@ -335,6 +413,8 @@ export function rollCraftedItemTier(params: {
   allowsHighTierCraft: boolean;
   rng: RngStateTuple;
   registry?: ContentRegistry;
+  minInputTierRank?: number;
+  maxInputTierRank?: number;
 }): ItemTierId {
   return rollCraftedItemTierFast(
     params.qs,
@@ -342,6 +422,8 @@ export function rollCraftedItemTier(params: {
     params.materialCeiling,
     params.allowsHighTierCraft,
     params.rng,
-    params.registry ?? contentRegistry
+    params.registry ?? contentRegistry,
+    params.minInputTierRank,
+    params.maxInputTierRank
   );
 }

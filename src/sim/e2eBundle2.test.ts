@@ -154,19 +154,18 @@ describe('M12 E2E Integration, Performance Audit & Crash/Save Recovery', () => {
       expect(state.characters[charId].carriedGold).toBeGreaterThan(goldBeforeBulkSell);
     }
 
-    // 4. Passive Slot 1 & Passive Activity unlock + assignment
-    state.characters[charId].carriedGold += 500;
+    // 4. Passive Slot 1 & Passive Activity unlock via v0.8.0 progression (no gold bypass) + assignment
+    state.characters[charId].skills.woodcutting = { level: 15, xp: 0 };
+    state.characters[charId].skills.mining = { level: 10, xp: 0 };
     state = dispatchIntent(state, {
       type: 'UNLOCK_PASSIVE_SLOT',
       slotIndex: 0,
-      useGold: true,
     }).state;
     expect(state.characters[charId].passiveSlots[0].unlocked).toBe(true);
 
     state = dispatchIntent(state, {
       type: 'UNLOCK_PASSIVE_ACTIVITY',
       passiveId: 'passive_lumber_camp',
-      useGold: true,
     }).state;
     expect(state.characters[charId].unlockedPassiveIds).toContain('passive_lumber_camp');
 

@@ -338,20 +338,18 @@ export function CharacterView({
           </div>
         </div>
 
-        {/* Advanced Class Unlocks (Progression OR Gold) */}
+        {/* Advanced Class Unlocks (Progression & Class Trial Quests Only) */}
         {lockedClasses.length > 0 && (
           <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                Advanced Classes ({lockedClasses.length} Locked — Earn Free via Skills/Quests OR
-                Unlock with Gold)
+                Advanced Classes ({lockedClasses.length} Locked — Earn via Skill Milestones or Class
+                Trial Quests)
               </h4>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {lockedClasses.map((cls) => {
                 const earnedFree = isClassEarnedByProgression(cls, activeChar, saveState.world);
-                const goldCost = cls.goldUnlockCost ?? 500;
-                const canAfford = earnedFree || availableGold >= goldCost;
                 const pairSyn = getRaceClassSynergy(activeChar.raceId, cls.id);
                 return (
                   <div
@@ -385,12 +383,12 @@ export function CharacterView({
                     </div>
                     <button
                       type="button"
-                      disabled={!canAfford}
+                      disabled={!earnedFree}
                       onClick={() => sendIntent({ type: 'UNLOCK_CLASS', classId: cls.id })}
                       className="w-full min-h-[36px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <Unlock className="h-3.5 w-3.5" />
-                      {earnedFree ? 'Claim Free (Earned!)' : `Unlock (${formatCompactNumber(goldCost)}g)`}
+                      {earnedFree ? 'Claim Unlocked Class' : 'Locked — Complete Trial / Skill Goal'}
                     </button>
                   </div>
                 );

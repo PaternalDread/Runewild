@@ -87,10 +87,29 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
       'warrior'
     );
 
-    // Unlock berserker via gold
+    // v0.8.0: Gold alone CANNOT unlock advanced classes (progression or Class Trial quest required)
     state.characters[state.activeCharacterId].carriedGold = 2000;
-    const goldUnlock = dispatchIntent(
+    const blockedGoldUnlock = dispatchIntent(
       state,
+      { type: 'UNLOCK_CLASS', classId: 'berserker' },
+      contentRegistry
+    );
+    expect(blockedGoldUnlock.state.account.unlockedClassIds).not.toContain('berserker');
+    expect(blockedGoldUnlock.state.characters[state.activeCharacterId].carriedGold).toBe(2000);
+
+    // Unlock berserker via its progression conditions (free)
+    const bzkDef = contentRegistry.classes.get('berserker')!;
+    const sBzk = structuredClone(state);
+    const chBzk = sBzk.characters[sBzk.activeCharacterId];
+    for (const cond of bzkDef.unlockConditions) {
+      if (cond.type === 'skill_level' && cond.targetId) {
+        chBzk.skills[cond.targetId] = { level: cond.amount, xp: 0 };
+      } else if (cond.type === 'class_level' && cond.targetId) {
+        chBzk.classLevels[cond.targetId] = { level: cond.amount, xp: 0 };
+      }
+    }
+    const goldUnlock = dispatchIntent(
+      sBzk,
       { type: 'UNLOCK_CLASS', classId: 'berserker' },
       contentRegistry
     );
@@ -98,7 +117,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     expect(goldUnlock.events.some((e) => e.type === 'CLASS_UNLOCKED')).toBe(true);
     expect(
       goldUnlock.state.characters[goldUnlock.state.activeCharacterId].carriedGold
-    ).toBeLessThan(2000);
+    ).toBe(2000);
 
     // Unlock paladin for FREE when progression conditions are met
     const paladinDef = contentRegistry.classes.get('paladin')!;

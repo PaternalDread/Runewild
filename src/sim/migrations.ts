@@ -7,6 +7,7 @@ import {
 } from './inventoryRules';
 import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
 import { STARTER_CLASS_IDS } from './raceClass';
+import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import {
   CURRENT_CONTENT_VERSION,
   CURRENT_SCHEMA_VERSION,
@@ -122,11 +123,16 @@ export function migrateV1ToV2(
       resonance: clone.account?.currencies?.resonance ?? 0,
       relic_shards: clone.account?.currencies?.relic_shards ?? 0,
     },
-    activeWorldTier: Math.max(1, clone.account?.activeWorldTier ?? 1),
+    activeWorldTier: Math.max(1, Math.min(10, clone.account?.activeWorldTier ?? 1)),
     highestWorldTierUnlocked: Math.max(
       1,
-      clone.account?.highestWorldTierUnlocked ?? 1,
-      clone.account?.activeWorldTier ?? 1
+      Math.min(
+        10,
+        Math.max(
+          clone.account?.highestWorldTierUnlocked ?? 1,
+          clone.account?.activeWorldTier ?? 1
+        )
+      )
     ),
     deepestInfiniteDungeonFloor: Math.max(0, clone.account?.deepestInfiniteDungeonFloor ?? 0),
     eventState: {
@@ -139,6 +145,19 @@ export function migrateV1ToV2(
     },
     lastDuelResult: clone.account?.lastDuelResult ?? null,
     nextCombatLogSeq: clone.account?.nextCombatLogSeq ?? 0,
+    stats: {
+      ...createEmptyAccountStats(),
+      totalTicksPlayed: clone.totalTicks,
+      totalEnemiesDefeated: Object.values(clone.account?.codex?.killCounts ?? {}).reduce(
+        (sum, n) => sum + (Number.isFinite(n) ? n : 0),
+        0
+      ),
+      highestWorldTierCleared: Math.max(
+        1,
+        Math.min(10, clone.account?.highestWorldTierUnlocked ?? 1)
+      ),
+      ...(clone.account?.stats ?? {}),
+    },
   };
 
   const existingFrontier =
@@ -188,7 +207,7 @@ export function migrateV1ToV2(
   clone.settings = {
     ...fallback.settings,
     ...(clone.settings ?? {}),
-    autoCastEnabled: clone.settings?.autoCastEnabled ?? true,
+    autoCastEnabled: clone.settings?.autoCastEnabled ?? false,
     autoCheckUpdates: clone.settings?.autoCheckUpdates ?? true,
     devCheats: { ...(clone.settings?.devCheats ?? {}) },
     simSpeedMultiplier: Math.max(
@@ -304,7 +323,23 @@ export function migrateV1ToV2(
     }
     // Auto-grant earned passive slots and activities from existing total skill levels, class levels, and completed quests
     syncLegacyPassiveSlotsInPlace(ch, clone.account);
-    syncEarnedPassiveUnlocksInPlace(ch, clone.world, registry);
+    syncEarnedPassiveUnlocksInPlace(ch, clone.world, registry, undefined, clone.account);
+
+    // v0.8.0: Default combat auto-cast mode to manual unless explicitly configured
+    if (
+      ch.combatAutoCastMode !== 'manual' &&
+      ch.combatAutoCastMode !== 'basic' &&
+      ch.combatAutoCastMode !== 'full'
+    ) {
+      ch.combatAutoCastMode = 'manual';
+    }
+
+    // v0.8.0: Ensure per-character lifetime stats exist
+    ch.stats = {
+      ...createEmptyCharacterStats(),
+      questsCompleted: ch.completedQuestIds.length,
+      ...(ch.stats ?? {}),
+    };
 
     // Auto-compact legacy unstacked inventory bloat (e.g. 3,209+ identical gear stacks)
     compactStacksInPlace(ch.inventory, registry, clone.account, 'inst');

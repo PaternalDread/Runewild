@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Backpack,
+  BarChart3,
   BookOpen,
   CheckCircle2,
   Coins,
@@ -13,14 +14,18 @@ import {
   Moon,
   Pause,
   Play,
+  Plus,
   ScrollText,
   Settings as SettingsIcon,
   Shield,
   Sparkles,
+  Square,
   Sun,
   Swords,
   Trophy,
   User,
+  Users,
+  X,
 } from 'lucide-react';
 import { playFeedbackForSimEvents, soundEngine, type AmbientContext } from './audio/soundEngine';
 import { AssetCrest } from './components/AssetCrest';
@@ -183,6 +188,7 @@ const SIDEBAR_OVERFLOW_ROUTES: {
   { id: 'map', labelKey: 'ui.nav.map', icon: Compass },
   { id: 'factions', labelKey: 'ui.nav.factions', icon: Shield },
   { id: 'achievements', labelKey: 'ui.nav.achievements', icon: Trophy },
+  { id: 'stats', labelKey: 'ui.nav.stats', icon: BarChart3 },
   { id: 'settings', labelKey: 'ui.nav.settings', icon: SettingsIcon },
 ];
 
@@ -213,6 +219,7 @@ export default function App() {
   const [invSubTab, setInvSubTab] = useState<'bag' | 'bank'>('bag');
   const [preferredSkillId, setPreferredSkillId] = useState<ContentId | undefined>(undefined);
   const [preferredStationId, setPreferredStationId] = useState<ContentId | undefined>(undefined);
+  const [preferredWorkshopSkillId, setPreferredWorkshopSkillId] = useState<ContentId | undefined>(undefined);
   const [preferredCombatRegionId, setPreferredCombatRegionId] = useState<ContentId | undefined>(undefined);
   const [codexTarget, setCodexTarget] = useState<CodexNavigationTarget | null>(null);
 
@@ -221,6 +228,7 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [eventLog, setEventLog] = useState<SimEvent[]>([]);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [showCharSwitcher, setShowCharSwitcher] = useState<boolean>(false);
   const [deleteTargetChar, setDeleteTargetChar] = useState<CharacterState | null>(null);
   const [onboardingReplayOpen, setOnboardingReplayOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(
@@ -257,6 +265,7 @@ export default function App() {
     Boolean(corruptedSaveError) ||
     needsFirstRunModal ||
     showCreateModal ||
+    showCharSwitcher ||
     deleteTargetChar !== null ||
     offlineSummary !== null ||
     showOverflowModal ||
@@ -497,6 +506,8 @@ export default function App() {
           sendIntent({ type: 'CLOSE_DIALOGUE' });
         } else if (showCreateModal) {
           setShowCreateModal(false);
+        } else if (showCharSwitcher) {
+          setShowCharSwitcher(false);
         } else if (deleteTargetChar) {
           setDeleteTargetChar(null);
         } else if (offlineSummary) {
@@ -529,6 +540,7 @@ export default function App() {
   }, [
     overflowSheetOpen,
     showCreateModal,
+    showCharSwitcher,
     deleteTargetChar,
     offlineSummary,
     onboardingReplayOpen,
@@ -925,11 +937,76 @@ export default function App() {
                   <span className="text-amber-300">· {saveState.account.legacyPoints} LP</span>
                 )}
               </div>
-              <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                {activeChar.activeTask.kind === 'idle'
-                  ? 'Idle — choose a skill or fight'
-                  : `Active: ${activeChar.activeTask.label ?? activeChar.activeTask.kind}`}
+              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-[var(--border-hairline)]/60">
+                <button
+                  type="button"
+                  onClick={() => setShowCharSwitcher(true)}
+                  aria-label="Quick Character Switcher"
+                  className="flex-1 min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-semibold flex items-center justify-center gap-1.5 hover:border-[var(--accent-gold)]"
+                >
+                  <Users className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
+                  Swap ({Object.keys(saveState.characters).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  aria-label="Create New Character"
+                  title="Create New Character"
+                  className="min-h-[30px] px-2 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-[11px] font-bold flex items-center gap-1 hover:bg-[var(--accent-gold)]/25"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New
+                </button>
               </div>
+            </div>
+
+            {/* Persistent Active Task / Combat Status Tracker with Stop/Flee (8A) */}
+            <div
+              data-testid="sidebar-active-task-tracker"
+              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 text-xs space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                  {activeChar.activeTask.kind === 'idle'
+                    ? 'Status: Idle'
+                    : activeChar.activeTask.kind === 'combat' ||
+                        activeChar.activeTask.kind === 'dungeon'
+                      ? 'Active Combat'
+                      : `Active: ${activeChar.activeTask.kind}`}
+                </span>
+                <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                  Passives: {activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
+                  {activeChar.unlockedPassiveSlotCount}
+                </span>
+              </div>
+              <div className="text-[11px] font-semibold truncate">
+                {activeChar.activeTask.kind === 'idle'
+                  ? 'Idle — choose a skill, craft, or fight'
+                  : activeChar.combatState
+                    ? `${contentRegistry.strings.t(
+                        contentRegistry.enemies.get(activeChar.combatState.enemyId)?.nameKey ??
+                          activeChar.combatState.enemyId
+                      )} (${activeChar.combatState.enemyHp}/${activeChar.combatState.enemyMaxHp} HP)`
+                    : (activeChar.activeTask.label ?? activeChar.activeTask.targetId ?? activeChar.activeTask.kind)}
+              </div>
+              {activeChar.activeTask.kind !== 'idle' && (
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const inCombat =
+                        activeChar.activeTask.kind === 'combat' ||
+                        activeChar.activeTask.kind === 'dungeon' ||
+                        Boolean(activeChar.combatState);
+                      sendIntent(inCombat ? { type: 'FLEE_COMBAT' } : { type: 'STOP_ACTIVE_TASK' });
+                    }}
+                    className="flex-1 min-h-[28px] px-2 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold flex items-center justify-center gap-1 hover:bg-rose-500/25"
+                  >
+                    <Square className="h-3 w-3" />
+                    {activeChar.combatState ? 'Flee Combat' : 'Stop Task'}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1067,6 +1144,15 @@ export default function App() {
 
                 <button
                   type="button"
+                  aria-label="Quick Character Switcher"
+                  onClick={() => setShowCharSwitcher(true)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <Users className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
                   aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
                   onClick={handleToggleTheme}
                   className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1118,6 +1204,36 @@ export default function App() {
                   View Events
                 </span>
               </button>
+            )}
+
+            {/* Compact Mobile Persistent Active Task / Combat Strip (8A) */}
+            {activeChar.activeTask.kind !== 'idle' && (
+              <div className="lg:hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent-gold)] mr-1.5">
+                    {activeChar.combatState ? 'Combat' : activeChar.activeTask.kind}
+                  </span>
+                  <span className="font-semibold truncate">
+                    {activeChar.combatState
+                      ? `${contentRegistry.strings.t(
+                          contentRegistry.enemies.get(activeChar.combatState.enemyId)?.nameKey ??
+                            activeChar.combatState.enemyId
+                        )} (${activeChar.combatState.enemyHp}/${activeChar.combatState.enemyMaxHp} HP)`
+                      : (activeChar.activeTask.label ?? activeChar.activeTask.targetId)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendIntent(
+                      activeChar.combatState ? { type: 'FLEE_COMBAT' } : { type: 'STOP_ACTIVE_TASK' }
+                    )
+                  }
+                  className="min-h-[30px] px-2.5 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold shrink-0"
+                >
+                  {activeChar.combatState ? 'Flee' : 'Stop'}
+                </button>
+              </div>
             )}
 
             {/* Compact Objective Strip */}
@@ -1232,6 +1348,11 @@ export default function App() {
                 sendIntent={sendIntent}
                 initialSkillId={preferredSkillId}
                 onOpenInCodex={handleOpenInCodex}
+                onOpenWorkshopForSkill={(skillId) => {
+                  setPreferredWorkshopSkillId(skillId);
+                  setOverflowRoute(null);
+                  setActiveTab('workshop');
+                }}
               />
             ) : activeTab === 'combat' ? (
               <CombatView
@@ -1247,6 +1368,7 @@ export default function App() {
                 activeChar={activeChar}
                 sendIntent={sendIntent}
                 initialStationId={preferredStationId}
+                initialSkillId={preferredWorkshopSkillId}
                 onJumpToSkillAction={(skillId) => {
                   setPreferredSkillId(skillId);
                   setActiveTab('skills');
@@ -1322,6 +1444,93 @@ export default function App() {
           onComplete={handleCompleteOnboarding}
           onTryStepAction={handleOnboardingStepAction}
         />
+
+        {/* Quick Character Switcher Modal (8B) */}
+        {showCharSwitcher && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Character Switcher"
+          >
+            <div className="w-full max-w-lg rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="h-5 w-5 text-[var(--accent-gold)]" />
+                  <h2 className="font-display text-base font-bold">
+                    Switch Character ({Object.keys(saveState.characters).length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close character switcher"
+                  onClick={() => setShowCharSwitcher(false)}
+                  className="p-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {Object.values(saveState.characters).map((ch) => {
+                  const isCurrent = ch.id === activeChar.id;
+                  const chRace = contentRegistry.races.get(ch.raceId);
+                  const chClass = contentRegistry.classes.get(ch.classId);
+                  const chClassLv = ch.classLevels[ch.classId]?.level ?? 1;
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`rounded-xl border p-3 flex items-center justify-between gap-3 ${
+                        isCurrent
+                          ? 'border-[var(--accent-gold)]/65 bg-[var(--accent-gold)]/10'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate flex items-center gap-2">
+                          <span>{ch.name}</span>
+                          {isCurrent && (
+                            <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--accent-gold)]/20 text-[var(--accent-gold)]">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                          {chRace ? contentRegistry.strings.t(chRace.nameKey) : ch.raceId}{' '}
+                          {chClass ? contentRegistry.strings.t(chClass.nameKey) : ch.classId} Lv {chClassLv} ·{' '}
+                          {ch.activeTask.kind === 'idle' ? 'Idle' : `Active: ${ch.activeTask.kind}`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isCurrent}
+                        onClick={() => {
+                          sendIntent({ type: 'SWITCH_CHARACTER', characterId: ch.id });
+                          setShowCharSwitcher(false);
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 shrink-0"
+                      >
+                        {isCurrent ? 'Current' : 'Switch'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCharSwitcher(false);
+                    setShowCreateModal(true);
+                  }}
+                  className="min-h-[38px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create New Character
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* First-Run or New Character Creation Modal */}
         <CharacterCreationModal

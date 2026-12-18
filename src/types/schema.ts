@@ -491,6 +491,8 @@ export interface StationDef {
     buildCost: { itemId: ContentId; quantity: number }[];
     goldCost: number;
     qsBonus: number;
+    speedBonusPct?: number;
+    perks?: string[];
   }[];
 }
 
@@ -858,6 +860,10 @@ export interface QuestDef {
     loreIds?: ContentId[];
   };
   worldStateEffects?: Record<string, string | boolean | number>;
+  questline?: 'main' | 'faction' | 'side' | 'class' | 'class_unlock';
+  recommendedLevel?: number;
+  chapterOrder?: number;
+  unlocksClassId?: ContentId;
 }
 
 export interface LoreEntryDef {
@@ -929,6 +935,8 @@ export interface ActionSnapshot {
   toolTierSnapshot?: number;
   stationTierSnapshot?: number;
   avgInputTierRank?: number;
+  minInputTierRank?: number;
+  maxInputTierRank?: number;
   mechanicType?: SkillMechanicType;
   mechanicParams?: SkillMechanicParams;
 }
@@ -1098,6 +1106,43 @@ export interface RacialChoiceState {
   ironboundCore?: 'plating' | 'servo' | 'arcane_core';
 }
 
+export type CombatAutoCastMode = 'manual' | 'basic' | 'full';
+
+export interface CharacterStats {
+  ticksPlayed: number;
+  enemiesDefeated: number;
+  bossesDefeated: number;
+  deaths: number;
+  dungeonsCleared: number;
+  infiniteFloorsCleared: number;
+  damageDealt: number;
+  damageTaken: number;
+  abilitiesCast: number;
+  itemsGathered: number;
+  itemsCrafted: number;
+  itemsSalvaged: number;
+  goldEarned: number;
+  goldSpent: number;
+  questsCompleted: number;
+}
+
+export interface AccountStats {
+  totalTicksPlayed: number;
+  totalEnemiesDefeated: number;
+  totalBossesDefeated: number;
+  totalDeaths: number;
+  totalDungeonsCleared: number;
+  totalInfiniteFloorsCleared: number;
+  highestWorldTierCleared: number;
+  totalItemsGathered: number;
+  totalItemsCrafted: number;
+  totalItemsSalvaged: number;
+  totalGoldEarned: number;
+  totalGoldSpent: number;
+  totalQuestsCompleted: number;
+  totalPrestiges: number;
+}
+
 export interface CharacterState {
   id: string;
   name: string;
@@ -1113,6 +1158,7 @@ export interface CharacterState {
   foodCooldownTicks?: number;
   resources: Partial<Record<ResourceId, number>>;
   slottedAbilityIds: (ContentId | null)[];
+  combatAutoCastMode?: CombatAutoCastMode;
   equipment: Record<string, ItemInstance | null>;
   toolBelt: Record<string, ItemInstance | null>;
   inventory: ItemInstance[];
@@ -1134,6 +1180,7 @@ export interface CharacterState {
   trackedQuestId?: ContentId;
   partyPaused: boolean;
   prestigeCount: number;
+  stats?: CharacterStats;
 }
 
 export interface AccountState {
@@ -1168,6 +1215,7 @@ export interface AccountState {
   nextInstanceSeq?: number;
   nextCombatLogSeq?: number;
   needsOverflowResolutionModal?: boolean;
+  stats?: AccountStats;
 }
 
 export interface WorldState {
@@ -1578,7 +1626,7 @@ export type SimEvent =
     }
   | {
       type: 'BULK_SOLD';
-      source: 'inventory' | 'bank';
+      source: 'inventory' | 'bank' | 'overflow';
       shopId: ContentId;
       itemCount: number;
       stackCount: number;
@@ -1587,7 +1635,7 @@ export type SimEvent =
     }
   | {
       type: 'BULK_SALVAGED';
-      source: 'inventory' | 'bank';
+      source: 'inventory' | 'bank' | 'overflow';
       itemCount: number;
       stackCount: number;
       xpGained: number;
@@ -1976,6 +2024,7 @@ export type GameIntent =
       type: 'CLAIM_OVERFLOW_ITEM';
       instanceId: string;
       destination: 'inventory' | 'bank';
+      quantity?: number;
     }
   | {
       type: 'CLAIM_ALL_OVERFLOW';
@@ -1986,14 +2035,18 @@ export type GameIntent =
   | {
       type: 'SHOP_SELL_BULK';
       shopId: ContentId;
-      source: 'inventory' | 'bank';
+      source: 'inventory' | 'bank' | 'overflow';
       filter: BulkActionFilter;
       sendProceedsToBank?: boolean;
     }
   | {
       type: 'BULK_SALVAGE';
-      source: 'inventory' | 'bank';
+      source: 'inventory' | 'bank' | 'overflow';
       filter: BulkActionFilter;
+    }
+  | {
+      type: 'SET_COMBAT_AUTO_CAST_MODE';
+      mode: CombatAutoCastMode;
     }
   | {
       type: 'AUTO_EQUIP_BEST_GEAR';

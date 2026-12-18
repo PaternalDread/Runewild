@@ -35,26 +35,23 @@ describe('Part 0 — Passive Slot & Passive Activity Progression Rework', () => 
     expect(JSON.stringify(attempt.state)).toBe(beforeJson);
   });
 
-  it('unlocks Slot 1 via Total Skill Lv 10 OR 150g and persists deterministically', () => {
-    // Path A: Gold purchase (150g)
+  it('unlocks Slot 1 via progression (Total Skill Lv >= 25) and blocks gold bypass', () => {
+    // Path A: Gold purchase is blocked in v0.8.0
     const goldState = createInitialSaveState({ seed: 91002, skipFirstRunModal: true });
-    goldState.characters.char_primary.carriedGold = 200;
+    goldState.characters.char_primary.carriedGold = 500;
 
-    const bought = dispatchIntent(goldState, {
+    const blockedGold = dispatchIntent(goldState, {
       type: 'UNLOCK_PASSIVE_SLOT',
       slotIndex: 0,
       useGold: true,
     });
-    expect(isPassiveSlotUnlocked(0, bought.state.characters.char_primary)).toBe(true);
-    expect(getUnlockedPassiveSlotCount(bought.state.characters.char_primary)).toBe(1);
-    expect(bought.state.characters.char_primary.carriedGold).toBe(50);
-    expect(
-      bought.events.some((e) => e.type === 'PASSIVE_SLOT_UNLOCKED' && e.slotIndex === 0 && e.viaGold)
-    ).toBe(true);
+    expect(isPassiveSlotUnlocked(0, blockedGold.state.characters.char_primary)).toBe(false);
+    expect(blockedGold.state.characters.char_primary.carriedGold).toBe(500);
 
-    // Path B: Earned via Total Skill Lv >= 10 (e.g. Woodcutting Lv 3 -> total = 10 across 8 skills)
+    // Path B: Earned via Total Skill Lv >= 25 (free)
     const progState = createInitialSaveState({ seed: 91003, skipFirstRunModal: true });
-    progState.characters.char_primary.skills.woodcutting = { level: 3, xp: 0 };
+    progState.characters.char_primary.skills.woodcutting = { level: 15, xp: 0 };
+    progState.characters.char_primary.skills.mining = { level: 10, xp: 0 };
     const earned = dispatchIntent(progState, {
       type: 'UNLOCK_PASSIVE_SLOT',
       slotIndex: 0,
@@ -68,28 +65,28 @@ describe('Part 0 — Passive Slot & Passive Activity Progression Rework', () => 
     const blockedAssign = dispatchIntent(earned.state, {
       type: 'ASSIGN_PASSIVE_SLOT',
       slotIndex: 0,
-      passiveId: 'passive_lumber_camp',
+      passiveId: 'passive_clockwork_mining_rig',
     });
     expect(blockedAssign.events).toHaveLength(0);
     expect(JSON.stringify(blockedAssign.state)).toBe(lockedBefore);
   });
 
-  it('unlocks passive activities via skill threshold or gold and runs unlocked slot cleanly over 48h offline', () => {
+  it('unlocks passive activities via skill threshold (no gold bypass) and runs unlocked slot cleanly over 48h offline', () => {
     let state = createInitialSaveState({ seed: 91004, skipFirstRunModal: true });
     state.characters.char_primary.carriedGold = 400;
+    state.characters.char_primary.skills.woodcutting = { level: 15, xp: 0 };
+    state.characters.char_primary.skills.mining = { level: 10, xp: 0 };
 
-    // Buy Slot 1 (150g) and Automated Lumber Camp (100g)
+    // Unlock Slot 1 and Automated Lumber Camp via earned progression (0 gold spent)
     state = dispatchIntent(state, {
       type: 'UNLOCK_PASSIVE_SLOT',
       slotIndex: 0,
-      useGold: true,
     }).state;
     state = dispatchIntent(state, {
       type: 'UNLOCK_PASSIVE_ACTIVITY',
       passiveId: 'passive_lumber_camp',
-      useGold: true,
     }).state;
-    expect(state.characters.char_primary.carriedGold).toBe(150);
+    expect(state.characters.char_primary.carriedGold).toBe(400);
 
     // Assign unlocked passive into unlocked Slot 1
     state = dispatchIntent(state, {
@@ -107,20 +104,24 @@ describe('Part 0 — Passive Slot & Passive Activity Progression Rework', () => 
     expect(elapsedMs).toBeLessThan(500);
     const ch = offline.state.characters.char_primary;
     expect(ch.passiveSlots[0].cyclesCompleted).toBeGreaterThan(1000);
-    expect(ch.skills.woodcutting.level).toBeGreaterThan(15);
-    // Reached total skill lv >= 30 from woodcutting alone -> Slot 2 auto-unlocked!
-    expect(getUnlockedPassiveSlotCount(ch)).toBeGreaterThanOrEqual(2);
+    expect(ch.skills.woodcutting.level).toBeGreaterThan(20);
+    expect(getUnlockedPassiveSlotCount(ch)).toBeGreaterThanOrEqual(1);
   });
 
-  it('supports Sparring Dummy OR condition (Attack Lv 5 OR Strength Lv 5) and Quest unlocks for Slots 4 & 5', () => {
+  it('supports Sparring Dummy OR condition (Attack Lv 15 OR Strength Lv 15) and Quest unlocks for Slots 3 & 4', () => {
     let state = createInitialSaveState({ seed: 91005, skipFirstRunModal: true });
-    state.characters.char_primary.skills.strength = { level: 5, xp: 0 };
+    state.characters.char_primary.skills.strength = { level: 15, xp: 0 };
     const sparring = contentRegistry.passives.get('passive_sparring_dummy')!;
     expect(isPassiveActivityUnlocked(sparring, state.characters.char_primary, state.world)).toBe(true);
 
-    // Completing Ironcrag Cull unlocks Slot 4; completing Sunken Smeltery unlocks Slot 5
-    state.characters.char_primary.completedQuestIds.push('quest_ironcrag_cull', 'quest_sunken_smeltery');
+    // Completing Sunken Smeltery -> Slot 3 (idx 2); Fanghollow Reclamation -> Slot 4 (idx 3); Anchor Convergence -> Slot 5 (idx 4)
+    state.characters.char_primary.completedQuestIds.push(
+      'quest_sunken_smeltery',
+      'quest_fanghollow_reclamation',
+      'quest_anchor_convergence'
+    );
     const synced = advanceState(state, 1).state;
+    expect(isPassiveSlotUnlocked(2, synced.characters.char_primary)).toBe(true);
     expect(isPassiveSlotUnlocked(3, synced.characters.char_primary)).toBe(true);
     expect(isPassiveSlotUnlocked(4, synced.characters.char_primary)).toBe(true);
   });
@@ -134,12 +135,13 @@ describe('Part 0 — Passive Slot & Passive Activity Progression Rework', () => 
     for (const s of ch.passiveSlots) {
       delete s.unlocked;
     }
-    ch.skills.woodcutting = { level: 25, xp: 0 };
-    ch.skills.mining = { level: 20, xp: 0 };
-    ch.skills.smithing = { level: 15, xp: 0 };
-    ch.skills.cooking = { level: 8, xp: 0 };
-    // Total skill level = 25 + 20 + 15 + 8 + 4 = 72 -> Slots 1 (10), 2 (30), 3 (60) earned!
-    ch.completedQuestIds = ['quest_ironcrag_cull']; // Slot 4 also earned!
+    ch.skills.woodcutting = { level: 30, xp: 0 };
+    ch.skills.mining = { level: 30, xp: 0 };
+    ch.skills.smithing = { level: 25, xp: 0 };
+    ch.skills.cooking = { level: 15, xp: 0 };
+    legacy.account.workshopStations.station_smelter = 1;
+    // Total skill level >= 75 -> Slots 1 (25), 2 (75) earned; Sunken Smeltery -> Slot 3, Fanghollow -> Slot 4
+    ch.completedQuestIds = ['quest_sunken_smeltery', 'quest_fanghollow_reclamation'];
 
     const mig = migrateSaveState(legacy, contentRegistry);
     expect(mig.ok).toBe(true);
@@ -153,21 +155,24 @@ describe('Part 0 — Passive Slot & Passive Activity Progression Rework', () => 
       isPassiveActivityUnlocked(
         contentRegistry.passives.get('passive_lumber_camp')!,
         migratedChar,
-        mig.state!.world
+        mig.state!.world,
+        mig.state!.account
       )
     ).toBe(true);
     expect(
       isPassiveActivityUnlocked(
         contentRegistry.passives.get('passive_blast_furnace')!,
         migratedChar,
-        mig.state!.world
+        mig.state!.world,
+        mig.state!.account
       )
     ).toBe(true);
     expect(
       isPassiveActivityUnlocked(
         contentRegistry.passives.get('passive_sparring_dummy')!,
         migratedChar,
-        mig.state!.world
+        mig.state!.world,
+        mig.state!.account
       )
     ).toBe(false);
   });

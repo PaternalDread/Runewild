@@ -19,10 +19,14 @@ import { AssetCrest } from './AssetCrest';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
 import {
+  AUTO_CAST_BASIC_UNLOCK_CLASS_LEVEL,
+  AUTO_CAST_FULL_UNLOCK_CLASS_LEVEL,
   MAX_COMBAT_LOG_ENTRIES,
   computeCombatDerivedStats,
   dedupeAndCapCombatLog,
   getCombatTriangleModifiers,
+  getEffectiveCombatAutoCastMode,
+  getMaxUnlockedAutoCastMode,
 } from '../sim/combat';
 import {
   getAllRegions,
@@ -70,7 +74,9 @@ export function CombatView({
   const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(
     initialRegionId || activeChar.currentRegionId || allRegions[0]?.id || 'oakhaven_reach'
   );
-  const autoCastOn = saveState.settings.autoCastEnabled !== false;
+  const ignoreReqs = Boolean(saveState.settings.devCheats?.ignoreRequirements);
+  const autoCastMode = getEffectiveCombatAutoCastMode(saveState, activeChar);
+  const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
   const [selectedPartyIds, setSelectedPartyIds] = useState<string[]>([]);
@@ -101,6 +107,7 @@ export function CombatView({
 
   const classDef = contentRegistry.classes.get(activeChar.classId);
   const raceDef = contentRegistry.races.get(activeChar.raceId);
+  const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
   const synergy = useMemo(
     () => getRaceClassSynergy(activeChar.raceId, activeChar.classId),
     [activeChar.raceId, activeChar.classId]
@@ -111,15 +118,23 @@ export function CombatView({
     if (raceDef?.signatureAbilityId) ids.add(raceDef.signatureAbilityId);
     for (const id of classDef?.coreAbilityIds ?? []) ids.add(id);
     for (const sub of classDef?.subclasses ?? []) {
-      const classLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-      if (activeChar.subclassId === sub.id && classLv >= sub.unlockClassLevel) {
+      if (activeChar.subclassId === sub.id) {
         for (const id of sub.abilityIds) ids.add(id);
       }
     }
     return [...ids]
       .map((id) => contentRegistry.abilities.get(id))
-      .filter((ab): ab is NonNullable<typeof ab> => !!ab);
-  }, [raceDef, classDef, activeChar.classLevels, activeChar.classId, activeChar.subclassId]);
+      .filter((ab): ab is NonNullable<typeof ab> => !!ab)
+      .map((ab) => ({
+        ab,
+        unlocked: ignoreReqs || currentClassLv >= ab.unlockClassLevel,
+      }));
+  }, [raceDef, classDef, currentClassLv, activeChar.subclassId, ignoreReqs]);
+
+  const unlockedAbilitiesCount = useMemo(
+    () => availableAbilities.filter((entry) => entry.unlocked).length,
+    [availableAbilities]
+  );
 
   const inCombat =
     (activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon') &&
@@ -184,22 +199,53 @@ export function CombatView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
-            <button
-              type="button"
-              onClick={() =>
-                sendIntent({
-                  type: 'UPDATE_SETTINGS',
-                  patch: { autoCastEnabled: !autoCastOn },
-                })
-              }
-              className={`min-h-[36px] px-3 rounded-lg border font-semibold ${
-                autoCastOn
-                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-              }`}
-            >
-              Auto-Cast: {autoCastOn ? 'ON' : 'OFF'}
-            </button>
+            <span className="text-[var(--text-secondary)]">Auto-Cast:</span>
+            {(
+              [
+                { mode: 'manual' as const, label: 'Manual', locked: false, req: 1 },
+                {
+                  mode: 'basic' as const,
+                  label: `Basic Auto`,
+                  locked: maxAutoCastMode === 'manual',
+                  req: AUTO_CAST_BASIC_UNLOCK_CLASS_LEVEL,
+                },
+                {
+                  mode: 'full' as const,
+                  label: `Full Auto`,
+                  locked: maxAutoCastMode !== 'full',
+                  req: AUTO_CAST_FULL_UNLOCK_CLASS_LEVEL,
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                disabled={opt.locked}
+                title={
+                  opt.locked
+                    ? `Requires Class Level ${opt.req} to unlock ${opt.label}`
+                    : opt.mode === 'manual'
+                      ? 'Basic auto-attack runs automatically; cast active abilities manually'
+                      : opt.mode === 'basic'
+                        ? 'Casts ready slotted abilities in order (Slot 1 -> 4)'
+                        : 'Smart priority auto-cast (Heals/Shields when low HP, buffs, then damage)'
+                }
+                onClick={() =>
+                  sendIntent({
+                    type: 'SET_COMBAT_AUTO_CAST_MODE',
+                    mode: opt.mode,
+                  })
+                }
+                className={`min-h-[36px] px-2.5 rounded-lg border font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                  autoCastMode === opt.mode
+                    ? 'border-emerald-500/55 bg-emerald-500/15 text-emerald-300'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {opt.label}
+                {opt.locked ? ` (Lv ${opt.req})` : ''}
+              </button>
+            ))}
             <span className="text-[var(--text-secondary)] ml-1">Auto-Eat:</span>
             {([25, 40, 55, 70] as const).map((pct) => (
               <button
@@ -264,11 +310,14 @@ export function CombatView({
 
         {/* Pre-combat 4-Slot Ability Loadout Customizer */}
         {!inCombat && (
-          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+          <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                Ability Loadout (4 Active Slots · {availableAbilities.length} Unlocked in Pool)
+                Ability Loadout (4 Active Slots · {unlockedAbilitiesCount}/{availableAbilities.length} Unlocked)
+              </span>
+              <span className="text-[10px] font-mono-num">
+                Selecting an already-slotted ability swaps slots cleanly
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -295,13 +344,61 @@ export function CombatView({
                       className="min-w-0 flex-1 text-[11px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-1"
                     >
                       <option value="">Empty</option>
-                      {availableAbilities.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
+                      {availableAbilities.map(({ ab: opt, unlocked }) => (
+                        <option key={opt.id} value={opt.id} disabled={!unlocked}>
                           {contentRegistry.strings.t(opt.nameKey)}
+                          {!unlocked ? ` (Unlocks Class Lv ${opt.unlockClassLevel})` : ''}
                         </option>
                       ))}
                     </select>
                   </label>
+                );
+              })}
+            </div>
+            {/* Ability Pool Quick-Assign Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
+              {availableAbilities.map(({ ab, unlocked }) => {
+                const slottedIdx = activeChar.slottedAbilityIds.indexOf(ab.id);
+                const nextEmpty = [0, 1, 2, 3].find((idx) => !activeChar.slottedAbilityIds[idx]);
+                return (
+                  <div
+                    key={ab.id}
+                    className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] ${
+                      slottedIdx >= 0
+                        ? 'border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10'
+                        : unlocked
+                          ? 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/50 opacity-60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">
+                        {contentRegistry.strings.t(ab.nameKey)}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-secondary)] font-mono-num">
+                        {unlocked
+                          ? slottedIdx >= 0
+                            ? `In Slot ${slottedIdx + 1}`
+                            : `CD ${(ab.cooldownTicks / 10).toFixed(0)}s`
+                          : `Class Lv ${ab.unlockClassLevel}`}
+                      </div>
+                    </div>
+                    {unlocked && slottedIdx < 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendIntent({
+                            type: 'SET_SLOTTED_ABILITY',
+                            slotIndex: nextEmpty ?? 3,
+                            abilityId: ab.id,
+                          })
+                        }
+                        className="px-2 py-1 rounded border border-[var(--accent-gold)]/45 text-[10px] font-bold text-[var(--accent-gold)] hover:bg-[var(--accent-gold)]/15 shrink-0"
+                      >
+                        Slot
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -576,7 +673,7 @@ export function CombatView({
                       {cs.activeBossPhaseIndex >= 0
                         ? ` · Phase ${cs.activeBossPhaseIndex + 2}`
                         : ''}
-                      {` · Kills: ${cs.kills}`}
+                      {` · Defeated: ${saveState.account.codex?.killCounts?.[currentEnemy.id] ?? 0}`}
                     </span>
                     {onOpenInCodex && (
                       <button
@@ -724,9 +821,10 @@ export function CombatView({
                         className="max-w-[140px] text-[10px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5"
                       >
                         <option value="">Empty</option>
-                        {availableAbilities.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
+                        {availableAbilities.map(({ ab: opt, unlocked }) => (
+                          <option key={opt.id} value={opt.id} disabled={!unlocked}>
                             {contentRegistry.strings.t(opt.nameKey)}
+                            {!unlocked ? ` (Lv ${opt.unlockClassLevel})` : ''}
                           </option>
                         ))}
                       </select>
@@ -937,6 +1035,9 @@ export function CombatView({
                           </span>
                           <span className="px-1.5 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
                             {Math.round(enemy.xpReward * selectedRegion.xpMult)} XP
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                            Kills: {saveState.account.codex?.killCounts?.[enemy.id] ?? 0}
                           </span>
                         </div>
                       </div>

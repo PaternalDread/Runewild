@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Award,
   BookOpen,
   CheckSquare,
+  Hammer,
   ListOrdered,
   Lock,
   Minus,
@@ -57,6 +59,7 @@ interface SkillsViewProps {
   sendIntent: (intent: GameIntent) => void;
   initialSkillId?: ContentId;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
+  onOpenWorkshopForSkill?: (skillId: ContentId, stationId?: ContentId) => void;
 }
 
 export function SkillsView({
@@ -65,6 +68,7 @@ export function SkillsView({
   sendIntent,
   initialSkillId,
   onOpenInCodex,
+  onOpenWorkshopForSkill,
 }: SkillsViewProps) {
   const allSkills = useMemo(() => contentRegistry.skills.all(), []);
   const [selectedCategory, setSelectedCategory] = useState<'all' | SkillCategory>('all');
@@ -113,6 +117,40 @@ export function SkillsView({
     () => contentRegistry.actions.bySkill(effectiveSkillId),
     [effectiveSkillId]
   );
+  const selectedSkillRecipes = useMemo(
+    () => contentRegistry.recipes.bySkill(effectiveSkillId),
+    [effectiveSkillId]
+  );
+  const selectedSkillStations = useMemo(() => {
+    const ids = new Set<ContentId>();
+    for (const r of selectedSkillRecipes) {
+      if (r.stationReq?.stationId) ids.add(r.stationReq.stationId);
+    }
+    return [...ids]
+      .map((id) => contentRegistry.stations.get(id))
+      .filter((s): s is NonNullable<typeof s> => !!s);
+  }, [selectedSkillRecipes]);
+  const { visibleSkillActions, workshopMovedActions } = useMemo(() => {
+    if (selectedSkillRecipes.length === 0) {
+      return { visibleSkillActions: selectedSkillActions, workshopMovedActions: [] as typeof selectedSkillActions };
+    }
+    const recipeOutputIds = new Set<ContentId>();
+    for (const r of selectedSkillRecipes) {
+      for (const o of r.outputs) recipeOutputIds.add(o.itemId);
+    }
+    const kept: Array<(typeof selectedSkillActions)[number]> = [];
+    const moved: Array<(typeof selectedSkillActions)[number]> = [];
+    for (const act of selectedSkillActions) {
+      const isStationCraftDuplicate =
+        act.outputs.length > 0 && act.outputs.every((o) => recipeOutputIds.has(o.itemId));
+      if (isStationCraftDuplicate) {
+        moved.push(act);
+      } else {
+        kept.push(act);
+      }
+    }
+    return { visibleSkillActions: kept, workshopMovedActions: moved };
+  }, [selectedSkillActions, selectedSkillRecipes]);
   const selectedSkillPassives = useMemo(
     () => contentRegistry.passives.bySkill(effectiveSkillId),
     [effectiveSkillId]
@@ -432,9 +470,130 @@ export function SkillsView({
               </div>
             )}
 
-            {/* Actions Grid */}
+            {/* Workshop Station Crafting Separation Banner (v0.8.0) */}
+            {selectedSkillRecipes.length > 0 && (
+              <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Hammer className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[var(--text-primary)]">
+                        Workshop Station Crafting ({selectedSkillRecipes.length} Recipes)
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        Station recipes live in the Workshop tab so crafting &amp; station upgrades
+                        stay in one place:{' '}
+                        {selectedSkillStations
+                          .map((st) => {
+                            const tier = saveState.account.workshopStations[st.id] ?? 0;
+                            return `${contentRegistry.strings.t(st.nameKey)} (T${tier}/${st.tiers.length})`;
+                          })
+                          .join(', ')}
+                      </div>
+                    </div>
+                  </div>
+                  {onOpenWorkshopForSkill && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenWorkshopForSkill(
+                          selectedSkillDef.id,
+                          selectedSkillStations[0]?.id
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      Open in Workshop
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {workshopMovedActions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--accent-gold)]/20">
+                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Background Passives:
+                    </span>
+                    {workshopMovedActions.map((act) => {
+                      const linkedPassive = passiveByActionId.get(act.id);
+                      if (!linkedPassive) return null;
+                      const activePassiveSlotIdx = activeChar.passiveSlots.findIndex(
+                        (s) => s.passiveId === linkedPassive.id
+                      );
+                      const passiveUnlockedForAct = isPassiveActivityUnlocked(
+                        linkedPassive,
+                        activeChar,
+                        saveState.world,
+                        saveState.account
+                      );
+                      const firstEmptyUnlockedSlotIdx = activeChar.passiveSlots.findIndex(
+                        (s, sIdx) =>
+                          isPassiveSlotUnlocked(sIdx, activeChar, saveState.account) && !s.passiveId
+                      );
+                      return (
+                        <button
+                          key={act.id}
+                          type="button"
+                          role="switch"
+                          aria-checked={activePassiveSlotIdx >= 0}
+                          aria-label={`Toggle passive for ${contentRegistry.strings.t(act.nameKey)}`}
+                          disabled={
+                            activePassiveSlotIdx < 0 &&
+                            (!passiveUnlockedForAct || firstEmptyUnlockedSlotIdx < 0)
+                          }
+                          title={
+                            activePassiveSlotIdx >= 0
+                              ? `Running in Passive Slot ${activePassiveSlotIdx + 1} — click to stop`
+                              : !passiveUnlockedForAct
+                                ? `Passive locked (${formatPassiveActivityRequirement(linkedPassive, contentRegistry)})`
+                                : firstEmptyUnlockedSlotIdx < 0
+                                  ? 'No free unlocked passive slot available'
+                                  : `Assign to Passive Slot ${firstEmptyUnlockedSlotIdx + 1}`
+                          }
+                          onClick={() => {
+                            if (activePassiveSlotIdx >= 0) {
+                              sendIntent({
+                                type: 'ASSIGN_PASSIVE_SLOT',
+                                slotIndex: activePassiveSlotIdx,
+                                passiveId: null,
+                              });
+                            } else if (firstEmptyUnlockedSlotIdx >= 0) {
+                              sendIntent({
+                                type: 'ASSIGN_PASSIVE_SLOT',
+                                slotIndex: firstEmptyUnlockedSlotIdx,
+                                passiveId: linkedPassive.id,
+                              });
+                            }
+                          }}
+                          className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed ${
+                            activePassiveSlotIdx >= 0
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-gold)]'
+                          }`}
+                        >
+                          {activePassiveSlotIdx >= 0 ? (
+                            <CheckSquare className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          )}
+                          {contentRegistry.strings.t(act.nameKey)}
+                          {activePassiveSlotIdx >= 0
+                            ? ` (#${activePassiveSlotIdx + 1})`
+                            : !passiveUnlockedForAct
+                              ? ' (Locked)'
+                              : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Actions Grid (Non-station training & gathering actions) */}
+            {visibleSkillActions.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-              {selectedSkillActions.map((act) => {
+              {visibleSkillActions.map((act) => {
                 const startOk = canStartAction(
                   act,
                   activeChar,
@@ -676,6 +835,7 @@ export function SkillsView({
                 );
               })}
             </div>
+            )}
           </div>
         )}
       </section>
@@ -688,10 +848,9 @@ export function SkillsView({
             const nextLocked = getNextLockedPassiveSlotRule(activeChar);
             const totalSkillsNow = getCharacterTotalSkillLevel(activeChar);
             const maxClassLvNow = getCharacterMaxClassLevel(activeChar);
-            const spendableGold = getSpendableGold(activeChar, saveState);
             const allPassives = contentRegistry.passives.all();
             const lockedPassives = allPassives.filter(
-              (p) => !isPassiveActivityUnlocked(p, activeChar, saveState.world)
+              (p) => !isPassiveActivityUnlocked(p, activeChar, saveState.world, saveState.account)
             );
 
             return (
@@ -739,7 +898,6 @@ export function SkillsView({
 
                     if (!unlocked && rule) {
                       const earnedFree = isPassiveSlotEarnedByProgression(idx, activeChar);
-                      const canAfford = spendableGold >= rule.goldCost;
                       return (
                         <div
                           key={idx}
@@ -766,20 +924,10 @@ export function SkillsView({
                                 Claim Free
                               </button>
                             ) : (
-                              <button
-                                type="button"
-                                disabled={!canAfford}
-                                onClick={() =>
-                                  sendIntent({
-                                    type: 'UNLOCK_PASSIVE_SLOT',
-                                    slotIndex: idx,
-                                    useGold: true,
-                                  })
-                                }
-                                className="min-h-[38px] px-3 rounded-lg border border-[var(--accent-gold)]/55 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-                              >
-                                Unlock ({formatCompactNumber(rule.goldCost)}g)
-                              </button>
+                              <span className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] text-[11px] font-semibold inline-flex items-center gap-1">
+                                <Lock className="h-3 w-3" />
+                                Progression Locked
+                              </span>
                             )}
                           </div>
                           <div className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
@@ -922,10 +1070,9 @@ export function SkillsView({
                             const earnedFree = isPassiveActivityEarnedByProgression(
                               p,
                               activeChar,
-                              saveState.world
+                              saveState.world,
+                              saveState.account
                             );
-                            const cost = p.goldUnlockCost ?? 0;
-                            const canBuy = cost > 0 && spendableGold >= cost;
                             return (
                               <div
                                 key={p.id}
@@ -952,22 +1099,12 @@ export function SkillsView({
                                   >
                                     Unlock
                                   </button>
-                                ) : cost > 0 ? (
-                                  <button
-                                    type="button"
-                                    disabled={!canBuy}
-                                    onClick={() =>
-                                      sendIntent({
-                                        type: 'UNLOCK_PASSIVE_ACTIVITY',
-                                        passiveId: p.id,
-                                        useGold: true,
-                                      })
-                                    }
-                                    className="min-h-[36px] px-2.5 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-                                  >
-                                    Buy ({cost}g)
-                                  </button>
-                                ) : null}
+                                ) : (
+                                  <span className="px-2 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-1">
+                                    <Lock className="h-3 w-3" />
+                                    Locked
+                                  </span>
+                                )}
                               </div>
                             );
                           })

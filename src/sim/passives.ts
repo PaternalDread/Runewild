@@ -27,37 +27,46 @@ export const PASSIVE_SLOT_UNLOCK_RULES: readonly PassiveSlotUnlockRule[] = [
   {
     slotIndex: 0,
     slotNumber: 1,
-    totalSkillLevelReq: 10,
-    goldCost: 150,
+    totalSkillLevelReq: 25,
+    questCompleteId: 'quest_oakhaven_provisioning',
+    questLabel: 'Oakhaven Provisioning',
+    goldCost: 0,
   },
   {
     slotIndex: 1,
     slotNumber: 2,
-    totalSkillLevelReq: 30,
-    goldCost: 600,
+    totalSkillLevelReq: 75,
+    classLevelReq: 15,
+    questCompleteId: 'quest_ironcrag_cull',
+    questLabel: 'Ironcrag Cull',
+    goldCost: 0,
   },
   {
     slotIndex: 2,
     slotNumber: 3,
-    totalSkillLevelReq: 60,
-    classLevelReq: 10,
-    goldCost: 1500,
+    totalSkillLevelReq: 150,
+    classLevelReq: 30,
+    questCompleteId: 'quest_sunken_smeltery',
+    questLabel: 'Sunken Smeltery',
+    goldCost: 0,
   },
   {
     slotIndex: 3,
     slotNumber: 4,
-    totalSkillLevelReq: 100,
-    questCompleteId: 'quest_ironcrag_cull',
-    questLabel: 'Ironcrag Cull',
-    goldCost: 5000,
+    totalSkillLevelReq: 300,
+    classLevelReq: 50,
+    questCompleteId: 'quest_fanghollow_reclamation',
+    questLabel: 'Fanghollow Reclamation',
+    goldCost: 0,
   },
   {
     slotIndex: 4,
     slotNumber: 5,
-    totalSkillLevelReq: 150,
-    questCompleteId: 'quest_sunken_smeltery',
-    questLabel: 'Sunken Smeltery',
-    goldCost: 15000,
+    totalSkillLevelReq: 600,
+    classLevelReq: 80,
+    questCompleteId: 'quest_anchor_convergence',
+    questLabel: 'The Anchor Convergence',
+    goldCost: 0,
   },
 ];
 
@@ -149,7 +158,11 @@ export function syncLegacyPassiveSlotsInPlace(
   char.unlockedPassiveSlotCount = getUnlockedPassiveSlotCount(char);
 }
 
-export function isPassiveSlotUnlocked(slotIndex: number, char: CharacterState): boolean {
+export function isPassiveSlotUnlocked(
+  slotIndex: number,
+  char: CharacterState,
+  _account?: AccountState
+): boolean {
   if (slotIndex < 0) return false;
   const maxSlots = Math.max(PASSIVE_SLOT_UNLOCK_RULES.length, char.passiveSlots.length);
   if (slotIndex >= maxSlots) return false;
@@ -196,21 +209,27 @@ export function formatPassiveSlotRequirement(rule: PassiveSlotUnlockRule): strin
   if (rule.questLabel) {
     parts.push(`Quest "${rule.questLabel}"`);
   }
-  parts.push(`${rule.goldCost.toLocaleString('en-US')}g`);
   return parts.join(' OR ');
 }
 
 export function isPassiveActivityEarnedByProgression(
   passiveDef: PassiveDef,
   char: CharacterState,
-  world: WorldState
+  world: WorldState,
+  account?: AccountState
 ): boolean {
+  if (passiveDef.stationReq && account) {
+    const ownedTier = account.workshopStations?.[passiveDef.stationReq.stationId] ?? 0;
+    if (ownedTier < passiveDef.stationReq.minTier) return false;
+  }
   const mainOk =
     passiveDef.unlockConditions.length === 0 ||
-    passiveDef.unlockConditions.every((cond) => checkUnlockCondition(cond, char, world));
+    passiveDef.unlockConditions.every((cond) => checkUnlockCondition(cond, char, world, account));
   if (mainOk) return true;
   if (passiveDef.altUnlockConditions && passiveDef.altUnlockConditions.length > 0) {
-    return passiveDef.altUnlockConditions.every((cond) => checkUnlockCondition(cond, char, world));
+    return passiveDef.altUnlockConditions.every((cond) =>
+      checkUnlockCondition(cond, char, world, account)
+    );
   }
   return false;
 }
@@ -218,10 +237,17 @@ export function isPassiveActivityEarnedByProgression(
 export function isPassiveActivityUnlocked(
   passiveDef: PassiveDef,
   char: CharacterState,
-  world: WorldState
+  world: WorldState,
+  account?: AccountState
 ): boolean {
-  if (char.unlockedPassiveIds?.includes(passiveDef.id)) return true;
-  return isPassiveActivityEarnedByProgression(passiveDef, char, world);
+  if (char.unlockedPassiveIds?.includes(passiveDef.id)) {
+    if (passiveDef.stationReq && account) {
+      const ownedTier = account.workshopStations?.[passiveDef.stationReq.stationId] ?? 0;
+      if (ownedTier < passiveDef.stationReq.minTier) return false;
+    }
+    return true;
+  }
+  return isPassiveActivityEarnedByProgression(passiveDef, char, world, account);
 }
 
 export function formatPassiveActivityRequirement(
@@ -254,10 +280,13 @@ export function formatPassiveActivityRequirement(
   if (passiveDef.altUnlockConditions && passiveDef.altUnlockConditions.length > 0) {
     parts.push(formatConds(passiveDef.altUnlockConditions));
   }
-  if (passiveDef.goldUnlockCost && passiveDef.goldUnlockCost > 0) {
-    parts.push(`${passiveDef.goldUnlockCost.toLocaleString('en-US')}g`);
+  let baseText = parts.length > 0 ? parts.join(' OR ') : 'Unlocked';
+  if (passiveDef.stationReq) {
+    const st = registry.stations.get(passiveDef.stationReq.stationId);
+    const stName = st ? registry.strings.t(st.nameKey) : passiveDef.stationReq.stationId;
+    baseText = `${baseText} + ${stName} T${passiveDef.stationReq.minTier}`;
   }
-  return parts.length > 0 ? parts.join(' OR ') : 'Unlocked';
+  return baseText;
 }
 
 export function getSpendableGold(char: CharacterState, state: SaveState): number {
@@ -288,7 +317,8 @@ export function syncEarnedPassiveUnlocksInPlace(
   char: CharacterState,
   world: WorldState,
   registry: ContentRegistry = contentRegistry,
-  events?: SimEvent[]
+  events?: SimEvent[],
+  account?: AccountState
 ): void {
   if (!Array.isArray(char.unlockedPassiveIds)) {
     char.unlockedPassiveIds = [];
@@ -334,6 +364,10 @@ export function syncEarnedPassiveUnlocksInPlace(
   for (let i = 0; i < allPassives.length; i++) {
     const pDef = allPassives[i];
     if (unlockedSet && unlockedSet.has(pDef.id)) continue;
+    if (pDef.stationReq && account) {
+      const ownedTier = account.workshopStations?.[pDef.stationReq.stationId] ?? 0;
+      if (ownedTier < pDef.stationReq.minTier) continue;
+    }
     // Fast-path inline check for the most common single skill_level condition with no alt conditions
     const conds = pDef.unlockConditions;
     if (
@@ -358,7 +392,7 @@ export function syncEarnedPassiveUnlocksInPlace(
       }
       continue;
     }
-    if (isPassiveActivityEarnedByProgression(pDef, char, world)) {
+    if (isPassiveActivityEarnedByProgression(pDef, char, world, account)) {
       char.unlockedPassiveIds.push(pDef.id);
       if (unlockedSet) unlockedSet.add(pDef.id);
       if (events) {
@@ -384,7 +418,16 @@ export function unlockPassivesForTesting(
 ): SaveState {
   const next = structuredClone(state);
   const clamped = Math.max(0, Math.min(PASSIVE_SLOT_UNLOCK_RULES.length, slotCount));
-  const allPassiveIds = registry.passives.all().map((p) => p.id);
+  const allPassives = registry.passives.all();
+  const allPassiveIds = allPassives.map((p) => p.id);
+  for (const p of allPassives) {
+    if (p.stationReq) {
+      const curTier = next.account.workshopStations[p.stationReq.stationId] ?? 0;
+      if (curTier < p.stationReq.minTier) {
+        next.account.workshopStations[p.stationReq.stationId] = p.stationReq.minTier;
+      }
+    }
+  }
   for (const ch of Object.values(next.characters)) {
     ch.unlockedPassiveSlotCount = clamped;
     ch.unlockedPassiveIds = [...allPassiveIds];

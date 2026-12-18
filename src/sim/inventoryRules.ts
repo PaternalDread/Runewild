@@ -661,7 +661,7 @@ export function routeItemWithSpillover(params: {
   state: SaveState;
   character: CharacterState;
   spec: IncomingItemSpec;
-  source: 'combat' | 'skill' | 'craft' | 'quest' | 'unequip' | 'migration' | 'generic';
+  source: 'combat' | 'skill' | 'craft' | 'salvage' | 'quest' | 'unequip' | 'migration' | 'generic';
   registry?: ContentRegistry;
   events?: SimEvent[];
   emitDetailed?: boolean;
@@ -1007,14 +1007,14 @@ export interface BulkSalvagePreview {
   totalItemCount: number;
   totalStackCount: number;
   totalXp: number;
-  returnedTotals: { itemId: ContentId; quantity: number }[];
+  returnedTotals: { itemId: ContentId; tier: ItemTierId; quantity: number }[];
   skippedProtectedCount: number;
   blockedByCapacity: boolean;
 }
 
 export function previewBulkSalvage(params: {
   items: readonly ItemInstance[];
-  source: 'inventory' | 'bank';
+  source: 'inventory' | 'bank' | 'overflow';
   maxSlots: number;
   filter: BulkActionFilter;
   computeSalvage: (
@@ -1029,7 +1029,7 @@ export function previewBulkSalvage(params: {
   const tierSet = new Set(filter.tiers);
   const matchedInstanceIds: string[] = [];
   const matchedSet = new Set<string>();
-  const returnMap = new Map<ContentId, number>();
+  const returnMap = new Map<string, { itemId: ContentId; tier: ItemTierId; quantity: number }>();
   const groupedLines = new Map<string, BulkSalvagePreviewLine>();
   let totalItemCount = 0;
   let totalXp = 0;
@@ -1054,7 +1054,17 @@ export function previewBulkSalvage(params: {
     const lineXp = salv.xpGained * inst.quantity;
     totalXp += lineXp;
     for (const r of salv.returnedItems) {
-      returnMap.set(r.itemId, (returnMap.get(r.itemId) ?? 0) + r.quantity * inst.quantity);
+      const rKey = `${r.itemId}::${inst.tier}`;
+      const prev = returnMap.get(rKey);
+      if (prev) {
+        prev.quantity += r.quantity * inst.quantity;
+      } else {
+        returnMap.set(rKey, {
+          itemId: r.itemId,
+          tier: inst.tier,
+          quantity: r.quantity * inst.quantity,
+        });
+      }
     }
 
     const gKey = `${inst.itemId}::${inst.tier}`;
@@ -1073,17 +1083,18 @@ export function previewBulkSalvage(params: {
   }
 
   const lines = [...groupedLines.values()].sort((a, b) => b.totalQty - a.totalQty);
-  const returnedTotals = [...returnMap.entries()]
-    .map(([itemId, quantity]) => ({ itemId, quantity }))
-    .sort((a, b) => b.quantity - a.quantity);
+  const returnedTotals = [...returnMap.values()].sort((a, b) => b.quantity - a.quantity);
 
   const remainingAfterRemove = items.filter((inst) => !matchedSet.has(inst.instanceId));
   const incomingSpecs: IncomingItemSpec[] = returnedTotals.map((r) => ({
     itemId: r.itemId,
-    tier: 'common',
+    tier: r.tier,
     quantity: r.quantity,
   }));
-  const fits = canFitItemsInContainer(remainingAfterRemove, incomingSpecs, maxSlots, registry);
+  const fits =
+    params.source === 'overflow'
+      ? true
+      : canFitItemsInContainer(remainingAfterRemove, incomingSpecs, maxSlots, registry);
 
   return {
     lines,

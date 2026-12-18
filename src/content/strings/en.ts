@@ -12,6 +12,8 @@ import { PART3A_STRINGS } from './part3aStrings';
 import { PART3B_STRINGS } from './part3bStrings';
 import { PART4A_STRINGS } from './part4aStrings';
 import { SET_STRINGS } from '../sets';
+import { GENERATED_PASSIVE_STRINGS } from '../skills';
+import { CLASS_TRIAL_QUEST_STRINGS } from '../quests/part4aQuests';
 
 export const STRINGS_EN: StringTable = {
   // 7 Item Tiers
@@ -405,6 +407,7 @@ export const STRINGS_EN: StringTable = {
   'ui.nav.map': 'World Map',
   'ui.nav.factions': 'Factions',
   'ui.nav.achievements': 'Achievements',
+  'ui.nav.stats': 'Statistics',
   'ui.nav.settings': 'Settings',
 
   // M11 5-Step Onboarding Tour
@@ -436,7 +439,7 @@ export const STRINGS_EN: StringTable = {
 
   // M11 First-Use Contextual Tips
   'tip.skills':
-    'Tip: Unlock Passive Slots (0/5) by raising Total Skill Levels, completing quests, or spending gold so multiple activities run concurrently.',
+    'Tip: Unlock Passive Slots (0/5) by raising Total Skill Levels, advancing Class Levels, or completing Main Story quests so multiple activities run concurrently.',
   'tip.workshop':
     'Tip: Stations built in the Workshop unlock permanently for every character on your account. Switch to Crafting DAG to trace any material chain.',
   'tip.combat':
@@ -497,5 +500,9 @@ export const STRINGS_EN: StringTable = {
 
   // v0.7.0 Equipment Sets, Items & Recipes
   ...SET_STRINGS,
+
+  // v0.8.0 Generated Action Passives & Class Trial Quests
+  ...GENERATED_PASSIVE_STRINGS,
+  ...CLASS_TRIAL_QUEST_STRINGS,
 };
 

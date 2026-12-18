@@ -96,9 +96,21 @@ export function getStarterKitForClass(
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
   }
-  if (classId === 'ranger' || classId === 'marksman' || classId === 'beastmaster' || classId === 'artificer') {
+  if (classId === 'ranger' || classId === 'beastmaster') {
     return [
-      { itemId: 'item_birch_bow', quantity: 1 },
+      { itemId: 'item_birch_shortbow', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'marksman' || classId === 'artificer') {
+    return [
+      { itemId: 'item_birch_crossbow', quantity: 1 },
+      { itemId: 'item_hearth_ration', quantity: 2 },
+    ];
+  }
+  if (classId === 'lancer') {
+    return [
+      { itemId: 'item_copper_spear', quantity: 1 },
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
   }
@@ -111,6 +123,7 @@ export function getStarterKitForClass(
   }
   if (classId === 'cleric') {
     return [
+      { itemId: 'item_birch_staff', quantity: 1 },
       { itemId: 'item_wooden_buckler', quantity: 1 },
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
@@ -127,9 +140,15 @@ export function getStarterKitForClass(
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
   }
-  if (classId === 'warlock' || classId === 'necromancer' || classId === 'druid' || classId === 'shaman' || classId === 'monk' || classId === 'lancer') {
+  if (
+    classId === 'warlock' ||
+    classId === 'necromancer' ||
+    classId === 'druid' ||
+    classId === 'shaman' ||
+    classId === 'monk'
+  ) {
     return [
-      { itemId: 'item_leather_gloves', quantity: 1 },
+      { itemId: 'item_birch_staff', quantity: 1 },
       { itemId: 'item_hearth_ration', quantity: 2 },
     ];
   }
@@ -146,6 +165,7 @@ export function isClassEarnedByProgression(
   world: WorldState
 ): boolean {
   if (classDef.isStarter || classDef.unlockConditions.length === 0) return true;
+  if (character.completedQuestIds.includes(`quest_class_trial_${classDef.id}`)) return true;
   return classDef.unlockConditions.every((cond) => checkUnlockCondition(cond, character, world));
 }
 
@@ -168,8 +188,9 @@ export function formatClassUnlockRequirement(
       return `${c.type} ${c.amount}`;
     })
     .join(' & ');
-  if (classDef.goldUnlockCost && classDef.goldUnlockCost > 0) {
-    return `${condText} OR ${classDef.goldUnlockCost.toLocaleString('en-US')}g`;
+  const trialQuest = registry.quests.get(`quest_class_trial_${classDef.id}`);
+  if (trialQuest) {
+    return `${condText} OR Quest "${registry.strings.t(trialQuest.nameKey)}"`;
   }
   return condText;
 }

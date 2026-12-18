@@ -210,7 +210,7 @@ describe('Post-MVP Mega-Batch 1 — Phase 0 Hooks, 34 Skills, 96 Materials, 12 S
     const rawSeeds: [ContentId, number][] = [
       ['item_birch_log', 20],
       ['item_yew_log', 20],
-      ['item_linen_fiber', 20],
+      ['item_linen_fiber', 40],
       ['item_wolf_hide', 20],
       ['item_wheat_grain', 20],
       ['item_barley_grain', 20],

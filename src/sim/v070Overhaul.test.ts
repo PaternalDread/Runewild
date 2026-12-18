@@ -204,8 +204,17 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     // Unmapped legacy `hands` safely moved into carried inventory (zero item loss!)
     expect(mChar.inventory.some((i) => i.instanceId === 'leg_h')).toBe(true);
 
-    // 2H Weapon mutual exclusion with off_hand
-    const twoHanded = contentRegistry.items.all().find((i) => i.isTwoHanded && i.equipSlot === 'main_hand' && !i.allowedClassIds)!;
+    // 2H Weapon mutual exclusion with off_hand (pick a 2H weapon compatible with Warrior's allowedWeaponClasses)
+    const warriorWeaponClasses = new Set(contentRegistry.classes.get(mChar.classId)?.allowedWeaponClasses ?? []);
+    const twoHanded = contentRegistry.items
+      .all()
+      .find(
+        (i) =>
+          i.isTwoHanded &&
+          i.equipSlot === 'main_hand' &&
+          !i.allowedClassIds &&
+          (!i.weaponClass || warriorWeaponClasses.has(i.weaponClass))
+      )!;
     expect(twoHanded).toBeDefined();
     let state = dispatchIntent(
       migrated,

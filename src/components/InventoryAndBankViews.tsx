@@ -167,10 +167,49 @@ export function InventoryGearView({
   const [search, setSearch] = useState('');
   const [filterKind, setFilterKind] = useState<InvFilterKind>('all');
   const [sortMode, setSortMode] = useState<ItemSortMode>('newest');
+  const [overflowSearch, setOverflowSearch] = useState('');
+  const [overflowTier, setOverflowTier] = useState<'all' | ItemTierId>('all');
+  const [overflowKind, setOverflowKind] = useState<InvFilterKind>('all');
+  const [overflowSort, setOverflowSort] = useState<'newest' | 'tier' | 'qty' | 'name'>('newest');
+  const [overflowQtys, setOverflowQtys] = useState<Record<string, string>>({});
   const [discardTarget, setDiscardTarget] = useState<{
     source: 'inventory' | 'bank' | 'overflow';
     inst: ItemInstance;
   } | null>(null);
+
+  const filteredOverflowItems = useMemo(() => {
+    const q = overflowSearch.trim().toLowerCase();
+    const list = saveState.overflowStash.filter((inst) => {
+      const def = contentRegistry.items.get(inst.itemId);
+      if (overflowTier !== 'all' && inst.tier !== overflowTier) return false;
+      if (!matchesInvFilter(def, overflowKind)) return false;
+      if (!q) return true;
+      const name = def ? contentRegistry.strings.t(def.nameKey).toLowerCase() : inst.itemId;
+      return name.includes(q) || inst.tier.includes(q);
+    });
+    if (overflowSort === 'tier') {
+      return [...list].sort(
+        (a, b) => ALL_ITEM_TIERS.indexOf(b.tier) - ALL_ITEM_TIERS.indexOf(a.tier)
+      );
+    }
+    if (overflowSort === 'qty') {
+      return [...list].sort((a, b) => b.quantity - a.quantity);
+    }
+    if (overflowSort === 'name') {
+      return [...list].sort((a, b) => {
+        const na = contentRegistry.strings.t(contentRegistry.items.get(a.itemId)?.nameKey ?? a.itemId);
+        const nb = contentRegistry.strings.t(contentRegistry.items.get(b.itemId)?.nameKey ?? b.itemId);
+        return na.localeCompare(nb);
+      });
+    }
+    return list;
+  }, [saveState.overflowStash, overflowSearch, overflowTier, overflowKind, overflowSort]);
+
+  const getOverflowClaimQty = (instanceId: string, maxQty: number): number => {
+    const raw = overflowQtys[instanceId];
+    if (raw === undefined || raw === '') return maxQty;
+    return Math.max(1, Math.min(maxQty, Math.floor(Number(raw) || 1)));
+  };
 
   const derived = useMemo(
     () => computeCharacterDerivedStats(activeChar, contentRegistry),
@@ -848,51 +887,186 @@ export function InventoryGearView({
         </div>
       </section>
 
-      {/* Overflow Stash / Mailbox Panel (shown when excess stacks await claiming) */}
+      {/* Overflow Stash / Mailbox Panel (8D — Search, Filter, Sort, Partial Claim, Bulk Sell/Salvage) */}
       {saveState.overflowStash.length > 0 && (
-        <section className="rounded-2xl border border-amber-500/45 bg-amber-500/5 p-4 sm:p-5 space-y-3">
+        <section
+          data-testid="overflow-stash-panel"
+          className="rounded-2xl border border-amber-500/45 bg-amber-500/5 p-4 sm:p-5 space-y-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Inbox className="h-5 w-5 text-amber-400 shrink-0" />
               <div>
                 <h2 className="font-display text-base font-bold text-amber-200">
-                  Overflow Stash / Mailbox ({saveState.overflowStash.length} Stacks)
+                  Overflow Stash / Mailbox ({filteredOverflowItems.length}/{saveState.overflowStash.length} Stacks)
                 </h2>
                 <p className="text-xs text-amber-200/80">
-                  Inventory &amp; Bank full — buy bank slots or sell junk to claim items (zero item loss).
+                  Filter, partial-claim to Bag or Bank, or bulk-sell/salvage overflow stacks directly (zero item loss).
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => sendIntent({ type: 'CLAIM_ALL_OVERFLOW' })}
-              className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
-            >
-              Claim All Available
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => sendIntent({ type: 'CLAIM_ALL_OVERFLOW' })}
+                className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+              >
+                Claim All Available
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const shopId =
+                    contentRegistry.shops.get('shop_oakhaven_outfitter')?.id ??
+                    contentRegistry.shops.all()[0]?.id;
+                  if (!shopId) return;
+                  sendIntent({
+                    type: 'SHOP_SELL_BULK',
+                    shopId,
+                    source: 'overflow',
+                    filter: {
+                      categories: ['junk', 'gear', 'material', 'consumable'],
+                      tiers: overflowTier === 'all' ? [...ALL_ITEM_TIERS] : [overflowTier],
+                    },
+                    sendProceedsToBank: true,
+                  });
+                }}
+                className="min-h-[34px] px-2.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-200 text-xs font-semibold"
+              >
+                Bulk Sell ({overflowTier === 'all' ? 'All Tiers' : overflowTier})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  sendIntent({
+                    type: 'BULK_SALVAGE',
+                    source: 'overflow',
+                    filter: {
+                      categories: ['gear'],
+                      tiers: overflowTier === 'all' ? [...ALL_ITEM_TIERS] : [overflowTier],
+                    },
+                  })
+                }
+                className="min-h-[34px] px-2.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 text-xs font-semibold"
+              >
+                Bulk Salvage Gear
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {saveState.overflowStash.map((inst) => {
+
+          {/* Overflow Search, Rarity, Kind & Sort Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={overflowSearch}
+              onChange={(e) => setOverflowSearch(e.target.value)}
+              placeholder="Search overflow..."
+              aria-label="Search overflow stash"
+              className="flex-1 min-w-[140px] min-h-[32px] px-2.5 rounded-lg border border-amber-500/35 bg-[var(--bg-surface)] text-xs"
+            />
+            <select
+              aria-label="Filter overflow rarity"
+              value={overflowTier}
+              onChange={(e) => setOverflowTier(e.target.value as 'all' | ItemTierId)}
+              className="min-h-[32px] px-2 rounded-lg border border-amber-500/35 bg-[var(--bg-surface)] text-xs"
+            >
+              <option value="all">All Rarities</option>
+              {ALL_ITEM_TIERS.map((t) => (
+                <option key={t} value={t}>
+                  {contentRegistry.strings.t(contentRegistry.itemTiers.get(t)?.nameKey ?? t)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter overflow kind"
+              value={overflowKind}
+              onChange={(e) => setOverflowKind(e.target.value as InvFilterKind)}
+              className="min-h-[32px] px-2 rounded-lg border border-amber-500/35 bg-[var(--bg-surface)] text-xs"
+            >
+              <option value="all">All Types</option>
+              <option value="material">Materials</option>
+              <option value="equipment">Equipment</option>
+              <option value="tool">Tools</option>
+              <option value="consumable">Consumables</option>
+            </select>
+            <select
+              aria-label="Sort overflow"
+              value={overflowSort}
+              onChange={(e) => setOverflowSort(e.target.value as 'newest' | 'tier' | 'qty' | 'name')}
+              className="min-h-[32px] px-2 rounded-lg border border-amber-500/35 bg-[var(--bg-surface)] text-xs"
+            >
+              <option value="newest">Sort: Newest</option>
+              <option value="tier">Sort: Highest Rarity</option>
+              <option value="qty">Sort: Quantity</option>
+              <option value="name">Sort: Name</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pr-1">
+            {filteredOverflowItems.map((inst) => {
               const def = contentRegistry.items.get(inst.itemId);
               const tierDef = contentRegistry.itemTiers.get(inst.tier);
+              const claimQty = getOverflowClaimQty(inst.instanceId, inst.quantity);
               return (
                 <div
                   key={inst.instanceId}
-                  className="rounded-xl border border-amber-500/30 bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2"
+                  className="rounded-xl border border-amber-500/30 bg-[var(--bg-surface)] p-2.5 space-y-2"
                 >
-                  <div className="min-w-0">
-                    <div
-                      title={`Exact quantity: ${formatExactNumber(inst.quantity)}`}
-                      className="text-xs font-semibold truncate"
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div
+                        title={`Exact quantity: ${formatExactNumber(inst.quantity)}`}
+                        className="text-xs font-semibold truncate"
+                      >
+                        {def ? contentRegistry.strings.t(def.nameKey) : inst.itemId} ×
+                        {formatCompactNumber(inst.quantity)}
+                      </div>
+                      <div className="text-[10px] font-mono-num" style={{ color: tierDef?.colorHex }}>
+                        {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Discard overflow item"
+                      onClick={() => setDiscardTarget({ source: 'overflow', inst })}
+                      className="min-h-[26px] px-1.5 rounded-md border border-red-500/30 text-red-300 shrink-0"
                     >
-                      {def ? contentRegistry.strings.t(def.nameKey) : inst.itemId} ×
-                      {formatCompactNumber(inst.quantity)}
-                    </div>
-                    <div className="text-[10px] font-mono-num" style={{ color: tierDef?.colorHex }}>
-                      {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
-                    </div>
+                      <Trash2 className="h-3 w-3" />
+                    </button>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {inst.quantity > 1 && (
+                      <>
+                        <input
+                          type="number"
+                          min={1}
+                          max={inst.quantity}
+                          aria-label={`Claim quantity for ${def ? contentRegistry.strings.t(def.nameKey) : inst.itemId}`}
+                          value={overflowQtys[inst.instanceId] ?? String(inst.quantity)}
+                          onChange={(e) =>
+                            setOverflowQtys((prev) => ({
+                              ...prev,
+                              [inst.instanceId]: e.target.value,
+                            }))
+                          }
+                          className="w-14 min-h-[26px] px-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-mono-num"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendIntent({
+                              type: 'CLAIM_OVERFLOW_ITEM',
+                              instanceId: inst.instanceId,
+                              destination: 'inventory',
+                              quantity: 1,
+                            })
+                          }
+                          className="min-h-[26px] px-1.5 rounded-md border border-[var(--border-hairline)] text-[10px] font-mono-num"
+                        >
+                          1→Bag
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -900,9 +1074,10 @@ export function InventoryGearView({
                           type: 'CLAIM_OVERFLOW_ITEM',
                           instanceId: inst.instanceId,
                           destination: 'inventory',
+                          quantity: claimQty,
                         })
                       }
-                      className="min-h-[28px] px-2 rounded-md bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold"
+                      className="min-h-[26px] px-2 rounded-md bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-semibold"
                     >
                       To Bag
                     </button>
@@ -913,19 +1088,12 @@ export function InventoryGearView({
                           type: 'CLAIM_OVERFLOW_ITEM',
                           instanceId: inst.instanceId,
                           destination: 'bank',
+                          quantity: claimQty,
                         })
                       }
-                      className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px]"
+                      className="min-h-[26px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px]"
                     >
                       To Bank
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Discard overflow item"
-                      onClick={() => setDiscardTarget({ source: 'overflow', inst })}
-                      className="min-h-[28px] px-1.5 rounded-md border border-red-500/30 text-red-300"
-                    >
-                      <Trash2 className="h-3 w-3" />
                     </button>
                   </div>
                 </div>
@@ -1402,12 +1570,15 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
   const [bankTab, setBankTab] = useState<BankTabFilter>('General');
   const [bankSearch, setBankSearch] = useState('');
   const [bankSortMode, setBankSortMode] = useState<ItemSortMode>('newest');
+  const [bankTierFilter, setBankTierFilter] = useState<'all' | ItemTierId>('all');
+  const [bankGroupMode, setBankGroupMode] = useState<'none' | 'tier' | 'material' | 'set' | 'slot'>('none');
+  const [bankSetOnly, setBankSetOnly] = useState(false);
   const [dragPayload, setDragPayload] = useState<{
     source: 'inventory' | 'bank';
     instanceId: string;
   } | null>(null);
   const [shopMode, setShopMode] = useState<'buy' | 'sell'>('buy');
-  const [sellSource, setSellSource] = useState<'inventory' | 'bank'>('inventory');
+  const [sellSource, setSellSource] = useState<'inventory' | 'bank' | 'overflow'>('inventory');
   const [bulkFilter, setBulkFilter] = useState<BulkActionFilter>(() => ({
     categories: [...BULK_FILTER_PRESETS.poor_junk.filter.categories],
     tiers: [...BULK_FILTER_PRESETS.poor_junk.filter.tiers],
@@ -1436,13 +1607,54 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
     return saveState.sharedBank.items.filter((inst) => {
       const def = contentRegistry.items.get(inst.itemId);
       if (!matchesBankTab(def, bankTab)) return false;
+      if (bankTierFilter !== 'all' && inst.tier !== bankTierFilter) return false;
+      if (bankSetOnly && !def?.setId) return false;
       if (!q) return true;
       const name = def ? contentRegistry.strings.t(def.nameKey).toLowerCase() : inst.itemId;
-      return name.includes(q) || inst.tier.includes(q);
+      const setName = def?.setId
+        ? contentRegistry.strings.t(contentRegistry.sets.get(def.setId)?.nameKey ?? def.setId).toLowerCase()
+        : '';
+      return name.includes(q) || inst.tier.includes(q) || setName.includes(q);
     });
-  }, [saveState.sharedBank.items, bankTab, bankSearch]);
+  }, [saveState.sharedBank.items, bankTab, bankSearch, bankTierFilter, bankSetOnly]);
 
-  const sellList = sellSource === 'bank' ? saveState.sharedBank.items : activeChar.inventory;
+  const groupedBankItems = useMemo(() => {
+    if (bankGroupMode === 'none') {
+      return [{ groupKey: 'all', label: '', items: filteredBankItems }];
+    }
+    const map = new Map<string, { label: string; items: ItemInstance[] }>();
+    for (const inst of filteredBankItems) {
+      const def = contentRegistry.items.get(inst.itemId);
+      let key = 'Other';
+      let label = 'Other';
+      if (bankGroupMode === 'tier') {
+        key = inst.tier;
+        label = contentRegistry.strings.t(contentRegistry.itemTiers.get(inst.tier)?.nameKey ?? inst.tier);
+      } else if (bankGroupMode === 'material') {
+        const mat = def?.materialId ? contentRegistry.materials.get(def.materialId) : undefined;
+        key = mat?.ladder ?? 'misc';
+        label = mat ? `Material: ${mat.ladder}` : 'Non-Material / Misc';
+      } else if (bankGroupMode === 'set') {
+        const setDef = def?.setId ? contentRegistry.sets.get(def.setId) : undefined;
+        key = def?.setId ?? 'no_set';
+        label = setDef ? `Set: ${contentRegistry.strings.t(setDef.nameKey)}` : 'Non-Set Items';
+      } else if (bankGroupMode === 'slot') {
+        key = def?.equipSlot ?? def?.kind ?? 'misc';
+        label = def?.equipSlot ? `Slot: ${def.equipSlot}` : `Type: ${def?.kind ?? 'misc'}`;
+      }
+      const bucket = map.get(key) ?? { label, items: [] };
+      bucket.items.push(inst);
+      map.set(key, bucket);
+    }
+    return [...map.entries()].map(([groupKey, v]) => ({ groupKey, ...v }));
+  }, [filteredBankItems, bankGroupMode]);
+
+  const sellList =
+    sellSource === 'bank'
+      ? saveState.sharedBank.items
+      : sellSource === 'overflow'
+        ? saveState.overflowStash
+        : activeChar.inventory;
 
   const bulkSellPreview = useMemo(() => {
     if (!shop) return null;
@@ -1461,12 +1673,17 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
       previewBulkSalvage({
         items: sellList,
         source: sellSource,
-        maxSlots: sellSource === 'bank' ? saveState.sharedBank.maxSlots : BASE_INVENTORY_SLOTS,
+        maxSlots:
+          sellSource === 'bank'
+            ? saveState.sharedBank.maxSlots
+            : sellSource === 'overflow'
+              ? Math.max(saveState.overflowStash.length + 50, 200)
+              : BASE_INVENTORY_SLOTS,
         filter: bulkFilter,
         computeSalvage: computeSalvageOutputs,
         registry: contentRegistry,
       }),
-    [sellList, sellSource, saveState.sharedBank.maxSlots, bulkFilter]
+    [sellList, sellSource, saveState.sharedBank.maxSlots, saveState.overflowStash.length, bulkFilter]
   );
 
   const toggleBulkCategory = (cat: BulkItemCategory) => {
@@ -1672,9 +1889,45 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                 type="text"
                 value={bankSearch}
                 onChange={(e) => setBankSearch(e.target.value)}
-                placeholder="Search vault..."
+                placeholder="Search vault or set..."
                 className="flex-1 min-w-[120px] min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs"
               />
+              <select
+                aria-label="Filter bank rarity"
+                value={bankTierFilter}
+                onChange={(e) => setBankTierFilter(e.target.value as 'all' | ItemTierId)}
+                className="min-h-[32px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs"
+              >
+                <option value="all">All Rarities</option>
+                {ALL_ITEM_TIERS.map((t) => (
+                  <option key={t} value={t}>
+                    {contentRegistry.strings.t(contentRegistry.itemTiers.get(t)?.nameKey ?? t)}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Group bank items"
+                value={bankGroupMode}
+                onChange={(e) =>
+                  setBankGroupMode(e.target.value as 'none' | 'tier' | 'material' | 'set' | 'slot')
+                }
+                className="min-h-[32px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs"
+              >
+                <option value="none">Group: None</option>
+                <option value="tier">Group: Rarity</option>
+                <option value="material">Group: Material</option>
+                <option value="set">Group: Gear Set</option>
+                <option value="slot">Group: Equip Slot</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer px-2 py-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                <input
+                  type="checkbox"
+                  checked={bankSetOnly}
+                  onChange={(e) => setBankSetOnly(e.target.checked)}
+                  className="accent-[var(--accent-gold)]"
+                />
+                Set Gear Only
+              </label>
             </div>
 
             {filteredBankItems.length === 0 ? (
@@ -1682,8 +1935,15 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                 Shared Bank tab is empty. Deposit items from Carried Bag or drag them here.
               </div>
             ) : (
-              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {filteredBankItems.map((inst) => {
+              <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                {groupedBankItems.map((grp) => (
+                  <div key={grp.groupKey} className="space-y-2">
+                    {grp.label && (
+                      <div className="text-[10px] uppercase tracking-wider font-bold text-[var(--accent-gold)] px-1">
+                        {grp.label} ({grp.items.length})
+                      </div>
+                    )}
+                    {grp.items.map((inst) => {
                   const def = contentRegistry.items.get(inst.itemId);
                   const tierDef = contentRegistry.itemTiers.get(inst.tier);
                   const unitVal = computeItemUnitValue(inst.itemId, inst.tier, contentRegistry);
@@ -1863,6 +2123,8 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                     </div>
                   );
                 })}
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -2171,9 +2433,13 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
             <div className="space-y-4">
               {/* Source Selector */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[var(--text-secondary)]">Source:</span>
-                  {(['inventory', 'bank'] as const).map((src) => (
+                  {(
+                    saveState.overflowStash.length > 0
+                      ? (['inventory', 'bank', 'overflow'] as const)
+                      : (['inventory', 'bank'] as const)
+                  ).map((src) => (
                     <button
                       key={src}
                       type="button"
@@ -2184,7 +2450,11 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                           : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                       }`}
                     >
-                      {src === 'inventory' ? 'Sell from Bag' : 'Sell from Bank'}
+                      {src === 'inventory'
+                        ? 'Sell from Bag'
+                        : src === 'bank'
+                          ? 'Sell from Bank'
+                          : `Sell from Overflow (${saveState.overflowStash.length})`}
                     </button>
                   ))}
                 </div>
@@ -2204,7 +2474,13 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="font-display text-sm font-bold">
-                      Bulk Sell &amp; Bulk Salvage ({sellSource === 'bank' ? 'Bank Vault' : 'Carried Bag'})
+                      Bulk Sell &amp; Bulk Salvage (
+                      {sellSource === 'bank'
+                        ? 'Bank Vault'
+                        : sellSource === 'overflow'
+                          ? 'Overflow Stash'
+                          : 'Carried Bag'}
+                      )
                     </h3>
                     <p className="text-[11px] text-[var(--text-secondary)]">
                       Equipped gear, Tool Belt, quest/lore/blueprints, locked items, and no-sell items are always protected.
@@ -2490,17 +2766,21 @@ export function BankAndShopView({ saveState, activeChar, sendIntent }: SharedPro
                       Expected Material Returns (+{bulkSalvagePreview.totalXp} XP):
                     </div>
                     <div className="flex flex-wrap gap-1.5 font-mono-num text-[11px]">
-                      {bulkSalvagePreview.returnedTotals.map((m) => (
-                        <span
-                          key={m.itemId}
-                          className="px-2 py-0.5 rounded bg-black/25 border border-emerald-500/30"
-                        >
-                          +{m.quantity}×{' '}
-                          {contentRegistry.strings.t(
-                            contentRegistry.items.get(m.itemId)?.nameKey ?? m.itemId
-                          )}
-                        </span>
-                      ))}
+                      {bulkSalvagePreview.returnedTotals.map((m) => {
+                        const tDef = contentRegistry.itemTiers.get(m.tier);
+                        return (
+                          <span
+                            key={`${m.itemId}::${m.tier}`}
+                            className="px-2 py-0.5 rounded bg-black/25 border border-emerald-500/30"
+                          >
+                            +{m.quantity}×{' '}
+                            {contentRegistry.strings.t(
+                              contentRegistry.items.get(m.itemId)?.nameKey ?? m.itemId
+                            )}{' '}
+                            <span style={{ color: tDef?.colorHex }}>[{m.tier}]</span>
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 </>

@@ -4,6 +4,7 @@ import type {
   MilestoneDef,
   PassiveDef,
   SkillDef,
+  StringTable,
   XpCurveDef,
 } from '../../types/schema';
 import { RECIPES } from '../recipes';
@@ -571,7 +572,7 @@ export const MILESTONES: MilestoneDef[] = [
   ...MEGA_BATCH_2_RSS_MILESTONES,
 ];
 
-export const PASSIVES: PassiveDef[] = [
+const HANDCRAFTED_PASSIVES: PassiveDef[] = [
   {
     id: 'passive_lumber_camp',
     skillId: 'woodcutting',
@@ -579,8 +580,7 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.lumber_camp.name',
     slotCost: 1,
     cycleMultiplierTicks: 60,
-    unlockConditions: [{ type: 'skill_level', targetId: 'woodcutting', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'woodcutting', amount: 15 }],
   },
   {
     id: 'passive_clockwork_mining_rig',
@@ -589,8 +589,7 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.mining_rig.name',
     slotCost: 1,
     cycleMultiplierTicks: 80,
-    unlockConditions: [{ type: 'skill_level', targetId: 'mining', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'mining', amount: 15 }],
   },
   {
     id: 'passive_blast_furnace',
@@ -600,8 +599,7 @@ export const PASSIVES: PassiveDef[] = [
     slotCost: 1,
     cycleMultiplierTicks: 100,
     stationReq: { stationId: 'station_smelter', minTier: 1 },
-    unlockConditions: [{ type: 'skill_level', targetId: 'smithing', amount: 10 }],
-    goldUnlockCost: 250,
+    unlockConditions: [{ type: 'skill_level', targetId: 'smithing', amount: 16 }],
   },
   {
     id: 'passive_hearth_slow_cooker',
@@ -611,8 +609,7 @@ export const PASSIVES: PassiveDef[] = [
     slotCost: 1,
     cycleMultiplierTicks: 60,
     stationReq: { stationId: 'station_hearth', minTier: 1 },
-    unlockConditions: [{ type: 'skill_level', targetId: 'cooking', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'cooking', amount: 16 }],
   },
   {
     id: 'passive_sparring_dummy',
@@ -621,9 +618,8 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.sparring_dummy.name',
     slotCost: 1,
     cycleMultiplierTicks: 60,
-    unlockConditions: [{ type: 'skill_level', targetId: 'attack', amount: 5 }],
-    altUnlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'attack', amount: 15 }],
+    altUnlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 15 }],
   },
   {
     id: 'passive_stone_lift_rig',
@@ -632,8 +628,7 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.stone_lift_rig.name',
     slotCost: 1,
     cycleMultiplierTicks: 60,
-    unlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'strength', amount: 15 }],
   },
   {
     id: 'passive_shield_wall_frame',
@@ -642,8 +637,7 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.shield_wall_frame.name',
     slotCost: 1,
     cycleMultiplierTicks: 60,
-    unlockConditions: [{ type: 'skill_level', targetId: 'defense', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'defense', amount: 15 }],
   },
   {
     id: 'passive_endurance_march',
@@ -652,11 +646,96 @@ export const PASSIVES: PassiveDef[] = [
     nameKey: 'passive.endurance_march.name',
     slotCost: 1,
     cycleMultiplierTicks: 60,
-    unlockConditions: [{ type: 'skill_level', targetId: 'constitution', amount: 5 }],
-    goldUnlockCost: 100,
+    unlockConditions: [{ type: 'skill_level', targetId: 'constitution', amount: 15 }],
   },
   ...EXTRA_PASSIVES_FOR_EXISTING_SKILLS,
   ...MEGA_BATCH_1_PASSIVES,
   ...MEGA_BATCH_2_AMC_PASSIVES,
   ...MEGA_BATCH_2_RSS_PASSIVES,
 ];
+
+function formatSlugTitle(raw: string): string {
+  return raw
+    .replace(/^act_/, '')
+    .split('_')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+export const GENERATED_PASSIVE_STRINGS: StringTable = {};
+
+function buildAllPassives(): PassiveDef[] {
+  const actionById = new Map<string, ActionDef>();
+  for (const act of ACTIONS) {
+    actionById.set(act.id, act);
+  }
+
+  // Map skillId -> default primary station requirement from RECIPES (for station-bound passives)
+  const stationBySkill = new Map<string, { stationId: string; minTier: number }>();
+  for (const rec of RECIPES) {
+    if (rec.stationReq && !stationBySkill.has(rec.skillId)) {
+      stationBySkill.set(rec.skillId, { stationId: rec.stationReq.stationId, minTier: 1 });
+    }
+  }
+
+  const normalized: PassiveDef[] = [];
+  const coveredActionIds = new Set<string>();
+  const usedPassiveIds = new Set<string>();
+
+  for (const p of HANDCRAFTED_PASSIVES) {
+    const act = actionById.get(p.actionId);
+    const minGate = act ? Math.max(15, act.levelReq <= 1 ? 15 : act.levelReq + 14) : 15;
+    const normConds = p.unlockConditions.map((c) =>
+      c.type === 'skill_level' && c.amount < minGate ? { ...c, amount: minGate } : c
+    );
+    const normAlt = p.altUnlockConditions?.map((c) =>
+      c.type === 'skill_level' && c.amount < minGate ? { ...c, amount: minGate } : c
+    );
+    const nextPassive: PassiveDef = {
+      ...p,
+      unlockConditions: normConds,
+      altUnlockConditions: normAlt,
+      goldUnlockCost: undefined,
+    };
+    normalized.push(nextPassive);
+    coveredActionIds.add(p.actionId);
+    usedPassiveIds.add(p.id);
+  }
+
+  // Programmatically generate PassiveDefs for EVERY remaining passive-eligible action (100% coverage)
+  for (const act of ACTIONS) {
+    if (!act.isPassiveEligible) continue;
+    if (coveredActionIds.has(act.id)) continue;
+
+    const slug = act.id.replace(/^act_/, '');
+    let candidateId = `passive_${slug}`;
+    if (usedPassiveIds.has(candidateId)) {
+      candidateId = `passive_${act.skillId}_${slug}`;
+    }
+    const nameKey = `passive.${candidateId.replace(/^passive_/, '')}.name`;
+    GENERATED_PASSIVE_STRINGS[nameKey] = `Auto: ${formatSlugTitle(act.id)}`;
+
+    const skillStation = stationBySkill.get(act.skillId);
+    const isStationCraftAction = act.inputs.length > 0 && Boolean(skillStation);
+    const levelGate = Math.max(15, act.levelReq <= 1 ? 15 : act.levelReq + 14);
+    const cycleTicks = Math.max(40, Math.round((act.durationTicks * 1.5) / 10) * 10);
+
+    normalized.push({
+      id: candidateId,
+      skillId: act.skillId,
+      actionId: act.id,
+      nameKey,
+      slotCost: 1,
+      cycleMultiplierTicks: cycleTicks,
+      stationReq: isStationCraftAction && skillStation ? { ...skillStation } : undefined,
+      unlockConditions: [{ type: 'skill_level', targetId: act.skillId, amount: levelGate }],
+    });
+    coveredActionIds.add(act.id);
+    usedPassiveIds.add(candidateId);
+  }
+
+  return normalized;
+}
+
+export const PASSIVES: PassiveDef[] = buildAllPassives();

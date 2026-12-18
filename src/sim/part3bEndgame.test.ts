@@ -35,11 +35,12 @@ describe('Part 3B — Endgame & Meta Systems', () => {
     // Not eligible at Lv 1 start
     expect(getPrestigeEligibility(ch, init.account).eligible).toBe(false);
 
-    // Build character & account progress before prestige
-    ch.skills.woodcutting = { level: 35, xp: 400 };
-    ch.skills.mining = { level: 30, xp: 250 };
+    // Build character & account progress before prestige (v0.8.0: all 150 skills >= Lv 100 required)
+    for (const sk of contentRegistry.skills.all()) {
+      ch.skills[sk.id] = { level: 100, xp: 400 };
+    }
     init.account.masteryTracks['mast_chop_birch'] = { level: 25, xp: 90 };
-    ch.classLevels.warrior = { level: 18, xp: 100 };
+    ch.classLevels.warrior = { level: 40, xp: 100 };
     ch.inventory.push({
       instanceId: 'carried_sword',
       itemId: 'item_copper_sword',
@@ -102,9 +103,9 @@ describe('Part 3B — Endgame & Meta Systems', () => {
       )
     ).toBe(15);
 
-    // Account-wide persistence
-    expect(next.sharedBank.items.some((i) => i.instanceId === 'bank_ingot')).toBe(true);
-    expect(next.account.currencies.gold).toBeGreaterThanOrEqual(999);
+    // v0.8.0 Account-Wide Prestige resets Shared Bank & Bank Gold while preserving permanent meta progression
+    expect(next.sharedBank.items).toHaveLength(0);
+    expect(next.account.currencies.gold).toBe(0);
     expect(next.account.currencies.resonance).toBe(25);
     expect(next.account.currencies.relic_shards).toBe(10);
     expect(next.account.unlockedAchievementIds).toContain('ach_first_harvest');
@@ -118,7 +119,7 @@ describe('Part 3B — Endgame & Meta Systems', () => {
 
   it('2. Legacy Shop purchases apply permanent cross-character bonuses (extra passive slots up to 8, starter kit, offline speed)', () => {
     const state = createInitialSaveState({ seed: 9102, skipFirstRunModal: true });
-    state.account.legacyPoints = 300;
+    state.account.legacyPoints = 1500;
     const baseSlots = getUnlockedPassiveSlotCount(state.characters[state.activeCharacterId]);
     expect(baseSlots).toBe(0);
 

@@ -154,11 +154,12 @@ describe('Pass 1 UI Overhaul & Part 4A Views (Zero Console Warnings/Errors)', ()
     ).replace(/<!-- -->/g, '');
     expect(bankHtml).toContain('Custom gold amount');
 
-    // 5. CombatView Auto-Cast toggle & expanded 6-ability loadout (Req #17 & #18)
+    // 5. CombatView Auto-Cast 3-mode selector & expanded ability loadout (Req #17 & #18 + v0.8.0)
     const combatHtml = renderToString(
       React.createElement(CombatView, { saveState: state, activeChar, sendIntent: noop })
     ).replace(/<!-- -->/g, '');
-    expect(combatHtml).toContain('Auto-Cast: ON');
+    expect(combatHtml).toContain('Auto-Cast');
+    expect(combatHtml).toContain('Manual');
     expect(combatHtml).toContain('Ability Loadout');
 
     // 6. QuestsAndNpcView Go-To navigation (Req #9)
