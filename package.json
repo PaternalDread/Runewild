@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.9.2",
   "type": "module",
   "homepage": "https://github.com/paternaldread/runewild",
   "repository": {

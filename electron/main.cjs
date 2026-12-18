@@ -87,9 +87,58 @@ try {
   autoUpdater = null;
 }
 
+const PKG_VERSION = (() => {
+  try {
+    return require('../package.json').version || '0.9.2';
+  } catch {
+    return '0.9.2';
+  }
+})();
+
+function sanitizeReleaseNotesText(raw) {
+  if (!raw) return undefined;
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((entry) => {
+        if (typeof entry === 'string') return entry;
+        if (entry && typeof entry === 'object') {
+          const ver = entry.version ? `v${entry.version}\n` : '';
+          return `${ver}${entry.note ?? ''}`;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  } else {
+    return undefined;
+  }
+  const cleaned = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|tr)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return cleaned || undefined;
+}
+
 let updateStatus = {
   state: 'idle',
-  currentVersion: app.getVersion ? app.getVersion() : '0.7.0',
+  currentVersion: app.getVersion ? app.getVersion() : PKG_VERSION,
   message: 'Ready to check GitHub Releases for desktop updates.',
 };
 
@@ -128,14 +177,15 @@ function setupAutoUpdater() {
       broadcastUpdateStatus({
         state: 'available',
         availableVersion: info?.version,
-        releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : undefined,
+        releaseNotes: sanitizeReleaseNotesText(info?.releaseNotes),
         message: `Update v${info?.version ?? 'latest'} found — downloading in background...`,
       });
     });
 
-    autoUpdater.on('update-not-available', () => {
+    autoUpdater.on('update-not-available', (info) => {
       broadcastUpdateStatus({
         state: 'up_to_date',
+        availableVersion: info?.version ?? updateStatus.currentVersion,
         progressPct: undefined,
         message: `Runewild v${updateStatus.currentVersion} is up to date.`,
       });
@@ -154,6 +204,7 @@ function setupAutoUpdater() {
       broadcastUpdateStatus({
         state: 'downloaded',
         availableVersion: info?.version ?? updateStatus.availableVersion,
+        releaseNotes: sanitizeReleaseNotesText(info?.releaseNotes) ?? updateStatus.releaseNotes,
         progressPct: 100,
         message: `Update v${info?.version ?? updateStatus.availableVersion ?? 'latest'} ready — click Restart & Install.`,
       });

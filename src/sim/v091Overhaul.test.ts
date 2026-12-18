@@ -59,7 +59,7 @@ describe('Runewild v0.9.1 — Display-Name Tier Cleanup, Fresh-Save Prestige Fix
     const ch = fresh.characters[charId];
 
     expect(fresh.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(fresh.contentVersion).toBe('0.9.1');
+    expect(fresh.contentVersion).toBe('0.9.2');
     expect(fresh.account.legacyPoints).toBe(0);
     expect(fresh.account.legacyUpgrades).toEqual({});
     expect(fresh.account.accountLevel).toBe(1);
@@ -155,7 +155,8 @@ describe('Runewild v0.9.1 — Display-Name Tier Cleanup, Fresh-Save Prestige Fix
     v090Save.characters[charId].carriedGold = 777;
     const mig = migrateSaveState(v090Save, contentRegistry);
     expect(mig.ok).toBe(true);
-    expect(mig.state!.contentVersion).toBe('0.9.1');
+    expect(mig.state!.contentVersion).toBe(CURRENT_CONTENT_VERSION);
+    expect(mig.state!.contentVersion).toBe('0.9.2');
     expect(mig.state!.account.legacyPoints).toBe(42);
     expect(mig.state!.characters[charId].carriedGold).toBe(777);
   });

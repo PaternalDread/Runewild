@@ -7,29 +7,111 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import packageJson from '../../package.json';
 import {
   isDesktopNativeRuntime,
   type DesktopUpdateStatus,
 } from '../persistence/nativeSaveBridge';
 import type { SettingsState } from '../types/schema';
 
-const FALLBACK_APP_VERSION = '0.7.0';
+export const APP_VERSION: string = packageJson.version;
 const GITHUB_RELEASES_FALLBACK_URL = 'https://github.com/paternaldread/runewild/releases';
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripHtmlChunk(raw: string): string {
+  const withBreaks = raw
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+    .replace(/<\s*\/\s*(?:p|div|h[1-6]|li|tr|ul|ol)\s*>/gi, '\n')
+    .replace(/<\s*li\b[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '');
+
+  const decoded = decodeHtmlEntities(withBreaks);
+  return decoded
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line, idx, arr) => line.length > 0 || (idx > 0 && arr[idx - 1].length > 0))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Converts GitHub Releases / electron-updater HTML strings or note arrays into clean plain text.
+ * Never renders raw HTML or uses dangerouslySetInnerHTML.
+ */
+export function formatReleaseNotesToPlainText(raw: unknown): string | undefined {
+  if (!raw) return undefined;
+  if (typeof raw === 'string') {
+    const cleaned = stripHtmlChunk(raw);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+  if (Array.isArray(raw)) {
+    const sections = raw
+      .map((entry) => {
+        if (typeof entry === 'string') return stripHtmlChunk(entry);
+        if (entry && typeof entry === 'object') {
+          const item = entry as { version?: unknown; note?: unknown };
+          const ver = typeof item.version === 'string' && item.version.trim() ? `v${item.version.trim()}` : '';
+          const note = typeof item.note === 'string' ? stripHtmlChunk(item.note) : '';
+          if (ver && note) return `${ver}\n${note}`;
+          return note || ver;
+        }
+        return '';
+      })
+      .filter((s) => s.length > 0);
+    const joined = sections.join('\n\n').trim();
+    return joined.length > 0 ? joined : undefined;
+  }
+  return undefined;
+}
+
+function normalizeUpdateStatus(next: DesktopUpdateStatus): DesktopUpdateStatus {
+  const cleanedNotes = formatReleaseNotesToPlainText(next.releaseNotes);
+  return {
+    ...next,
+    currentVersion: next.currentVersion || APP_VERSION,
+    releaseNotes: cleanedNotes,
+  };
+}
 
 export interface UpdatesPanelProps {
   settings: SettingsState;
   onPatchSettings: (patch: Partial<SettingsState>) => void;
+  initialStatus?: Partial<DesktopUpdateStatus>;
 }
 
-export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
+export function UpdatesPanel({ settings, onPatchSettings, initialStatus }: UpdatesPanelProps) {
   const isDesktop = isDesktopNativeRuntime();
-  const [status, setStatus] = useState<DesktopUpdateStatus>({
-    state: 'idle',
-    currentVersion: FALLBACK_APP_VERSION,
-    message: isDesktop
-      ? 'Ready to check GitHub Releases for desktop updates.'
-      : 'Running in Web / PWA mode — browser automatically serves the latest build. Desktop NSIS installer auto-updates via GitHub Releases.',
-  });
+  const [status, setStatus] = useState<DesktopUpdateStatus>(() =>
+    normalizeUpdateStatus({
+      state: 'idle',
+      currentVersion: APP_VERSION,
+      message: isDesktop
+        ? 'Ready to check GitHub Releases for desktop updates.'
+        : 'Web/PWA preview — desktop auto-update available in installed Windows app. Browser automatically serves the latest build.',
+      ...initialStatus,
+    })
+  );
 
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.runewildDesktop : undefined;
@@ -50,14 +132,14 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
       void bridge
         .getUpdateStatus()
         .then((st) => {
-          if (mounted && st) setStatus(st);
+          if (mounted && st) setStatus(normalizeUpdateStatus(st));
         })
         .catch(() => {});
     }
 
     const unsub = bridge.onUpdateStatus
       ? bridge.onUpdateStatus((next) => {
-          if (mounted) setStatus(next);
+          if (mounted && next) setStatus(normalizeUpdateStatus(next));
         })
       : undefined;
 
@@ -77,7 +159,8 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
       setStatus((prev) => ({
         ...prev,
         state: 'up_to_date',
-        message: `Runewild Web v${prev.currentVersion} is up to date.`,
+        availableVersion: prev.currentVersion,
+        message: `Web/PWA preview (v${prev.currentVersion}) — desktop auto-update available in installed Windows app.`,
       }));
       return;
     }
@@ -88,7 +171,7 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
     }));
     try {
       const next = await bridge.checkForUpdates();
-      if (next) setStatus(next);
+      if (next) setStatus(normalizeUpdateStatus(next));
     } catch {
       setStatus((prev) => ({
         ...prev,
@@ -112,6 +195,8 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
     }
   };
 
+  const cleanReleaseNotes = formatReleaseNotesToPlainText(status.releaseNotes);
+
   return (
     <section
       data-testid="updates-settings-panel"
@@ -125,9 +210,24 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
               <h3 className="font-display text-base font-bold">
                 Updates &amp; Release Channel
               </h3>
-              <span className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold">
+              <span
+                data-testid="updates-current-version"
+                className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold"
+              >
                 v{status.currentVersion}
               </span>
+              {status.availableVersion && (
+                <span
+                  data-testid="updates-latest-version"
+                  className={`text-[10px] font-mono-num px-2 py-0.5 rounded border font-bold ${
+                    status.state === 'available' || status.state === 'downloading'
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+                      : 'border-emerald-400/45 bg-emerald-500/10 text-emerald-300'
+                  }`}
+                >
+                  Latest: v{status.availableVersion}
+                </span>
+              )}
               <span className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] inline-flex items-center gap-1">
                 <Laptop className="h-3 w-3" />
                 {isDesktop ? 'Desktop (NSIS Auto-Update)' : 'Web / PWA'}
@@ -219,12 +319,16 @@ export function UpdatesPanel({ settings, onPatchSettings }: UpdatesPanelProps) {
           </div>
         )}
 
-        {status.releaseNotes && (
-          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap">
-            {status.releaseNotes}
+        {cleanReleaseNotes && (
+          <div
+            data-testid="updates-release-notes"
+            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap"
+          >
+            {cleanReleaseNotes}
           </div>
         )}
       </div>
     </section>
   );
 }
+

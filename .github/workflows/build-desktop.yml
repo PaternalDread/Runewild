@@ -57,6 +57,30 @@ jobs:
             npx electron-builder --win --config electron-builder.json --x64 --publish never
           }
 
+      - name: Verify latest.yml Version, Installer Filename, Blockmap & SHA-512 Checksum
+        shell: pwsh
+        run: |
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $ymlPath = "release-desktop/latest.yml"
+          if (-not (Test-Path $ymlPath)) { throw "Missing $ymlPath" }
+          $yml = Get-Content $ymlPath -Raw
+          if ($yml -notmatch "(?m)^version:\s*$([regex]::Escape($pkgVer))\s*$") {
+            throw "latest.yml version mismatch! Expected $pkgVer"
+          }
+          if ($yml -match "(?m)^path:\s*(.+?)\s*$") {
+            $exeName = $Matches[1].Trim().Trim('"')
+            $exePath = Join-Path "release-desktop" $exeName
+            if (-not (Test-Path $exePath)) { throw "Installer referenced in latest.yml missing: $exePath" }
+            if (-not (Test-Path "$exePath.blockmap")) { throw "Blockmap missing: $exePath.blockmap" }
+            $sha512 = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash([System.IO.File]::ReadAllBytes($exePath)))
+            if ($yml -notmatch [regex]::Escape($sha512)) {
+              throw "SHA-512 checksum in latest.yml does not match $exePath"
+            }
+            Write-Host "Verified latest.yml v$pkgVer -> $exeName (+ .blockmap + SHA-512 match)"
+          } else {
+            throw "Could not parse installer path from latest.yml"
+          }
+
       - name: Upload Windows Installer, Portable, and Auto-Update Metadata Artifacts
         uses: actions/upload-artifact@v5
         with:
