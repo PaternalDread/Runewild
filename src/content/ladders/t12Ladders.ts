@@ -481,13 +481,13 @@ for (const row of T12_LADDER_TABLES) {
 
   // Layer 1 Intermediate Refined Materials across all T1–T12 (consumed strictly by Layer 2 skills)
   regItem({ id: row.ashlarItem, name: `${row.stoneName} Ashlar`, desc: `Tier ${t} dressed masonry block.`, imageKey: 'item_ore', kind: 'refined', materialId: row.stoneMat, baseValue: Math.round(row.valueBase * 1.9), tags: ['masonry', 'refined', `t${t}`] });
-  regItem({ id: row.flourItem, name: `T${t} ${row.herbName} Meal Flour`, desc: `Tier ${t} stone-milled grain flour.`, imageKey: 'item_food_raw', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 1.7), tags: ['milling', 'refined', `t${t}`] });
-  regItem({ id: row.cutMeatItem, name: `T${t} ${row.hideName.replace(/ Hide$| Pelt$/, '')} Prime Cut`, desc: `Tier ${t} butchered prime meat cut.`, imageKey: 'item_food_raw', kind: 'refined', materialId: row.hideMat, baseValue: Math.round(row.valueBase * 1.8), tags: ['butchery', 'refined', `t${t}`] });
-  regItem({ id: row.spiritItem, name: `T${t} ${row.herbName} Distillate`, desc: `Tier ${t} concentrated alchemical spirit.`, imageKey: 'item_birch_tonic', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 2.0), tags: ['distilling', 'refined', `t${t}`] });
+  regItem({ id: row.flourItem, name: `${row.herbName} Meal Flour`, desc: `Tier ${t} stone-milled grain flour.`, imageKey: 'item_food_raw', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 1.7), tags: ['milling', 'refined', `t${t}`] });
+  regItem({ id: row.cutMeatItem, name: `${row.hideName.replace(/ Hide$| Pelt$/, '')} Prime Cut`, desc: `Tier ${t} butchered prime meat cut.`, imageKey: 'item_food_raw', kind: 'refined', materialId: row.hideMat, baseValue: Math.round(row.valueBase * 1.8), tags: ['butchery', 'refined', `t${t}`] });
+  regItem({ id: row.spiritItem, name: `${row.herbName} Distillate`, desc: `Tier ${t} concentrated alchemical spirit.`, imageKey: 'item_birch_tonic', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 2.0), tags: ['distilling', 'refined', `t${t}`] });
   regItem({ id: row.paperItem, name: `${row.woodName} Parchment`, desc: `Tier ${t} pressed craft parchment sheet.`, imageKey: 'item_birch_sap', kind: 'refined', materialId: row.woodMat, baseValue: Math.round(row.valueBase * 1.8), tags: ['paper', 'refined', `t${t}`] });
   regItem({ id: row.dyeItem, name: `${row.herbName} Pigment Dye`, desc: `Tier ${t} vibrant botanical dye.`, imageKey: 'item_birch_tonic', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 1.8), tags: ['dye', 'refined', `t${t}`] });
   regItem({ id: row.ropeItem, name: `${row.fiberName} Braided Rope`, desc: `Tier ${t} high-tensile braided cordage.`, imageKey: 'item_wood_log', kind: 'refined', materialId: row.fiberMat, baseValue: Math.round(row.valueBase * 1.8), tags: ['rope', 'refined', `t${t}`] });
-  regItem({ id: row.waxItem, name: `T${t} ${row.herbName} Infused Wax`, desc: `Tier ${t} clarified chandlery wax & balm base.`, imageKey: 'item_birch_sap', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 1.7), tags: ['wax', 'refined', `t${t}`] });
+  regItem({ id: row.waxItem, name: `${row.herbName} Infused Wax`, desc: `Tier ${t} clarified chandlery wax & balm base.`, imageKey: 'item_birch_sap', kind: 'refined', materialId: row.herbMat, baseValue: Math.round(row.valueBase * 1.7), tags: ['wax', 'refined', `t${t}`] });
 }
 
 // ============================================================================
@@ -507,7 +507,7 @@ const GATHER_SKILL_SPECS: readonly GatherSkillGapSpec[] = [
   { skillId: 'mining', toolType: 'pickaxe', missingTiers: [4, 7, 8, 9, 10, 11, 12], actionVerb: 'Mine', getTarget: (r) => ({ label: `${r.metalName} Vein`, itemId: r.oreItem }) },
   { skillId: 'quarrying', toolType: 'chisel', missingTiers: [7, 8, 9, 10, 11, 12], actionVerb: 'Quarry', getTarget: (r) => ({ label: `${r.stoneName} Seam`, itemId: r.rawStoneItem }) },
   { skillId: 'fishing', toolType: 'rod', missingTiers: [7, 8, 9, 10, 11, 12], actionVerb: 'Catch', getTarget: (r) => ({ label: `${r.fishName} Shoal`, itemId: r.fishItem }) },
-  { skillId: 'farming', toolType: 'hoe', missingTiers: [7, 8, 9, 10, 11, 12], actionVerb: 'Harvest', getTarget: (r) => ({ label: `T${r.tier} ${r.herbName} Field`, itemId: r.cropRawItem }) },
+  { skillId: 'farming', toolType: 'hoe', missingTiers: [7, 8, 9, 10, 11, 12], actionVerb: 'Harvest', getTarget: (r) => ({ label: `${r.herbName} Field`, itemId: r.cropRawItem }) },
   { skillId: 'ranching', toolType: 'shears', missingTiers: [2, 5, 7, 8, 9, 10, 11, 12], actionVerb: 'Shear', getTarget: (r) => ({ label: `${r.fiberName} Flock`, itemId: r.fiberItem }) },
   { skillId: 'herbalism', toolType: 'sickle', missingTiers: [7, 8, 9, 10, 11, 12], actionVerb: 'Gather', getTarget: (r) => ({ label: `${r.herbName} Grove`, itemId: r.herbItem }) },
   { skillId: 'foraging', toolType: 'knife', missingTiers: [3, 4, 6, 7, 8, 9, 10, 11, 12], actionVerb: 'Forage', getTarget: (r) => ({ label: `${r.herbName} Wilds`, itemId: r.herbItem }) },
@@ -529,7 +529,7 @@ for (const gs of GATHER_SKILL_SPECS) {
     regGatherAction({
       id: `act_t12_${gs.skillId}_t${t}`,
       skillId: gs.skillId,
-      name: `${gs.actionVerb} ${target.label} (T${t})`,
+      name: `${gs.actionVerb} ${target.label}`,
       levelReq: row.levelReq,
       durationTicks: row.durationTicks,
       outputItemId: target.itemId,
@@ -555,7 +555,7 @@ for (const row of T12_LADDER_TABLES) {
   // 1. smelting (T1–T12 Ingots)
   regRecipe({
     id: `rec_t12_smelting_t${t}`,
-    name: `Smelt ${row.metalName} Ingot (T${t})`,
+    name: `Smelt ${row.metalName} Ingot`,
     skillId: 'smelting',
     levelReq: row.craftLevelReq,
     stationId: 'station_smelter',
@@ -573,7 +573,7 @@ for (const row of T12_LADDER_TABLES) {
   // 2. carpentry (T1–T12 Planks)
   regRecipe({
     id: `rec_t12_carpentry_t${t}`,
-    name: `Saw ${row.woodName} Plank (T${t})`,
+    name: `Saw ${row.woodName} Plank`,
     skillId: 'carpentry',
     levelReq: row.craftLevelReq,
     stationId: 'station_carpenter_bench',
@@ -592,7 +592,7 @@ for (const row of T12_LADDER_TABLES) {
   // 3. tanning (T1–T12 Leathers)
   regRecipe({
     id: `rec_t12_tanning_t${t}`,
-    name: `Tan ${row.hideName} Leather (T${t})`,
+    name: `Tan ${row.hideName} Leather`,
     skillId: 'tanning',
     levelReq: row.craftLevelReq,
     stationId: 'station_tanning_rack',
@@ -611,7 +611,7 @@ for (const row of T12_LADDER_TABLES) {
   // 4. weaving (T1–T12 Cloth Bolts)
   regRecipe({
     id: `rec_t12_weaving_t${t}`,
-    name: `Weave ${row.fiberName} Bolt (T${t})`,
+    name: `Weave ${row.fiberName} Bolt`,
     skillId: 'weaving',
     levelReq: row.craftLevelReq,
     stationId: 'station_loom',
@@ -629,7 +629,7 @@ for (const row of T12_LADDER_TABLES) {
   // 5. gemcutting (T1–T12 Cut Gems)
   regRecipe({
     id: `rec_t12_gemcutting_t${t}`,
-    name: `Facet ${row.gemName} (T${t})`,
+    name: `Facet ${row.gemName}`,
     skillId: 'gemcutting',
     levelReq: row.craftLevelReq,
     stationId: 'station_jeweler_bench',
@@ -648,7 +648,7 @@ for (const row of T12_LADDER_TABLES) {
   // 6. masonry (T1–T12 Dressed Stone Ashlars)
   regRecipe({
     id: `rec_t12_masonry_t${t}`,
-    name: `Dress ${row.stoneName} Ashlar (T${t})`,
+    name: `Dress ${row.stoneName} Ashlar`,
     skillId: 'masonry',
     levelReq: row.craftLevelReq,
     stationId: 'station_masonry_yard',
@@ -667,7 +667,7 @@ for (const row of T12_LADDER_TABLES) {
   // 7. milling (T1–T12 Flours)
   regRecipe({
     id: `rec_t12_milling_t${t}`,
-    name: `Mill T${t} ${row.herbName} Flour`,
+    name: `Mill ${row.herbName} Flour`,
     skillId: 'milling',
     levelReq: row.craftLevelReq,
     stationId: 'station_millstone',
@@ -685,7 +685,7 @@ for (const row of T12_LADDER_TABLES) {
   // 8. butchery (T1–T12 Prime Cuts)
   regRecipe({
     id: `rec_t12_butchery_t${t}`,
-    name: `Dress T${t} Prime Cut`,
+    name: `Dress ${row.hideName.replace(/ Hide$| Pelt$/, '')} Prime Cut`,
     skillId: 'butchery',
     levelReq: row.craftLevelReq,
     stationId: 'station_butcher_rack',
@@ -704,7 +704,7 @@ for (const row of T12_LADDER_TABLES) {
   // 9. distilling (T1–T12 Distillate Spirits)
   regRecipe({
     id: `rec_t12_distilling_t${t}`,
-    name: `Distill ${row.herbName} Spirit (T${t})`,
+    name: `Distill ${row.herbName} Spirit`,
     skillId: 'distilling',
     levelReq: row.craftLevelReq,
     stationId: 'station_alembic_still',
@@ -725,7 +725,7 @@ for (const row of T12_LADDER_TABLES) {
   // 10. paper_making (T1–T12 Parchments)
   regRecipe({
     id: `rec_t12_paper_making_t${t}`,
-    name: `Press ${row.woodName} Parchment (T${t})`,
+    name: `Press ${row.woodName} Parchment`,
     skillId: 'paper_making',
     levelReq: row.craftLevelReq,
     stationId: 'station_scriptorium_press',
@@ -746,7 +746,7 @@ for (const row of T12_LADDER_TABLES) {
   // 11. dyeing (T1–T12 Pigment Dyes)
   regRecipe({
     id: `rec_t12_dyeing_t${t}`,
-    name: `Extract ${row.herbName} Dye (T${t})`,
+    name: `Extract ${row.herbName} Dye`,
     skillId: 'dyeing',
     levelReq: row.craftLevelReq,
     stationId: 'station_chandlery_vat',
@@ -764,7 +764,7 @@ for (const row of T12_LADDER_TABLES) {
   // 12. ropemaking (T1–T12 Braided Ropes)
   regRecipe({
     id: `rec_t12_ropemaking_t${t}`,
-    name: `Braid ${row.fiberName} Rope (T${t})`,
+    name: `Braid ${row.fiberName} Rope`,
     skillId: 'ropemaking',
     levelReq: row.craftLevelReq,
     stationId: 'station_shipwright_slipway',
@@ -782,7 +782,7 @@ for (const row of T12_LADDER_TABLES) {
   // 13. candle_making (T1–T12 Infused Waxes / Tapers)
   regRecipe({
     id: `rec_t12_candle_making_t${t}`,
-    name: `Dip ${row.herbName} Taper (T${t})`,
+    name: `Dip ${row.herbName} Taper`,
     skillId: 'candle_making',
     levelReq: row.craftLevelReq,
     stationId: 'station_chandlery_vat',
@@ -804,7 +804,7 @@ for (const row of T12_LADDER_TABLES) {
   const soapId = `item_t12_soap_t${t}`;
   regItem({
     id: soapId,
-    name: `${row.herbName} Artisan Soap (T${t})`,
+    name: `${row.herbName} Artisan Soap`,
     desc: `Tier ${t} clarified cleansing soap steeped with ${row.herbName}.`,
     imageKey: 'item_birch_sap',
     kind: 'component',
@@ -814,7 +814,7 @@ for (const row of T12_LADDER_TABLES) {
   });
   regRecipe({
     id: `rec_t12_soap_making_t${t}`,
-    name: `Saponify ${row.herbName} Soap (T${t})`,
+    name: `Saponify ${row.herbName} Soap`,
     skillId: 'soap_making',
     levelReq: row.craftLevelReq,
     stationId: 'station_chandlery_vat',
@@ -1007,7 +1007,7 @@ for (const spec of LAYER2_SKILL_SPECS) {
     const prodName = spec.productNoun(row);
     regItem({
       id: prodId,
-      name: `${prodName} (T${t})`,
+      name: prodName,
       desc: `Tier ${t} ${spec.skillId} craft forged from matching Tier ${t} materials.`,
       imageKey: spec.imageKey,
       kind: spec.itemKind,
@@ -1018,7 +1018,7 @@ for (const spec of LAYER2_SKILL_SPECS) {
     });
     regRecipe({
       id: `rec_t12_${spec.skillId}_t${t}`,
-      name: `${spec.verb} ${prodName} (T${t})`,
+      name: `${spec.verb} ${prodName}`,
       skillId: spec.skillId,
       levelReq: Math.min(500, row.craftLevelReq + (t === 12 ? 15 : 0)),
       stationId: spec.stationId,

@@ -397,9 +397,9 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     const mig = migRes.state!;
     const mCh = mig.characters[charId];
 
-    // Content version bumped to 0.9.0
+    // Content version bumped to latest (0.9.1)
     expect(mig.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.contentVersion).toBe('0.9.0');
+    expect(mig.contentVersion).toBe('0.9.1');
 
     // Legacy `equipment.tool` removed; T12 pickaxe placed into toolBelt.pickaxe, old copper pickaxe preserved in inventory
     expect('tool' in mCh.equipment).toBe(false);
@@ -426,7 +426,7 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     expect(mCh.combatState).toBeUndefined();
 
     // Manifest is strictly append-only with all scrapped IDs mapped via deprecatedAliases
-    expect(manifestLock.contentVersion).toBe('0.9.0');
+    expect(manifestLock.contentVersion).toBe(CURRENT_CONTENT_VERSION);
     const aliases = manifestLock.deprecatedAliases as Record<string, string>;
     for (const [oldId, newId] of Object.entries(SCRAPPED_CATEGORY_SET_ALIASES)) {
       expect(aliases[oldId]).toBe(newId);

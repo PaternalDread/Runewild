@@ -202,7 +202,10 @@ export interface PrestigeEligibility {
   totalSkillsRequired: number;
   accountLevel: number;
   smelteryCleared: boolean;
+  /** Actual LP earned if prestiging right now (0 whenever eligible === false). */
   projectedLegacyPoints: number;
+  /** Preview-only LP estimate at the Lv 100+ Awakening Gate (or current eligible band). */
+  nextRewardPreviewLp: number;
   bandLabel: string;
   reason?: string;
 }
@@ -241,7 +244,7 @@ export function getCharacterSkillProgressSummary(
 function interpolateSteepBandLp(avgLevel: number): number {
   // Anchors: Lv 100 -> 25 LP, Lv 200 -> 120 LP, Lv 300 -> 350 LP, Lv 400 -> 800 LP, Lv 500 -> 1800 LP
   if (avgLevel < 100) {
-    return Math.max(5, Math.round((avgLevel / 100) * 25));
+    return 0;
   }
   if (avgLevel <= 200) {
     return Math.round(25 + ((avgLevel - 100) / 100) * (120 - 25));
@@ -265,18 +268,33 @@ function getPrestigeBandLabel(avgLevel: number): string {
   return 'Below Awakening (< Lv 100)';
 }
 
+function computeAccountPrestigeBonusLp(account: AccountState): number {
+  const fromAccount = Math.floor(Math.max(1, account.accountLevel) * 1.2);
+  const fromWorldTier = Math.max(0, (account.highestWorldTierUnlocked ?? 1) - 1) * 6;
+  const fromInfinite = Math.floor(Math.max(0, account.deepestInfiniteDungeonFloor ?? 0) * 1.2);
+  const fromAchievements = (account.unlockedAchievementIds?.length ?? 0) * 2;
+  return fromAccount + fromWorldTier + fromInfinite + fromAchievements;
+}
+
+export function calculateMinimumGatePrestigePreviewLp(account: AccountState): number {
+  return Math.max(25, interpolateSteepBandLp(PRESTIGE_MIN_ALL_SKILLS_LEVEL) + computeAccountPrestigeBonusLp(account));
+}
+
 export function calculatePrestigeLegacyPoints(
   character: CharacterState,
   account: AccountState,
   registry: ContentRegistry = contentRegistry
 ): number {
   const summary = getCharacterSkillProgressSummary(character, registry);
+  const meetsGate =
+    summary.totalSkillsRequired > 0 &&
+    summary.skillsAtMinCount >= summary.totalSkillsRequired &&
+    summary.lowestSkillLevel >= PRESTIGE_MIN_ALL_SKILLS_LEVEL;
+  if (!meetsGate) {
+    return 0;
+  }
   const baseBandLp = interpolateSteepBandLp(summary.averageSkillLevel);
-  const fromAccount = Math.floor(Math.max(1, account.accountLevel) * 1.2);
-  const fromWorldTier = Math.max(0, (account.highestWorldTierUnlocked ?? 1) - 1) * 6;
-  const fromInfinite = Math.floor(Math.max(0, account.deepestInfiniteDungeonFloor ?? 0) * 1.2);
-  const fromAchievements = (account.unlockedAchievementIds?.length ?? 0) * 2;
-  return Math.max(25, baseBandLp + fromAccount + fromWorldTier + fromInfinite + fromAchievements);
+  return Math.max(25, baseBandLp + computeAccountPrestigeBonusLp(account));
 }
 
 export function getPrestigeEligibility(
@@ -288,8 +306,20 @@ export function getPrestigeEligibility(
   const summary = getCharacterSkillProgressSummary(character, registry);
   const accountLevel = account.accountLevel ?? 1;
   const smelteryCleared = character.completedQuestIds.includes(PRESTIGE_THRESHOLDS.requiredQuestId);
-  const projectedLegacyPoints = calculatePrestigeLegacyPoints(character, account, registry);
   const bandLabel = getPrestigeBandLabel(summary.averageSkillLevel);
+
+  const meetsAllSkills =
+    summary.totalSkillsRequired > 0 &&
+    summary.skillsAtMinCount >= summary.totalSkillsRequired &&
+    summary.lowestSkillLevel >= PRESTIGE_MIN_ALL_SKILLS_LEVEL;
+
+  const eligible = meetsAllSkills && !character.partyPaused;
+  const projectedLegacyPoints = eligible
+    ? calculatePrestigeLegacyPoints(character, account, registry)
+    : 0;
+  const nextRewardPreviewLp = eligible
+    ? projectedLegacyPoints
+    : calculateMinimumGatePrestigePreviewLp(account);
 
   if (character.partyPaused) {
     return {
@@ -301,16 +331,12 @@ export function getPrestigeEligibility(
       totalSkillsRequired: summary.totalSkillsRequired,
       accountLevel,
       smelteryCleared,
-      projectedLegacyPoints,
+      projectedLegacyPoints: 0,
+      nextRewardPreviewLp,
       bandLabel,
       reason: 'Cannot prestige while deployed in an active party.',
     };
   }
-
-  const meetsAllSkills =
-    summary.totalSkillsRequired > 0 &&
-    summary.skillsAtMinCount >= summary.totalSkillsRequired &&
-    summary.lowestSkillLevel >= PRESTIGE_MIN_ALL_SKILLS_LEVEL;
 
   return {
     eligible: meetsAllSkills,
@@ -322,6 +348,7 @@ export function getPrestigeEligibility(
     accountLevel,
     smelteryCleared,
     projectedLegacyPoints,
+    nextRewardPreviewLp,
     bandLabel,
     reason: meetsAllSkills
       ? undefined

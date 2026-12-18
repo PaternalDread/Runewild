@@ -725,10 +725,11 @@ export default function App() {
     saveStateRef.current = fresh;
     setSaveState(fresh);
     setEventLog([]);
+    persistNow(fresh);
     setOverflowRoute(null);
     setActiveTab('skills');
     setToastMessage('Started a new save — create your first character.');
-  }, []);
+  }, [persistNow]);
 
   const handleExportSave = useCallback(() => {
     const str = exportSaveToString(saveStateRef.current);

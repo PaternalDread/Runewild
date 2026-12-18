@@ -28,7 +28,7 @@ import {
   MEGA_BATCH_2_RSS_PASSIVES,
   MEGA_BATCH_2_RSS_SKILLS,
 } from './megaBatch2RogueSocialSupport';
-import { T12_ACTIONS, T12_GATHERING_ACTION_IDS_BY_SKILL } from '../ladders/t12Ladders';
+import { T12_ACTIONS, T12_GATHERING_ACTION_IDS_BY_SKILL, T12_STRINGS } from '../ladders/t12Ladders';
 
 const STANDARD_XP_CURVE: XpCurveDef = {
   baseXp: 80,
@@ -725,7 +725,9 @@ function buildAllPassives(): PassiveDef[] {
       candidateId = `passive_${act.skillId}_${slug}`;
     }
     const nameKey = `passive.${candidateId.replace(/^passive_/, '')}.name`;
-    GENERATED_PASSIVE_STRINGS[nameKey] = `Auto: ${formatSlugTitle(act.id)}`;
+    const cleanActionLabel =
+      T12_STRINGS[act.nameKey] ?? formatSlugTitle(act.id).replace(/\bT\d+\b/gi, '').replace(/\s+/g, ' ').trim();
+    GENERATED_PASSIVE_STRINGS[nameKey] = `Auto: ${cleanActionLabel}`;
 
     const skillStation = stationBySkill.get(act.skillId);
     const isStationCraftAction = act.inputs.length > 0 && Boolean(skillStation);

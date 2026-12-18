@@ -200,13 +200,35 @@ export function EndgameView({
                   Lv 500.
                 </p>
               </div>
-              <div className="text-right font-mono-num">
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  {eligibility.bandLabel}
+              <div className="flex flex-wrap items-center gap-2.5 font-mono-num">
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                    Current Legacy Points
+                  </div>
+                  <div className="text-sm font-bold text-amber-300">
+                    {account.legacyPoints} LP
+                  </div>
                 </div>
-                <div className="text-sm font-bold text-amber-300">
-                  +{eligibility.projectedLegacyPoints} Legacy Points
-                </div>
+                {eligibility.eligible ? (
+                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-emerald-300">
+                      Rebirth Reward Ready · {eligibility.bandLabel}
+                    </div>
+                    <div className="text-sm font-bold text-emerald-200">
+                      +{eligibility.projectedLegacyPoints} Legacy Points
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                      Reward Preview (Locked · {eligibility.bandLabel})
+                    </div>
+                    <div className="text-xs font-semibold text-[var(--text-secondary)]">
+                      Preview: +{eligibility.nextRewardPreviewLp} LP — Requires ALL{' '}
+                      {eligibility.totalSkillsRequired} skills Lv {PRESTIGE_MIN_ALL_SKILLS_LEVEL}+
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -277,7 +299,9 @@ export function EndgameView({
                   onClick={() => setConfirmPrestige(true)}
                   className="min-h-[42px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  Account-Wide Prestige (+{eligibility.projectedLegacyPoints} LP)
+                  {eligibility.eligible
+                    ? `Account-Wide Prestige (+${eligibility.projectedLegacyPoints} LP)`
+                    : `Prestige Locked (Requires All ${eligibility.totalSkillsRequired} Skills Lv ${PRESTIGE_MIN_ALL_SKILLS_LEVEL}+)`}
                 </button>
               ) : (
                 <>

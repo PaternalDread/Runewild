@@ -35,6 +35,9 @@ jobs:
       - name: Run Full Test Suite
         run: npx vitest run
 
+      - name: Build Web / PWA Production Bundle
+        run: npm run build
+
       - name: Build Desktop Vite Bundle
         env:
           BUILD_TARGET: desktop

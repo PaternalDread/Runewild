@@ -25,14 +25,18 @@ import { MAX_LEVEL } from '../sim/xp';
 import type {
   CharacterState,
   DevCheatFlags,
+  EquipSlotId,
+  EquipmentSetDef,
   FrontierSectorId,
   GameIntent,
+  ItemDef,
   ItemTierId,
+  MaterialDef,
   SaveState,
   SimEvent,
 } from '../types/schema';
 
-type DevTabId =
+export type DevTabId =
   | 'simulation'
   | 'character'
   | 'currencies'
@@ -41,6 +45,118 @@ type DevTabId =
   | 'combat_world'
   | 'skills'
   | 'system';
+
+export type DevItemCategoryId =
+  | 'all'
+  | 'materials'
+  | 'components'
+  | 'weapons'
+  | 'armor'
+  | 'jewelry'
+  | 'tools'
+  | 'consumables'
+  | 'quest_special';
+
+export type DevSetCategoryId =
+  | 'all'
+  | 'base_class'
+  | 'subclass'
+  | 'weapon'
+  | 'non_combat'
+  | 'generic';
+
+export const DEV_ITEM_CATEGORIES: readonly { id: DevItemCategoryId; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'materials', label: 'Materials' },
+  { id: 'components', label: 'Components' },
+  { id: 'weapons', label: 'Weapons' },
+  { id: 'armor', label: 'Armor' },
+  { id: 'jewelry', label: 'Jewelry' },
+  { id: 'tools', label: 'Tools' },
+  { id: 'consumables', label: 'Consumables' },
+  { id: 'quest_special', label: 'Quest & Special' },
+];
+
+export const DEV_SET_CATEGORIES: readonly { id: DevSetCategoryId; label: string }[] = [
+  { id: 'all', label: 'All Sets' },
+  { id: 'base_class', label: 'Base Class' },
+  { id: 'subclass', label: 'Subclass' },
+  { id: 'weapon', label: 'Weapon Archetype' },
+  { id: 'non_combat', label: 'Pathfinder Artisan' },
+  { id: 'generic', label: 'Generic Filler' },
+];
+
+const EQUIP_SLOT_LABELS: Record<EquipSlotId, string> = {
+  main_hand: 'Main Hand',
+  off_hand: 'Off Hand',
+  head: 'Head',
+  chest: 'Chest',
+  legs: 'Legs',
+  feet: 'Feet',
+  belt: 'Belt',
+  ring_1: 'Ring 1',
+  ring_2: 'Ring 2',
+  earring_1: 'Earring 1',
+  earring_2: 'Earring 2',
+  necklace: 'Necklace',
+};
+
+export function classifyDevItemCategory(item: ItemDef): Exclude<DevItemCategoryId, 'all'> {
+  if (item.kind === 'raw' || item.kind === 'refined') return 'materials';
+  if (item.kind === 'component') return 'components';
+  if (item.kind === 'tool') return 'tools';
+  if (item.kind === 'consumable') return 'consumables';
+  if (item.kind === 'equipment') {
+    const slot = item.equipSlot;
+    if (slot === 'main_hand' || slot === 'off_hand') return 'weapons';
+    if (
+      slot === 'ring_1' ||
+      slot === 'ring_2' ||
+      slot === 'earring_1' ||
+      slot === 'earring_2' ||
+      slot === 'necklace'
+    ) {
+      return 'jewelry';
+    }
+    return 'armor';
+  }
+  return 'quest_special';
+}
+
+export function classifyDevSetCategory(setDef: EquipmentSetDef): Exclude<DevSetCategoryId, 'all'> {
+  if (setDef.archetypeTag === 'armor_4pc' || setDef.archetypeTag === 'jewelry_6pc') {
+    return 'base_class';
+  }
+  if (setDef.archetypeTag === 'subclass_armor') return 'subclass';
+  if (setDef.archetypeTag === 'weapon_2h' || setDef.archetypeTag === 'weapon_pair') {
+    return 'weapon';
+  }
+  if (setDef.archetypeTag === 'non_combat_unified') return 'non_combat';
+  return 'generic';
+}
+
+function getSetPieceRoleLabel(setDef: EquipmentSetDef): string {
+  const reqs = setDef.bonuses.map((b) => `${b.requiredPieces}pc`).join('/');
+  if (setDef.archetypeTag === 'non_combat_unified') {
+    return `${reqs} · All 126 Non-Combat + Tool Belt Synergy`;
+  }
+  if (setDef.archetypeTag === 'subclass_armor') return `${reqs} · Subclass Armor Set`;
+  if (setDef.archetypeTag === 'armor_4pc') return `${reqs} · Base Class Armor Set`;
+  if (setDef.archetypeTag === 'jewelry_6pc') return `${reqs} · Class Jewelry Set`;
+  if (setDef.archetypeTag === 'weapon_2h') return `${reqs} · Two-Handed Weapon Set`;
+  if (setDef.archetypeTag === 'weapon_pair') return `${reqs} · Dual-Wield / Paired Weapon Set`;
+  return `${reqs} · Generic Combat Set`;
+}
+
+function getItemMaterialTierNum(item: ItemDef): number | null {
+  const mat = item.materialId ? contentRegistry.materials.get(item.materialId) : undefined;
+  if (mat && Number.isFinite(mat.tierIndex)) return mat.tierIndex;
+  for (const tag of item.tags) {
+    const m = /^t(\d+)$/i.exec(tag);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
 
 const DEV_TABS: { id: DevTabId; label: string; icon: typeof Sparkles }[] = [
   { id: 'simulation', label: 'Simulation', icon: StepForward },
@@ -63,6 +179,7 @@ export interface DevToolsPanelProps {
   onNewSave: () => void;
   eventLog: SimEvent[];
   lintReport: ContentLintReport | null;
+  initialTab?: DevTabId;
 }
 
 export function DevToolsPanel({
@@ -75,8 +192,9 @@ export function DevToolsPanel({
   onNewSave,
   eventLog,
   lintReport,
+  initialTab = 'simulation',
 }: DevToolsPanelProps) {
-  const [activeTab, setActiveTab] = useState<DevTabId>('simulation');
+  const [activeTab, setActiveTab] = useState<DevTabId>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Item & Set spawning
@@ -89,16 +207,23 @@ export function DevToolsPanel({
   const allEvents = useMemo(() => contentRegistry.worldEvents.all(), []);
   const allFactions = useMemo(() => contentRegistry.factions.all(), []);
 
+  const [itemCategory, setItemCategory] = useState<DevItemCategoryId>('all');
+  const [itemLadderFilter, setItemLadderFilter] = useState<'all' | MaterialDef['ladder']>('all');
+  const [itemSlotFilter, setItemSlotFilter] = useState<'all' | EquipSlotId>('all');
   const [itemSearch, setItemSearch] = useState('');
+  const [showAllFilteredItems, setShowAllFilteredItems] = useState(false);
   const [devSpawnItemId, setDevSpawnItemId] = useState<string>(allItems[0]?.id ?? 'item_birch_log');
   const [devSpawnTier, setDevSpawnTier] = useState<ItemTierId>('rare');
   const [devSpawnQty, setDevSpawnQty] = useState<string>('10');
   const [devSpawnDur, setDevSpawnDur] = useState<string>('');
 
+  const [setCategory, setSetCategory] = useState<DevSetCategoryId>('all');
   const [setSearch, setSetSearch] = useState('');
   const [devSetId, setDevSetId] = useState<string>(allSets[0]?.id ?? '');
   const [devSetTier, setDevSetTier] = useState<ItemTierId>('epic');
+  const [devSetDur, setDevSetDur] = useState<string>('');
   const [devSetAutoEquip, setDevSetAutoEquip] = useState(true);
+  const [setMaterialTierFilter, setSetMaterialTierFilter] = useState<'all' | number>('all');
 
   // Skill & Class controls (Lv 1–500)
   const [skillSearch, setSkillSearch] = useState('');
@@ -130,25 +255,90 @@ export function DevToolsPanel({
     null | 'clear_inventory' | 'clear_bank' | 'clear_overflow' | 'reset_seed' | 'new_save'
   >(null);
 
+  const itemCategoryCounts = useMemo(() => {
+    const counts: Record<DevItemCategoryId, number> = {
+      all: allItems.length,
+      materials: 0,
+      components: 0,
+      weapons: 0,
+      armor: 0,
+      jewelry: 0,
+      tools: 0,
+      consumables: 0,
+      quest_special: 0,
+    };
+    for (const it of allItems) {
+      counts[classifyDevItemCategory(it)] += 1;
+    }
+    return counts;
+  }, [allItems]);
+
+  const setCategoryCounts = useMemo(() => {
+    const counts: Record<DevSetCategoryId, number> = {
+      all: allSets.length,
+      base_class: 0,
+      subclass: 0,
+      weapon: 0,
+      non_combat: 0,
+      generic: 0,
+    };
+    for (const st of allSets) {
+      counts[classifyDevSetCategory(st)] += 1;
+    }
+    return counts;
+  }, [allSets]);
+
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 120);
-    return allItems
-      .filter((it) => {
-        const name = contentRegistry.strings.t(it.nameKey).toLowerCase();
-        return name.includes(q) || it.id.toLowerCase().includes(q) || it.kind.includes(q);
-      })
-      .slice(0, 120);
-  }, [allItems, itemSearch]);
+    return allItems.filter((it) => {
+      if (itemCategory !== 'all' && classifyDevItemCategory(it) !== itemCategory) return false;
+      if (itemSlotFilter !== 'all' && it.equipSlot !== itemSlotFilter) return false;
+      if (itemLadderFilter !== 'all') {
+        const mat = it.materialId ? contentRegistry.materials.get(it.materialId) : undefined;
+        if (!mat || mat.ladder !== itemLadderFilter) return false;
+      }
+      if (!q) return true;
+      const name = contentRegistry.strings.t(it.nameKey).toLowerCase();
+      return (
+        name.includes(q) ||
+        it.id.toLowerCase().includes(q) ||
+        it.kind.includes(q) ||
+        (it.equipSlot && it.equipSlot.includes(q)) ||
+        it.tags.some((tg) => tg.toLowerCase().includes(q))
+      );
+    });
+  }, [allItems, itemCategory, itemLadderFilter, itemSlotFilter, itemSearch]);
+
+  const visibleItems = useMemo(
+    () => (showAllFilteredItems || filteredItems.length <= 150 ? filteredItems : filteredItems.slice(0, 150)),
+    [filteredItems, showAllFilteredItems]
+  );
 
   const filteredSets = useMemo(() => {
     const q = setSearch.trim().toLowerCase();
-    if (!q) return allSets;
     return allSets.filter((s) => {
+      if (setCategory !== 'all' && classifyDevSetCategory(s) !== setCategory) return false;
+      if (!q) return true;
       const name = contentRegistry.strings.t(s.nameKey).toLowerCase();
       return name.includes(q) || s.id.toLowerCase().includes(q) || s.archetypeTag.includes(q);
     });
-  }, [allSets, setSearch]);
+  }, [allSets, setCategory, setSearch]);
+
+  const selectedSetDef = useMemo(
+    () => filteredSets.find((s) => s.id === devSetId) ?? contentRegistry.sets.get(devSetId) ?? filteredSets[0],
+    [filteredSets, devSetId]
+  );
+
+  const selectedSetPieces = useMemo(() => {
+    if (!selectedSetDef) return [];
+    const items = selectedSetDef.pieceItemIds
+      .map((pid) => contentRegistry.items.get(pid))
+      .filter((it): it is ItemDef => Boolean(it));
+    if (selectedSetDef.archetypeTag === 'non_combat_unified' && setMaterialTierFilter !== 'all') {
+      return items.filter((it) => getItemMaterialTierNum(it) === setMaterialTierFilter);
+    }
+    return items;
+  }, [selectedSetDef, setMaterialTierFilter]);
 
   const filteredSkills = useMemo(() => {
     const q = skillSearch.trim().toLowerCase();
@@ -620,153 +810,457 @@ export function DevToolsPanel({
 
       {/* SECTION 4: ITEMS & EQUIPMENT SETS */}
       {activeTab === 'items' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-          {/* Individual Item Spawner */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5">
-            <div className="font-semibold text-[var(--text-secondary)]">
-              Spawn Any Item ({allItems.length} total)
+        <div className="space-y-4 text-xs">
+          {/* A. Organized Spawn Item Menu (100% Registry Coverage — All 1,323+ Items) */}
+          <div
+            data-testid="dev-spawn-item-panel"
+            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-[var(--text-primary)]">
+                Spawn Any Item ({allItems.length} Registry Items · {filteredItems.length} Matching)
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  Rarity:
+                  <select
+                    aria-label="Dev spawn tier"
+                    value={devSpawnTier}
+                    onChange={(e) => setDevSpawnTier(e.target.value as ItemTierId)}
+                    className="min-h-[30px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 capitalize text-[var(--text-primary)]"
+                  >
+                    {ALL_ITEM_TIERS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  Qty:
+                  <input
+                    type="number"
+                    min={1}
+                    aria-label="Dev spawn quantity"
+                    value={devSpawnQty}
+                    onChange={(e) => setDevSpawnQty(e.target.value)}
+                    className="w-16 min-h-[30px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 font-mono-num text-[var(--text-primary)]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  Dur:
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Auto"
+                    aria-label="Dev spawn durability"
+                    value={devSpawnDur}
+                    onChange={(e) => setDevSpawnDur(e.target.value)}
+                    className="w-16 min-h-[30px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 font-mono-num text-[var(--text-primary)]"
+                  />
+                </label>
+              </div>
             </div>
-            <input
-              type="text"
-              aria-label="Search dev items"
-              value={itemSearch}
-              onChange={(e) => setItemSearch(e.target.value)}
-              placeholder="Search items by name or ID..."
-              className="w-full min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5"
-            />
+
+            {/* Category Sub-Menu Tabs with Exact Counts */}
+            <div className="flex flex-wrap gap-1">
+              {DEV_ITEM_CATEGORIES.map((cat) => {
+                const active = itemCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`dev-item-cat-${cat.id}`}
+                    onClick={() => {
+                      setItemCategory(cat.id);
+                      setShowAllFilteredItems(false);
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {cat.label} ({itemCategoryCounts[cat.id]})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search + Material Ladder + Equip Slot Filters */}
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                aria-label="Search dev items"
+                value={itemSearch}
+                onChange={(e) => setItemSearch(e.target.value)}
+                placeholder="Search any item by name, ID, or tag..."
+                className="flex-1 min-w-[180px] min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5"
+              />
+              <select
+                aria-label="Filter items by material ladder"
+                value={itemLadderFilter}
+                onChange={(e) => setItemLadderFilter(e.target.value as 'all' | MaterialDef['ladder'])}
+                className="min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 capitalize"
+              >
+                <option value="all">All Material Ladders</option>
+                <option value="metal">Metal</option>
+                <option value="wood">Wood</option>
+                <option value="stone">Stone</option>
+                <option value="gem">Gem</option>
+                <option value="hide">Hide</option>
+                <option value="fiber">Fiber</option>
+                <option value="herb">Herb</option>
+                <option value="fish">Fish</option>
+                <option value="magical">Magical</option>
+              </select>
+              <select
+                aria-label="Filter items by equip slot"
+                value={itemSlotFilter}
+                onChange={(e) => setItemSlotFilter(e.target.value as 'all' | EquipSlotId)}
+                className="min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2"
+              >
+                <option value="all">All Slots</option>
+                {(Object.entries(EQUIP_SLOT_LABELS) as [EquipSlotId, string][]).map(([slotId, label]) => (
+                  <option key={slotId} value={slotId}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Quick Select + Spawn Bar */}
             <div className="flex flex-wrap gap-2">
               <select
                 aria-label="Dev spawn item"
-                value={devSpawnItemId}
+                value={
+                  filteredItems.some((i) => i.id === devSpawnItemId)
+                    ? devSpawnItemId
+                    : (filteredItems[0]?.id ?? devSpawnItemId)
+                }
                 onChange={(e) => setDevSpawnItemId(e.target.value)}
-                className="flex-1 min-w-[160px] min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2"
+                className="flex-1 min-w-[200px] min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2"
               >
-                {filteredItems.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {contentRegistry.strings.t(it.nameKey)} ({it.kind})
-                  </option>
-                ))}
+                {visibleItems.map((it) => {
+                  const tierNum = getItemMaterialTierNum(it);
+                  return (
+                    <option key={it.id} value={it.id}>
+                      {contentRegistry.strings.t(it.nameKey)} [{it.kind}
+                      {it.equipSlot ? ` · ${EQUIP_SLOT_LABELS[it.equipSlot]}` : ''}
+                      {tierNum ? ` · Tier ${tierNum}` : ''}]
+                    </option>
+                  );
+                })}
               </select>
-              <select
-                aria-label="Dev spawn tier"
-                value={devSpawnTier}
-                onChange={(e) => setDevSpawnTier(e.target.value as ItemTierId)}
-                className="min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 capitalize"
-              >
-                {ALL_ITEM_TIERS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={1}
-                aria-label="Dev spawn quantity"
-                value={devSpawnQty}
-                onChange={(e) => setDevSpawnQty(e.target.value)}
-                className="w-20 min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 font-mono-num"
-              />
-              <input
-                type="number"
-                min={0}
-                placeholder="Dur"
-                aria-label="Dev spawn durability"
-                value={devSpawnDur}
-                onChange={(e) => setDevSpawnDur(e.target.value)}
-                className="w-16 min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 font-mono-num"
-              />
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const targetId = filteredItems.some((i) => i.id === devSpawnItemId)
+                    ? devSpawnItemId
+                    : (filteredItems[0]?.id ?? devSpawnItemId);
+                  if (!targetId) return;
                   sendIntent({
                     type: 'DEV_SPAWN_ITEM',
-                    itemId: devSpawnItemId,
+                    itemId: targetId,
                     tier: devSpawnTier,
                     quantity: Math.max(1, Math.floor(Number(devSpawnQty) || 1)),
-                    ...(devSpawnDur.trim() !== '' ? { durability: Math.max(0, Math.floor(Number(devSpawnDur))) } : {}),
-                  })
-                }
-                className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
+                    ...(devSpawnDur.trim() !== ''
+                      ? { durability: Math.max(0, Math.floor(Number(devSpawnDur))) }
+                      : {}),
+                  });
+                }}
+                className="min-h-[34px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
               >
-                Spawn
+                Spawn Selected
               </button>
             </div>
+
+            {/* Scrollable Filtered Item Catalog with Direct Spawn Buttons */}
+            <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] divide-y divide-[var(--border-hairline)]">
+              {visibleItems.length === 0 ? (
+                <div className="p-3 text-center text-[var(--text-secondary)]">
+                  No items match the current filters.
+                </div>
+              ) : (
+                visibleItems.map((it) => {
+                  const tierNum = getItemMaterialTierNum(it);
+                  return (
+                    <div
+                      key={it.id}
+                      className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--bg-elevated)]/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold truncate text-[var(--text-primary)]">
+                          {contentRegistry.strings.t(it.nameKey)}
+                        </div>
+                        <div className="text-[10px] font-mono-num text-[var(--text-secondary)] flex flex-wrap gap-1.5">
+                          <span>{it.id}</span>
+                          <span>· {it.kind}</span>
+                          {it.equipSlot && <span>· {EQUIP_SLOT_LABELS[it.equipSlot]}</span>}
+                          {tierNum !== null && <span>· Tier {tierNum}</span>}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sendIntent({
+                            type: 'DEV_SPAWN_ITEM',
+                            itemId: it.id,
+                            tier: devSpawnTier,
+                            quantity: Math.max(1, Math.floor(Number(devSpawnQty) || 1)),
+                            ...(devSpawnDur.trim() !== ''
+                              ? { durability: Math.max(0, Math.floor(Number(devSpawnDur))) }
+                              : {}),
+                          })
+                        }
+                        className="shrink-0 min-h-[28px] px-2.5 rounded-md border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] font-bold hover:bg-[var(--accent-gold)] hover:text-[var(--accent-gold-fg)]"
+                      >
+                        Spawn ×{Math.max(1, Math.floor(Number(devSpawnQty) || 1))}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {filteredItems.length > visibleItems.length && (
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span>
+                  Showing {visibleItems.length} of {filteredItems.length} matching items (use search/category filters or show all).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllFilteredItems(true)}
+                  className="px-2.5 py-1 rounded-md border border-[var(--accent-gold)]/45 text-[var(--accent-gold)] font-semibold"
+                >
+                  Show All {filteredItems.length} Items
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Complete Equipment Set Spawner (93 Active Sets: 92 Combat/Generic + 1 Unified Non-Combat) */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5">
-            <div className="font-semibold text-[var(--text-secondary)]">
-              Spawn Full Equipment Set ({allSets.length} Sets)
+          {/* B. Revamped Equipment Set Spawner (93 Sets — Piece Grid + Individual & Full Set Spawn) */}
+          <div
+            data-testid="dev-spawn-set-panel"
+            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-[var(--text-primary)]">
+                Spawn Equipment Set or Individual Pieces ({allSets.length} Sets)
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  Rarity:
+                  <select
+                    aria-label="Dev set tier"
+                    value={devSetTier}
+                    onChange={(e) => setDevSetTier(e.target.value as ItemTierId)}
+                    className="min-h-[30px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 capitalize text-[var(--text-primary)]"
+                  >
+                    {ALL_ITEM_TIERS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                  Dur:
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Auto"
+                    aria-label="Dev set durability"
+                    value={devSetDur}
+                    onChange={(e) => setDevSetDur(e.target.value)}
+                    className="w-16 min-h-[30px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 font-mono-num text-[var(--text-primary)]"
+                  />
+                </label>
+              </div>
             </div>
-            <input
-              type="text"
-              aria-label="Search equipment sets"
-              value={setSearch}
-              onChange={(e) => setSetSearch(e.target.value)}
-              placeholder="Search sets (warrior, pathfinder, 2h, subclass)..."
-              className="w-full min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5"
-            />
+
+            {/* Set Category Tabs */}
+            <div className="flex flex-wrap gap-1">
+              {DEV_SET_CATEGORIES.map((cat) => {
+                const active = setCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`dev-set-cat-${cat.id}`}
+                    onClick={() => {
+                      setSetCategory(cat.id);
+                      setSetMaterialTierFilter('all');
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {cat.label} ({setCategoryCounts[cat.id]})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Set Search + Dropdown + Spawn Full Set Bar */}
             <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                aria-label="Search equipment sets"
+                value={setSearch}
+                onChange={(e) => setSetSearch(e.target.value)}
+                placeholder="Search sets (warrior, pathfinder, 2h, subclass)..."
+                className="flex-1 min-w-[160px] min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5"
+              />
               <select
                 aria-label="Dev equipment set"
-                value={devSetId}
-                onChange={(e) => setDevSetId(e.target.value)}
-                className="flex-1 min-w-[180px] min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2"
+                value={selectedSetDef?.id ?? ''}
+                onChange={(e) => {
+                  setDevSetId(e.target.value);
+                  setSetMaterialTierFilter('all');
+                }}
+                className="flex-1 min-w-[200px] min-h-[32px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2"
               >
                 {filteredSets.map((s) => (
                   <option key={s.id} value={s.id}>
                     {contentRegistry.strings.t(s.nameKey)} (
                     {s.archetypeTag === 'non_combat_unified'
-                      ? '10pc T1–T12 · All Non-Combat'
-                      : `${s.pieceItemIds.length}pc · B${s.progressionBand}`}
+                      ? '10pc · All Non-Combat'
+                      : `${s.pieceItemIds.length}pc · Band ${s.progressionBand}`}
                     )
                   </option>
                 ))}
               </select>
-              <select
-                aria-label="Dev set tier"
-                value={devSetTier}
-                onChange={(e) => setDevSetTier(e.target.value as ItemTierId)}
-                className="min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 capitalize"
-              >
-                {ALL_ITEM_TIERS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={devSetAutoEquip}
-                  onChange={(e) => setDevSetAutoEquip(e.target.checked)}
-                  className="accent-[var(--accent-gold)]"
-                />
-                Auto-Equip Set Pieces
-              </label>
-              <button
-                type="button"
-                disabled={!devSetId}
-                onClick={() =>
-                  sendIntent({
-                    type: 'DEV_SPAWN_EQUIPMENT_SET',
-                    setId: devSetId,
-                    tier: devSetTier,
-                    autoEquip: devSetAutoEquip,
-                  })
-                }
-                className="min-h-[34px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
-              >
-                Spawn Set
-              </button>
-            </div>
+
+            {selectedSetDef && (
+              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-display text-sm font-bold text-[var(--text-primary)]">
+                      {contentRegistry.strings.t(selectedSetDef.nameKey)}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {getSetPieceRoleLabel(selectedSetDef)} · {selectedSetDef.pieceItemIds.length}{' '}
+                      piece{selectedSetDef.pieceItemIds.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={devSetAutoEquip}
+                        onChange={(e) => setDevSetAutoEquip(e.target.checked)}
+                        className="accent-[var(--accent-gold)]"
+                      />
+                      Auto-Equip
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="dev-spawn-full-set-btn"
+                      onClick={() =>
+                        sendIntent({
+                          type: 'DEV_SPAWN_EQUIPMENT_SET',
+                          setId: selectedSetDef.id,
+                          tier: devSetTier,
+                          autoEquip: devSetAutoEquip,
+                        })
+                      }
+                      className="min-h-[32px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
+                    >
+                      Spawn Full Set
+                    </button>
+                  </div>
+                </div>
+
+                {/* Optional Material Tier filter for Unified Pathfinder (12 tiers x 10 slots = 120 pieces) */}
+                {selectedSetDef.archetypeTag === 'non_combat_unified' && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSetMaterialTierFilter('all')}
+                      className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                        setMaterialTierFilter === 'all'
+                          ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      All Tiers (120)
+                    </button>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((tierNum) => (
+                      <button
+                        key={tierNum}
+                        type="button"
+                        onClick={() => setSetMaterialTierFilter(tierNum)}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-mono-num font-semibold ${
+                          setMaterialTierFilter === tierNum
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        Tier {tierNum}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* All Individual Pieces in Selected Set */}
+                <div
+                  data-testid="dev-set-piece-grid"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-0.5"
+                >
+                  {selectedSetPieces.map((piece) => {
+                    const slotLabel = piece.equipSlot
+                      ? `${EQUIP_SLOT_LABELS[piece.equipSlot]}${piece.isTwoHanded ? ' (2H)' : ''}`
+                      : piece.kind;
+                    const tierNum = getItemMaterialTierNum(piece);
+                    return (
+                      <div
+                        key={piece.id}
+                        data-testid={`dev-set-piece-${piece.id}`}
+                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="font-semibold truncate text-[var(--text-primary)]">
+                            {contentRegistry.strings.t(piece.nameKey)}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-secondary)] flex flex-wrap gap-1.5">
+                            <span className="font-semibold text-[var(--accent-gold)]">
+                              {slotLabel}
+                            </span>
+                            {tierNum !== null && <span className="font-mono-num">· Tier {tierNum}</span>}
+                            <span className="capitalize">· {devSetTier}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`dev-spawn-piece-${piece.id}`}
+                          onClick={() =>
+                            sendIntent({
+                              type: 'DEV_SPAWN_ITEM',
+                              itemId: piece.id,
+                              tier: devSetTier,
+                              quantity: 1,
+                              ...(devSetDur.trim() !== ''
+                                ? { durability: Math.max(0, Math.floor(Number(devSetDur))) }
+                                : {}),
+                            })
+                          }
+                          className="shrink-0 min-h-[28px] px-2.5 rounded-md border border-[var(--accent-gold)]/55 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] font-bold hover:bg-[var(--accent-gold)] hover:text-[var(--accent-gold-fg)]"
+                        >
+                          Spawn
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Container Maintenance */}
-          <div className="lg:col-span-2 rounded-xl border border-red-500/30 bg-red-500/5 p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-red-300 font-semibold">
               <AlertTriangle className="h-4 w-4" />
               Container Tools (Destructive actions ask confirmation)

@@ -780,7 +780,7 @@ for (const row of T12_LADDER_TABLES) {
     const id = `item_pathfinder_t${t}_${s.suffix}`;
     const nameKey = `item.${id.replace(/^item_/, '')}.name`;
     const descKey = `item.${id.replace(/^item_/, '')}.desc`;
-    const itemName = `${tierName} ${s.label} (T${t})`;
+    const itemName = `${tierName} ${s.label}`;
     SET_STRINGS[nameKey] = itemName;
     SET_STRINGS[descKey] =
       `Tier ${t} Unified Non-Combat Pathfinder gear (${s.slot}). Mix any T1–T12 pieces for 2/4/6/8/10pc bonuses across all 126 non-combat skills + Tool Belt Master Synergy.`;

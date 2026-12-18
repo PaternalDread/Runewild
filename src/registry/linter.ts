@@ -888,6 +888,46 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     checkStringKey(file, `loreEntries.${lore.id}.bodyKey`, lore.bodyKey);
   }
 
+  // 11. Display-Name Hygiene (v0.9.1): forbid tier numbers (T1-T12, (T10), Tier 8, etc.) in player-facing names/titles
+  const checkCleanDisplayName = (file: string, field: string, keyOrText: string | undefined) => {
+    if (!keyOrText) return;
+    const text = bundle.strings[keyOrText] ?? keyOrText;
+    if (DISPLAY_NAME_TIER_REGEX.test(text)) {
+      issues.push({
+        file,
+        field,
+        reason: `Player-facing display name "${text}" contains a tier label (T1-T12 / Tier N). Keep tier in metadata only.`,
+      });
+    }
+  };
+
+  for (const [strKey, strVal] of Object.entries(bundle.strings)) {
+    if (strKey.endsWith('.name') || strKey.endsWith('.title')) {
+      if (DISPLAY_NAME_TIER_REGEX.test(strVal)) {
+        issues.push({
+          file: 'src/content/strings/en.ts',
+          field: `strings.${strKey}`,
+          reason: `Player-facing display name "${strVal}" contains a tier label (T1-T12 / Tier N).`,
+        });
+      }
+    }
+  }
+  for (const st of bundle.stations) {
+    checkCleanDisplayName('src/content/stations/index.ts', `stations.${st.id}.nameKey`, st.nameKey);
+  }
+  for (const setDef of bundle.equipmentSets ?? []) {
+    checkCleanDisplayName('src/content/sets/index.ts', `equipmentSets.${setDef.id}.nameKey`, setDef.nameKey);
+  }
+  for (const sh of bundle.shops ?? []) {
+    checkCleanDisplayName('src/content/economy/shops.ts', `shops.${sh.id}.nameKey`, sh.nameKey);
+  }
+  for (const cls of bundle.classes) {
+    checkCleanDisplayName('src/content/classes/index.ts', `classes.${cls.id}.nameKey`, cls.nameKey);
+    for (const sub of cls.subclasses) {
+      checkCleanDisplayName('src/content/classes/index.ts', `classes.${cls.id}.subclasses.${sub.id}.nameKey`, sub.nameKey);
+    }
+  }
+
   return {
     ok: issues.length === 0,
     issues,
@@ -905,3 +945,5 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     },
   };
 }
+
+export const DISPLAY_NAME_TIER_REGEX = /\bT\d+\b|\(\s*T\d+\s*\)|Tier\s*\d+/i;
