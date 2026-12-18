@@ -28,6 +28,7 @@
     ]
   },
   "nsis": {
+    "artifactName": "${productName}-Setup-${version}.${ext}",
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
@@ -35,6 +36,9 @@
     "createStartMenuShortcut": true,
     "shortcutName": "Runewild",
     "deleteAppDataOnUninstall": false
+  },
+  "portable": {
+    "artifactName": "${productName}-${version}-Portable.${ext}"
   },
   "mac": {
     "target": ["zip"],

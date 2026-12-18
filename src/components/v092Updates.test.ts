@@ -26,6 +26,16 @@ describe('Runewild v0.9.2 — Single-Source Version Stamp & Clean Release Notes 
     expect(electronBuilderConfig.publish?.[0]?.owner).toBe('paternaldread');
     expect(electronBuilderConfig.publish?.[0]?.repo).toBe('runewild');
     expect(electronBuilderConfig.nsis?.deleteAppDataOnUninstall).toBe(false);
+    expect(electronBuilderConfig.nsis?.artifactName).toBe('${productName}-Setup-${version}.${ext}');
+    expect(electronBuilderConfig.portable?.artifactName).toBe('${productName}-${version}-Portable.${ext}');
+    expect(electronBuilderConfig.directories?.output).toBe('release-desktop');
+
+    // Verify GitHub Actions workflow parses version, path, files[].url, and sha512 dynamically from latest.yml
+    const workflowYml = readFileSync(resolve(process.cwd(), '.github/workflows/build-desktop.yml'), 'utf8');
+    expect(workflowYml).toContain('Resolve-ArtifactPath');
+    expect(workflowYml).toContain('files[].url');
+    expect(workflowYml).toContain('npm install --legacy-peer-deps');
+    expect(workflowYml).not.toContain('cache: npm');
 
     // Verify Electron main.cjs reads package.json dynamically and contains HTML release-notes sanitizer
     const mainCjs = readFileSync(resolve(process.cwd(), 'electron/main.cjs'), 'utf8');

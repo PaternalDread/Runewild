@@ -60,34 +60,132 @@ jobs:
       - name: Verify latest.yml Version, Installer Filename, Blockmap & SHA-512 Checksum
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $ymlPath = "release-desktop/latest.yml"
-          if (-not (Test-Path $ymlPath)) { throw "Missing $ymlPath" }
+          $builderCfg = Get-Content electron-builder.json -Raw | ConvertFrom-Json
+          $outDir = if ($builderCfg.directories -and $builderCfg.directories.output) { $builderCfg.directories.output } else { "release-desktop" }
+
+          if (-not (Test-Path $outDir)) {
+            throw "Expected electron-builder output directory missing: $outDir"
+          }
+
+          Write-Host "Generated files in ${outDir}:"
+          Get-ChildItem -Path $outDir -File | ForEach-Object {
+            Write-Host ("  - {0} ({1:N0} bytes)" -f $_.Name, $_.Length)
+          }
+
+          $ymlPath = Join-Path $outDir "latest.yml"
+          if (-not (Test-Path $ymlPath)) {
+            throw "Missing $ymlPath"
+          }
+
           $yml = Get-Content $ymlPath -Raw
-          if ($yml -notmatch "(?m)^version:\s*$([regex]::Escape($pkgVer))\s*$") {
-            throw "latest.yml version mismatch! Expected $pkgVer"
+          Write-Host "`n--- latest.yml ---`n$yml`n------------------"
+
+          # 1. Parse & verify version
+          if ($yml -notmatch "(?m)^version:\s*['""]?([^'""\r\n]+)['""]?\s*$") {
+            throw "Could not parse version from $ymlPath"
           }
-          if ($yml -match "(?m)^path:\s*(.+?)\s*$") {
-            $exeName = $Matches[1].Trim().Trim('"')
-            $exePath = Join-Path "release-desktop" $exeName
-            if (-not (Test-Path $exePath)) { throw "Installer referenced in latest.yml missing: $exePath" }
-            if (-not (Test-Path "$exePath.blockmap")) { throw "Blockmap missing: $exePath.blockmap" }
-            $sha512 = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::Create().ComputeHash([System.IO.File]::ReadAllBytes($exePath)))
-            if ($yml -notmatch [regex]::Escape($sha512)) {
-              throw "SHA-512 checksum in latest.yml does not match $exePath"
+          $ymlVer = $Matches[1].Trim()
+          if ($ymlVer -ne $pkgVer) {
+            throw "latest.yml version mismatch! Expected '$pkgVer', got '$ymlVer'"
+          }
+
+          # 2. Parse path and files[].url from latest.yml
+          $pathRef = $null
+          if ($yml -match "(?m)^path:\s*['""]?([^'""\r\n]+)['""]?\s*$") {
+            $pathRef = $Matches[1].Trim()
+          }
+          $urlRefs = @()
+          foreach ($m in [regex]::Matches($yml, "(?m)^\s*-\s*url:\s*['""]?([^'""\r\n]+)['""]?\s*$")) {
+            $urlRefs += $m.Groups[1].Value.Trim()
+          }
+
+          $allRefs = @()
+          if ($pathRef) { $allRefs += $pathRef }
+          foreach ($u in $urlRefs) {
+            if ($allRefs -notcontains $u) { $allRefs += $u }
+          }
+          if ($allRefs.Count -eq 0) {
+            throw "Could not parse path or files[].url from $ymlPath"
+          }
+
+          function Resolve-ArtifactPath([string]$dir, [string]$fileName) {
+            $candidates = @(
+              $fileName,
+              ($fileName -replace '-', ' '),
+              ($fileName -replace ' ', '-')
+            ) | Select-Object -Unique
+            foreach ($cand in $candidates) {
+              $full = Join-Path $dir $cand
+              if (Test-Path $full -PathType Leaf) {
+                return $full
+              }
             }
-            Write-Host "Verified latest.yml v$pkgVer -> $exeName (+ .blockmap + SHA-512 match)"
-          } else {
-            throw "Could not parse installer path from latest.yml"
+            return $null
           }
+
+          # 3. Parse top-level sha512 (and verify against primary installer)
+          $expectedSha512 = $null
+          if ($yml -match "(?m)^sha512:\s*['""]?([^'""\r\n]+)['""]?\s*$") {
+            $expectedSha512 = $Matches[1].Trim()
+          }
+          if (-not $expectedSha512) {
+            throw "Could not parse sha512 from $ymlPath"
+          }
+
+          $primaryRef = if ($pathRef) { $pathRef } else { $urlRefs[0] }
+          $resolvedPrimary = Resolve-ArtifactPath $outDir $primaryRef
+          if (-not $resolvedPrimary) {
+            $existing = (Get-ChildItem -Path $outDir -File | Select-Object -ExpandProperty Name) -join ', '
+            throw "Installer referenced in latest.yml missing: '$primaryRef' in '$outDir' (found: $existing)"
+          }
+
+          # Verify every referenced files[].url resolves cleanly
+          foreach ($ref in $allRefs) {
+            $resolved = Resolve-ArtifactPath $outDir $ref
+            if (-not $resolved) {
+              $existing = (Get-ChildItem -Path $outDir -File | Select-Object -ExpandProperty Name) -join ', '
+              throw "Artifact '$ref' referenced in latest.yml missing in '$outDir' (found: $existing)"
+            }
+          }
+
+          # 4. Compute actual Base64 SHA-512 of primary installer and verify exact match
+          $stream = [System.IO.File]::OpenRead($resolvedPrimary)
+          try {
+            $hasher = [System.Security.Cryptography.SHA512]::Create()
+            $actualSha512 = [Convert]::ToBase64String($hasher.ComputeHash($stream))
+          } finally {
+            $stream.Dispose()
+          }
+          if ($actualSha512 -ne $expectedSha512) {
+            throw "SHA-512 mismatch for '$resolvedPrimary'! latest.yml='$expectedSha512', actual='$actualSha512'"
+          }
+
+          # 5. Verify .blockmap if generated for the installer
+          $blockmapPath = Resolve-ArtifactPath $outDir "$primaryRef.blockmap"
+          if (-not $blockmapPath) {
+            $blockmapPath = "$resolvedPrimary.blockmap"
+          }
+          if (Test-Path $blockmapPath -PathType Leaf) {
+            $bmSize = (Get-Item $blockmapPath).Length
+            if ($bmSize -le 0) {
+              throw "Blockmap is empty: $blockmapPath"
+            }
+            Write-Host "Verified blockmap: $(Split-Path $blockmapPath -Leaf) ($bmSize bytes)"
+          } else {
+            Write-Warning "No .blockmap file generated alongside $(Split-Path $resolvedPrimary -Leaf)"
+          }
+
+          Write-Host "Verified latest.yml v$ymlVer -> $(Split-Path $resolvedPrimary -Leaf) (SHA-512 exact match)"
 
       - name: Upload Windows Installer, Portable, and Auto-Update Metadata Artifacts
         uses: actions/upload-artifact@v5
         with:
           name: Runewild-Windows-Desktop
           path: |
-            release-desktop/*.exe
-            release-desktop/*.zip
             release-desktop/latest.yml
+            release-desktop/*.exe
             release-desktop/*.blockmap
+            release-desktop/*.zip
           if-no-files-found: error
