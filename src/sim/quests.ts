@@ -312,6 +312,42 @@ export function recordQuestProgressOnDraft(params: {
 }
 
 /**
+ * Pre-indexes canonical targetIds of all incomplete active quest objectives across
+ * a list of characters outside hot loops. Returns null (zero allocations) when no
+ * character has any incomplete active quest objective.
+ */
+export function buildActiveQuestTargetSet(
+  characters: readonly CharacterState[],
+  registry: ContentRegistry = contentRegistry
+): Set<ContentId> | null {
+  let set: Set<ContentId> | null = null;
+  for (let c = 0; c < characters.length; c++) {
+    const activeQuests = characters[c].activeQuests;
+    for (const qId in activeQuests) {
+      const quest = registry.quests.get(qId);
+      if (!quest) continue;
+      const progress = activeQuests[qId];
+      if (!progress) continue;
+      const objs = quest.objectives;
+      for (let j = 0; j < objs.length; j++) {
+        const obj = objs[j];
+        if ((progress[obj.id] ?? 0) >= obj.requiredCount) continue;
+        if (!set) set = new Set<ContentId>();
+        set.add(registry.resolveId(obj.targetId));
+      }
+    }
+  }
+  return set;
+}
+
+function hasAnyActiveQuest(activeQuests: Record<string, Record<string, number>>): boolean {
+  for (const _ in activeQuests) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Credits quest progress on the acting character AND propagates item/kill progress
  * to active party members (e.g. leader-follow gathering/crafting & party combat)
  * without double-crediting the actor.
@@ -334,41 +370,74 @@ export function creditPartyQuestProgressOnDraft(params: {
   registry: ContentRegistry;
   events: SimEvent[];
   emitDetailed?: boolean;
+  activeQuestTargetSet?: Set<ContentId> | null;
 }): void {
-  const { state, character, kind, targetId, amount, registry, events, emitDetailed = true } = params;
-  recordQuestProgressOnDraft({
+  const {
+    state,
     character,
     kind,
     targetId,
     amount,
     registry,
     events,
-    emitDetailed,
-  });
+    emitDetailed = true,
+    activeQuestTargetSet,
+  } = params;
+  if (activeQuestTargetSet !== undefined) {
+    if (activeQuestTargetSet === null) return;
+    if (!activeQuestTargetSet.has(registry.resolveId(targetId))) return;
+  }
+
+  if (hasAnyActiveQuest(character.activeQuests)) {
+    recordQuestProgressOnDraft({
+      character,
+      kind,
+      targetId,
+      amount,
+      registry,
+      events,
+      emitDetailed,
+    });
+  }
 
   const party = state?.account.partyState;
   if (!state || !party || !party.active) return;
 
-  const isMember =
-    party.leaderId === character.id ||
-    party.members.some((m) => m.characterId === character.id && !m.standby);
-  if (!isMember) return;
-
-  // Propagate to leader and non-standby party mates (excluding actor)
-  const recipientIds = new Set<string>();
-  if (party.leaderId !== character.id) {
-    recipientIds.add(party.leaderId);
-  }
-  for (let i = 0; i < party.members.length; i++) {
-    const m = party.members[i];
-    if (!m.standby && m.characterId !== character.id) {
-      recipientIds.add(m.characterId);
+  const actorId = character.id;
+  const members = party.members;
+  let isMember = party.leaderId === actorId;
+  if (!isMember) {
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      if (m.characterId === actorId && !m.standby) {
+        isMember = true;
+        break;
+      }
     }
   }
+  if (!isMember) return;
 
-  for (const cid of recipientIds) {
-    const mate = state.characters[cid];
-    if (!mate) continue;
+  // Propagate to leader and non-standby party mates (excluding actor) with zero allocations
+  const leaderId = party.leaderId;
+  if (leaderId !== actorId) {
+    const leaderChar = state.characters[leaderId];
+    if (leaderChar && hasAnyActiveQuest(leaderChar.activeQuests)) {
+      recordQuestProgressOnDraft({
+        character: leaderChar,
+        kind,
+        targetId,
+        amount,
+        registry,
+        events,
+        emitDetailed,
+      });
+    }
+  }
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i];
+    if (m.standby || m.characterId === actorId || m.characterId === leaderId) continue;
+    const mate = state.characters[m.characterId];
+    if (!mate || !hasAnyActiveQuest(mate.activeQuests)) continue;
     recordQuestProgressOnDraft({
       character: mate,
       kind,

@@ -527,7 +527,10 @@ describe('Runewild v1.0.2 Hotfix 2 — Lifeskill Party Mirroring Engine', () => 
       );
     }
 
-    // 2. Full 48h offline benchmark (1,728,000 ticks) across ALL 8 mirrored members
+    // 2. Warm up V8 JIT on the offline hot loop (discarded) before timing the full 48h catch-up
+    advanceState(state, 100_000, contentRegistry, { isOffline: true });
+
+    // Full 48h offline benchmark (1,728,000 ticks) across ALL 8 mirrored members
     const t0 = performance.now();
     const after48h = advanceState(state, 1_728_000, contentRegistry, { isOffline: true }).state;
     const elapsedMs = performance.now() - t0;

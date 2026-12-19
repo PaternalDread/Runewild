@@ -130,6 +130,7 @@ import { expandFrontierOnDraft } from './frontier';
 import {
   acceptQuestOnDraft,
   advanceQuestObjectiveOnDraft,
+  buildActiveQuestTargetSet,
   closeDialogueOnDraft,
   completeQuestOnDraft,
   reconcileQuestInventoryAndBankOnDraft,
@@ -162,6 +163,7 @@ import {
   createActionSnapshot,
   isQueueStopMet,
   resolveSnapshotCycleFast,
+  runSimpleLifeskillBatchFast,
   startPassiveFromDef,
   type SnapshotHotPlan,
 } from './skills';
@@ -720,6 +722,98 @@ function prepareNextActiveCycle(
   return consumeCombinedInputs(char.inventory, draft.sharedBank.items, activeSnap.inputs);
 }
 
+function createSimpleLifeskillColdTail(
+  chars: readonly CharacterState[],
+  tasks: ActiveTaskState[],
+  charActiveSimple: Uint8Array,
+  charMaxInvSlots: Int32Array,
+  draft: SaveState,
+  registry: ContentRegistry,
+  events: SimEvent[],
+  autoEquipActive: boolean
+): (
+  c: number,
+  snap: ActionSnapshot,
+  snapPlan: SnapshotHotPlan,
+  speedPct: number,
+  toolBroken: boolean,
+  leveledUp: boolean,
+  craftedEquipmentOrTool: boolean
+) => boolean {
+  return (c, snap, snapPlan, speedPct, toolBroken, leveledUp, craftedEquipmentOrTool) => {
+    const char = chars[c];
+    const task = tasks[c];
+    let shouldYield = false;
+    if (autoEquipActive && (leveledUp || craftedEquipmentOrTool)) {
+      autoEquipBestGearOnDraft({
+        state: draft,
+        character: char,
+        registry,
+        events,
+      });
+    }
+    const outCount = snap.outputs.length + snap.byproducts.length;
+    if (
+      outCount > 0 &&
+      char.inventory.length + outCount > charMaxInvSlots[c] &&
+      !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
+    ) {
+      task.pausedReason = 'inventory_full';
+      task.inputsConsumedForCycle = false;
+      charActiveSimple[c] = 0;
+      if (task.mirroredFromPartyId) {
+        const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+        if (pm) pm.mirroredBlockedReason = 'inventory_full';
+      }
+      events.push({
+        type: 'TASK_PAUSED',
+        characterId: char.id,
+        source: 'active',
+        label: task.label ?? snap.actionId,
+        reason: 'inventory_full',
+      });
+      return true;
+    }
+    const canFastRepeat =
+      !toolBroken &&
+      snapPlan.cachedLastSpeedPct === speedPct &&
+      (snapPlan.canFastRepeatStatic ||
+        (!snap.recipeId &&
+          snap.inputs.length === 0 &&
+          snapPlan.latestActionDef !== undefined &&
+          snapPlan.latestActionDef.toolReq !== undefined &&
+          char.toolBelt[snapPlan.latestActionDef.toolReq.toolType] === snapPlan.cachedToolInst &&
+          snapPlan.cachedToolTier >= snapPlan.latestActionDef.toolReq.minTier));
+    if (!canFastRepeat) {
+      if (!prepareNextActiveCycle(char, draft, registry, speedPct, toolBroken, snapPlan)) {
+        if (task.mirroredFromPartyId) {
+          const blockedReason: 'missing_inputs' | 'missing_tool' = toolBroken
+            ? 'missing_tool'
+            : 'missing_inputs';
+          task.pausedReason = blockedReason;
+          task.inputsConsumedForCycle = false;
+          charActiveSimple[c] = 0;
+          const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+          if (pm) pm.mirroredBlockedReason = blockedReason;
+          shouldYield = true;
+        } else {
+          char.activeTask = {
+            kind: 'idle',
+            progressTicks: 0,
+            durationTicks: 0,
+            cyclesCompleted: 0,
+          };
+          tasks[c] = char.activeTask;
+          charActiveSimple[c] = 0;
+        }
+      } else if (char.activeTask.actionSnapshot === snap) {
+        snapPlan.cachedLastSpeedPct = speedPct;
+      }
+    }
+    return shouldYield;
+  };
+}
+
 /**
  * Pure deterministic simulation step: advanceState(state, ticks, registry?)
  * Uses exact event-jumping so batched advancement is bit-for-bit identical to tick-by-tick
@@ -810,16 +904,29 @@ export function advanceState(
 
   const charCount = charIds.length;
   const chars = charIds.map((id) => draft.characters[id]);
+  // Bind hot imported function once per call to avoid ESM live-binding getter overhead inside tight loops
+  const resolveCycle = resolveSnapshotCycleFast;
   const autoEquipActive = Boolean(
     draft.settings.autoEquipBestGearEnabled &&
       draft.account.unlockedAutomationIds.includes(AUTO_EQUIP_AUTOMATION_ID)
   );
-  // Pre-normalize slot.unlocked and check activeQuests/waiting passives once outside hot loop
+  // Pre-normalize slot.unlocked and precompute per-character hot-loop flags/caps once outside loop
   const charHasActiveQuest = new Uint8Array(charCount);
   const charHasActivePassive = new Uint8Array(charCount);
+  const charMaxInvSlots = new Int32Array(charCount);
+  const charActiveSimple = new Uint8Array(charCount);
+  const charNeedsOocRegen = new Uint8Array(charCount);
+  const charHasFoodCd = new Uint8Array(charCount);
+  const charHasQueue = new Uint8Array(charCount);
+  const tasks: ActiveTaskState[] = new Array(charCount);
   let hasAnyPassive = false;
+  let anyCombatChar = false;
+  let anyHasQueue = false;
+  let oocRegenActiveCount = 0;
+  let foodCdActiveCount = 0;
   let waitingPassiveCount = 0;
   let waitingMirroredCount = 0;
+  const activeQuestTargetSet = buildActiveQuestTargetSet(chars, registry);
   const simEpoch = { skillLevelVer: 0 };
   // Direct O(1) flat slot plan caches (avoids per-cycle Map.get hashing across 250k+ 48h cycles)
   const useHotPlan = ticks >= 100;
@@ -831,42 +938,47 @@ export function advanceState(
   const passivePlanCache: (SnapshotHotPlan | undefined)[][] = useHotPlan
     ? Array.from({ length: charCount }, (_, idx) => new Array(chars[idx].passiveSlots.length))
     : [];
-  const getActiveHotPlan = (
-    cIdx: number,
-    snap: ActionSnapshot,
-    ch: CharacterState
-  ): SnapshotHotPlan | undefined => {
-    if (!useHotPlan) return undefined;
-    if (activeSnapCache[cIdx] === snap) {
-      return activePlanCache[cIdx];
-    }
-    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry, draft, simEpoch);
-    activeSnapCache[cIdx] = snap;
-    activePlanCache[cIdx] = p;
-    return p;
-  };
-  const getPassiveHotPlan = (
-    cIdx: number,
-    sIdx: number,
-    snap: ActionSnapshot,
-    ch: CharacterState
-  ): SnapshotHotPlan | undefined => {
-    if (!useHotPlan) return undefined;
-    if (passiveSnapCache[cIdx][sIdx] === snap) {
-      return passivePlanCache[cIdx][sIdx];
-    }
-    const p = buildSnapshotHotPlan(snap, ch, draft.account, registry, draft, simEpoch);
-    passiveSnapCache[cIdx][sIdx] = snap;
-    passivePlanCache[cIdx][sIdx] = p;
-    return p;
-  };
+
   for (let c = 0; c < charCount; c++) {
     const ch = chars[c];
+    const t = ch.activeTask;
+    tasks[c] = t;
+    charMaxInvSlots[c] = getCharacterMaxInventorySlots(ch);
+    if (ch.foodCooldownTicks && ch.foodCooldownTicks > 0) {
+      charHasFoodCd[c] = 1;
+      foodCdActiveCount++;
+    }
+    if (
+      !ch.partyPaused &&
+      (t.kind === 'skill' || t.kind === 'craft') &&
+      !t.pausedReason &&
+      t.durationTicks > 0
+    ) {
+      charActiveSimple[c] = 1;
+    }
+    if (!ch.partyPaused && (t.kind === 'combat' || t.kind === 'dungeon')) {
+      anyCombatChar = true;
+    }
+    if (ch.actionQueue.length > 0) {
+      charHasQueue[c] = 1;
+      anyHasQueue = true;
+    }
+    if (
+      ch.hp > 0 &&
+      ch.hp < ch.maxHp &&
+      !ch.partyPaused &&
+      !ch.combatState &&
+      t.kind !== 'combat' &&
+      t.kind !== 'dungeon'
+    ) {
+      charNeedsOocRegen[c] = 1;
+      oocRegenActiveCount++;
+    }
     for (const _ in ch.activeQuests) {
       charHasActiveQuest[c] = 1;
       break;
     }
-    if (ch.activeTask.mirroredFromPartyId && ch.activeTask.pausedReason === 'missing_inputs') {
+    if (t.mirroredFromPartyId && t.pausedReason === 'missing_inputs') {
       waitingMirroredCount++;
     }
     for (let s = 0; s < ch.passiveSlots.length; s++) {
@@ -884,7 +996,78 @@ export function advanceState(
     }
   }
 
+  const baseTotalTicks = draft.totalTicks;
+  let elapsedTicks = 0;
+
   while (remaining > 0) {
+    // Fast same-module TurboFan hot path for pure offline lifeskill batches (e.g. 8 mirrored members over 48h)
+    if (
+      !anyCombatChar &&
+      !hasAnyPassive &&
+      !anyHasQueue &&
+      !emitCycleEvents &&
+      useHotPlan &&
+      !spaceDirty &&
+      oocRegenActiveCount === 0 &&
+      foodCdActiveCount === 0 &&
+      waitingMirroredCount === 0 &&
+      activeQuestTargetSet === null
+    ) {
+      const prevRem = remaining;
+      remaining = runSimpleLifeskillBatchFast(
+        chars,
+        tasks,
+        charActiveSimple,
+        charMaxInvSlots,
+        activeSnapCache,
+        activePlanCache,
+        draft,
+        rng,
+        registry,
+        events,
+        simEpoch,
+        remaining,
+        autoEquipActive,
+        createSimpleLifeskillColdTail(
+          chars,
+          tasks,
+          charActiveSimple,
+          charMaxInvSlots,
+          draft,
+          registry,
+          events,
+          autoEquipActive
+        )
+      );
+      elapsedTicks += prevRem - remaining;
+      if (remaining <= 0) break;
+      // Re-sync yield flags (e.g. backlash HP drop or mirrored missing_inputs pause)
+      waitingMirroredCount = 0;
+      for (let c = 0; c < charCount; c++) {
+        const ch = chars[c];
+        const t = tasks[c];
+        if (t.mirroredFromPartyId && t.pausedReason === 'missing_inputs') {
+          waitingMirroredCount++;
+        }
+        if (
+          ch.hp > 0 &&
+          ch.hp < ch.maxHp &&
+          !ch.partyPaused &&
+          !ch.combatState &&
+          t.kind !== 'combat' &&
+          t.kind !== 'dungeon' &&
+          charNeedsOocRegen[c] === 0
+        ) {
+          charNeedsOocRegen[c] = 1;
+          oocRegenActiveCount++;
+        }
+      }
+      if (waitingMirroredCount > 0) {
+        inventoryDirty = true;
+      }
+      continue;
+    }
+
     // Wake any passive slots or paused tasks waiting on inputs/space if inventory changed
     if (spaceDirty || (inventoryDirty && (waitingPassiveCount > 0 || waitingMirroredCount > 0))) {
       const checkSpace = spaceDirty;
@@ -895,6 +1078,15 @@ export function advanceState(
         const char = chars[c];
         if (checkSpace) {
           wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
+          const wt = char.activeTask;
+          tasks[c] = wt;
+          charActiveSimple[c] =
+            !char.partyPaused &&
+            (wt.kind === 'skill' || wt.kind === 'craft') &&
+            !wt.pausedReason &&
+            wt.durationTicks > 0
+              ? 1
+              : 0;
         }
         if (
           checkMissingMirrored &&
@@ -911,6 +1103,13 @@ export function advanceState(
               const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
               if (pm) pm.mirroredBlockedReason = undefined;
               spaceDirty = true;
+              tasks[c] = char.activeTask;
+              charActiveSimple[c] =
+                !char.partyPaused &&
+                (char.activeTask.kind === 'skill' || char.activeTask.kind === 'craft') &&
+                char.activeTask.durationTicks > 0
+                  ? 1
+                  : 0;
             }
           }
         }
@@ -944,41 +1143,49 @@ export function advanceState(
 
     // Find smallest delta to the next completion event across all characters
     let minDelta = remaining;
-    for (let c = 0; c < charCount; c++) {
-      const char = chars[c];
-      const task = char.activeTask;
-      if (!char.partyPaused && task.kind !== 'idle' && !task.pausedReason) {
-        if (task.kind === 'skill' || task.kind === 'craft') {
-          if (task.durationTicks > 0) {
-            const delta = task.durationTicks - task.progressTicks;
-            if (delta > 0 && delta < minDelta) minDelta = delta;
-          }
-        } else if (task.kind === 'combat' || task.kind === 'dungeon') {
-          const cDelta = getNextCombatEventDelta(
-            char,
-            registry,
-            getEffectiveCombatAutoCastMode(draft, char),
-            draft.world.inWorldDay
-          );
-          if (cDelta > 0 && cDelta < minDelta) minDelta = cDelta;
-        } else if (task.durationTicks > 0) {
-          const delta = task.durationTicks - task.progressTicks;
+    if (!anyCombatChar && !hasAnyPassive) {
+      for (let c = 0; c < charCount; c++) {
+        if (charActiveSimple[c] === 1) {
+          const t = tasks[c];
+          const delta = t.durationTicks - t.progressTicks;
           if (delta > 0 && delta < minDelta) minDelta = delta;
         }
       }
-      if (hasAnyPassive && charHasActivePassive[c] === 1) {
-        const slots = char.passiveSlots;
-        for (let s = 0; s < slots.length; s++) {
-          const slot = slots[s];
-          if (
-            slot.unlocked &&
-            slot.passiveId &&
-            !slot.waitingForInputs &&
-            !slot.pausedReason &&
-            slot.durationTicks > 0
-          ) {
-            const delta = slot.durationTicks - slot.progressTicks;
+    } else {
+      for (let c = 0; c < charCount; c++) {
+        const char = chars[c];
+        const task = tasks[c];
+        if (charActiveSimple[c] === 1) {
+          const delta = task.durationTicks - task.progressTicks;
+          if (delta > 0 && delta < minDelta) minDelta = delta;
+        } else if (!char.partyPaused && task.kind !== 'idle' && !task.pausedReason) {
+          if (task.kind === 'combat' || task.kind === 'dungeon') {
+            const cDelta = getNextCombatEventDelta(
+              char,
+              registry,
+              getEffectiveCombatAutoCastMode(draft, char),
+              draft.world.inWorldDay
+            );
+            if (cDelta > 0 && cDelta < minDelta) minDelta = cDelta;
+          } else if (task.durationTicks > 0) {
+            const delta = task.durationTicks - task.progressTicks;
             if (delta > 0 && delta < minDelta) minDelta = delta;
+          }
+        }
+        if (hasAnyPassive && charHasActivePassive[c] === 1) {
+          const slots = char.passiveSlots;
+          for (let s = 0; s < slots.length; s++) {
+            const slot = slots[s];
+            if (
+              slot.unlocked &&
+              slot.passiveId &&
+              !slot.waitingForInputs &&
+              !slot.pausedReason &&
+              slot.durationTicks > 0
+            ) {
+              const delta = slot.durationTicks - slot.progressTicks;
+              if (delta > 0 && delta < minDelta) minDelta = delta;
+            }
           }
         }
       }
@@ -986,36 +1193,298 @@ export function advanceState(
 
     // Advance progress by minDelta
     const step = minDelta > 1 ? minDelta : 1;
-    const prevTickAtStepStart = draft.totalTicks + (ticks - remaining);
+    const prevTickAtStepStart = baseTotalTicks + elapsedTicks;
     const currentTickAtStepEnd = prevTickAtStepStart + step;
-    const oocRegenIntervals =
-      Math.floor(currentTickAtStepEnd / 10) - Math.floor(prevTickAtStepStart / 10);
+    elapsedTicks += step;
     remaining -= step;
+
+    // v1.0.3: Batched/closed-form Out-of-Combat HP Regeneration (1.5% maxHp / sec, min 1 HP/s)
+    // Zero-cost when all characters are at full HP; exact parity with 1-tick stepping when healing.
+    if (oocRegenActiveCount > 0) {
+      const oocRegenIntervals =
+        Math.floor(currentTickAtStepEnd / 10) - Math.floor(prevTickAtStepStart / 10);
+      if (oocRegenIntervals > 0) {
+        for (let c = 0; c < charCount; c++) {
+          if (charNeedsOocRegen[c] === 1) {
+            const ch = chars[c];
+            if (
+              ch.hp > 0 &&
+              ch.hp < ch.maxHp &&
+              !ch.partyPaused &&
+              !ch.combatState &&
+              tasks[c].kind !== 'combat' &&
+              tasks[c].kind !== 'dungeon'
+            ) {
+              const healPerSec = Math.max(1, Math.round(ch.maxHp * 0.015));
+              const nextHp = ch.hp + healPerSec * oocRegenIntervals;
+              if (nextHp >= ch.maxHp) {
+                ch.hp = ch.maxHp;
+                charNeedsOocRegen[c] = 0;
+                oocRegenActiveCount--;
+              } else {
+                ch.hp = nextHp;
+              }
+            } else {
+              charNeedsOocRegen[c] = 0;
+              oocRegenActiveCount--;
+            }
+          }
+        }
+      }
+    }
+
+    if (foodCdActiveCount > 0) {
+      for (let c = 0; c < charCount; c++) {
+        if (charHasFoodCd[c] === 1) {
+          const ch = chars[c];
+          if (ch.foodCooldownTicks && ch.foodCooldownTicks > step) {
+            ch.foodCooldownTicks -= step;
+          } else {
+            ch.foodCooldownTicks = 0;
+            charHasFoodCd[c] = 0;
+            foodCdActiveCount--;
+          }
+        }
+      }
+    }
 
     for (let c = 0; c < charCount; c++) {
       const char = chars[c];
-      if (char.foodCooldownTicks && char.foodCooldownTicks > 0) {
-        char.foodCooldownTicks = Math.max(0, char.foodCooldownTicks - step);
-      }
-
-      // v1.0.3: Deterministic Out-of-Combat HP Regeneration (1.5% maxHp / sec, min 1 HP/s)
-      // Respects active combat/dungeons/raids/infinite dungeon and death states (hp === 0).
-      if (
-        oocRegenIntervals > 0 &&
-        char.hp > 0 &&
-        char.hp < char.maxHp &&
-        !char.partyPaused &&
-        !char.combatState &&
-        char.activeTask.kind !== 'combat' &&
-        char.activeTask.kind !== 'dungeon'
-      ) {
-        const healPerSec = Math.max(1, Math.round(char.maxHp * 0.015));
-        char.hp = Math.min(char.maxHp, char.hp + healPerSec * oocRegenIntervals);
-      }
+      const task = tasks[c];
 
       // 1. Active Task step & completion
-      const task = char.activeTask;
-      if (
+      if (charActiveSimple[c] === 1) {
+        task.progressTicks += step;
+        if (task.progressTicks >= task.durationTicks) {
+          task.progressTicks = 0;
+          task.cyclesCompleted += 1;
+
+          const snap = task.actionSnapshot;
+          if (snap) {
+            let snapPlan: SnapshotHotPlan | undefined;
+            if (useHotPlan) {
+              if (activeSnapCache[c] === snap) {
+                snapPlan = activePlanCache[c];
+              } else {
+                snapPlan = buildSnapshotHotPlan(snap, char, draft.account, registry, draft, simEpoch);
+                activeSnapCache[c] = snap;
+                activePlanCache[c] = snapPlan;
+              }
+            }
+            const res = resolveCycle(
+              snap,
+              char,
+              draft.account,
+              draft,
+              rng,
+              registry,
+              events,
+              emitCycleEvents,
+              task.cyclesCompleted,
+              false,
+              charHasActiveQuest[c] === 1,
+              snapPlan,
+              activeQuestTargetSet
+            );
+            if (res.leveledUp) {
+              simEpoch.skillLevelVer += 1;
+            }
+            if (char.hp > 0 && char.hp < char.maxHp && charNeedsOocRegen[c] === 0 && !char.combatState) {
+              charNeedsOocRegen[c] = 1;
+              oocRegenActiveCount++;
+            }
+            if (
+              (waitingPassiveCount > 0 || waitingMirroredCount > 0) &&
+              (snapPlan ? snapPlan.cachedHasOutputs : (snap.outputs.length > 0 || snap.byproducts.length > 0))
+            ) {
+              inventoryDirty = true;
+            }
+            if (autoEquipActive && (res.leveledUp || res.craftedEquipmentOrTool)) {
+              autoEquipBestGearOnDraft({
+                state: draft,
+                character: char,
+                registry,
+                events,
+              });
+            }
+            if (emitCycleEvents) {
+              events.push({
+                type: 'ACTIVE_CYCLE_COMPLETED',
+                characterId: char.id,
+                kind: task.kind,
+                targetId: task.targetId,
+                cycleNumber: task.cyclesCompleted,
+                rollSample: res.rollSample,
+                succeeded: res.succeeded,
+                xpGained: res.xpGained,
+                masteryXpGained: res.masteryXpGained,
+              });
+            }
+
+            // Check Action Queue progression if active task was spawned by queue head
+            const queueHead = anyHasQueue && charHasQueue[c] === 1 ? char.actionQueue[0] : undefined;
+            if (queueHead && task.queueEntryId === queueHead.queueId) {
+              queueHead.completedCount += 1;
+              const stopReason = isQueueStopMet(queueHead, char, draft.sharedBank.items);
+              if (stopReason) {
+                char.actionQueue.shift();
+                events.push({
+                  type: 'QUEUE_ADVANCED',
+                  characterId: char.id,
+                  reason: stopReason,
+                  nextTargetId: char.actionQueue[0]?.targetId,
+                });
+                tryStartNextQueueEntry(char, draft, registry, events);
+                const nt = char.activeTask;
+                tasks[c] = nt;
+                charActiveSimple[c] =
+                  !char.partyPaused &&
+                  (nt.kind === 'skill' || nt.kind === 'craft') &&
+                  !nt.pausedReason &&
+                  nt.durationTicks > 0
+                    ? 1
+                    : 0;
+                if (!char.partyPaused && (nt.kind === 'combat' || nt.kind === 'dungeon')) {
+                  anyCombatChar = true;
+                }
+                charHasQueue[c] = char.actionQueue.length > 0 ? 1 : 0;
+              } else if (!hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
+                task.pausedReason = 'inventory_full';
+                task.inputsConsumedForCycle = false;
+                charActiveSimple[c] = 0;
+                events.push({
+                  type: 'TASK_PAUSED',
+                  characterId: char.id,
+                  source: 'active',
+                  label: task.label ?? snap.actionId,
+                  reason: 'inventory_full',
+                });
+              } else if (
+                !prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken, snapPlan)
+              ) {
+                char.actionQueue.shift();
+                events.push({
+                  type: 'QUEUE_ADVANCED',
+                  characterId: char.id,
+                  reason: 'resource_exhausted',
+                  nextTargetId: char.actionQueue[0]?.targetId,
+                });
+                tryStartNextQueueEntry(char, draft, registry, events);
+                const nt = char.activeTask;
+                tasks[c] = nt;
+                charActiveSimple[c] =
+                  !char.partyPaused &&
+                  (nt.kind === 'skill' || nt.kind === 'craft') &&
+                  !nt.pausedReason &&
+                  nt.durationTicks > 0
+                    ? 1
+                    : 0;
+                if (!char.partyPaused && (nt.kind === 'combat' || nt.kind === 'dungeon')) {
+                  anyCombatChar = true;
+                }
+                charHasQueue[c] = char.actionQueue.length > 0 ? 1 : 0;
+              }
+            } else {
+              // Auto-repeat standalone active task — pause cleanly if both Carried & Bank are full
+              const outCount = snap.outputs.length + snap.byproducts.length;
+              if (
+                outCount > 0 &&
+                char.inventory.length + outCount > charMaxInvSlots[c] &&
+                !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
+              ) {
+                task.pausedReason = 'inventory_full';
+                task.inputsConsumedForCycle = false;
+                charActiveSimple[c] = 0;
+                if (task.mirroredFromPartyId) {
+                  const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
+                  if (pm) pm.mirroredBlockedReason = 'inventory_full';
+                }
+                events.push({
+                  type: 'TASK_PAUSED',
+                  characterId: char.id,
+                  source: 'active',
+                  label: task.label ?? snap.actionId,
+                  reason: 'inventory_full',
+                });
+              } else {
+                const canFastRepeat =
+                  snapPlan !== undefined &&
+                  !res.toolBroken &&
+                  snapPlan.cachedLastSpeedPct === res.speedPct &&
+                  (snapPlan.canFastRepeatStatic ||
+                    (!snap.recipeId &&
+                      snap.inputs.length === 0 &&
+                      snapPlan.latestActionDef !== undefined &&
+                      snapPlan.latestActionDef.toolReq !== undefined &&
+                      char.toolBelt[snapPlan.latestActionDef.toolReq.toolType] === snapPlan.cachedToolInst &&
+                      snapPlan.cachedToolTier >= snapPlan.latestActionDef.toolReq.minTier));
+                if (!canFastRepeat) {
+                  if (
+                    !prepareNextActiveCycle(
+                      char,
+                      draft,
+                      registry,
+                      res.speedPct,
+                      res.toolBroken,
+                      snapPlan
+                    )
+                  ) {
+                    if (task.mirroredFromPartyId) {
+                      const blockedReason: 'missing_inputs' | 'missing_tool' = res.toolBroken
+                        ? 'missing_tool'
+                        : 'missing_inputs';
+                      task.pausedReason = blockedReason;
+                      task.inputsConsumedForCycle = false;
+                      charActiveSimple[c] = 0;
+                      if (blockedReason === 'missing_inputs') {
+                        waitingMirroredCount++;
+                      }
+                      const pm = draft.account.partyState?.members.find(
+                        (m) => m.characterId === char.id
+                      );
+                      if (pm) pm.mirroredBlockedReason = blockedReason;
+                      if (emitCycleEvents) {
+                        events.push({
+                          type: 'TASK_PAUSED',
+                          characterId: char.id,
+                          source: 'active',
+                          label: task.label ?? snap.actionId,
+                          reason: blockedReason,
+                        });
+                      }
+                    } else {
+                      char.activeTask = {
+                        kind: 'idle',
+                        progressTicks: 0,
+                        durationTicks: 0,
+                        cyclesCompleted: 0,
+                      };
+                      tasks[c] = char.activeTask;
+                      charActiveSimple[c] = 0;
+                    }
+                  } else if (snapPlan && char.activeTask.actionSnapshot === snap) {
+                    snapPlan.cachedLastSpeedPct = res.speedPct;
+                  }
+                }
+              }
+            }
+          } else {
+            // Raw M1 deterministic tick fixture mode
+            const rollValue = nextFloatInPlace(rng);
+            if (emitCycleEvents) {
+              events.push({
+                type: 'ACTIVE_CYCLE_COMPLETED',
+                characterId: char.id,
+                kind: task.kind,
+                targetId: task.targetId,
+                cycleNumber: task.cyclesCompleted,
+                rollSample: Math.round(rollValue * 1_000_000) / 1_000_000,
+              });
+            }
+          }
+        }
+      } else if (
+        anyCombatChar &&
         !char.partyPaused &&
         (task.kind === 'combat' || task.kind === 'dungeon') &&
         char.combatState
@@ -1035,320 +1504,176 @@ export function advanceState(
         if (char.combatState && char.combatState.kills > prevKills) {
           inventoryDirty = true;
         }
-      } else if (
-        !char.partyPaused &&
-        task.kind !== 'idle' &&
-        !task.pausedReason &&
-        task.durationTicks > 0
-      ) {
-        task.progressTicks += step;
-        if (task.progressTicks >= task.durationTicks) {
-          task.progressTicks = 0;
-          task.cyclesCompleted += 1;
-
-          const snap = task.actionSnapshot;
-          if (snap) {
-            const snapPlan = getActiveHotPlan(c, snap, char);
-            const res = resolveSnapshotCycleFast(
-              snap,
-              char,
-              draft.account,
-              draft,
-              rng,
-              registry,
-              events,
-              emitCycleEvents,
-              task.cyclesCompleted,
-              false,
-              charHasActiveQuest[c] === 1,
-              snapPlan
-            );
-            if (res.leveledUp) {
-              simEpoch.skillLevelVer += 1;
-            }
-            if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
-              inventoryDirty = true;
-            }
-            if (autoEquipActive && (res.leveledUp || res.craftedEquipmentOrTool)) {
-              autoEquipBestGearOnDraft({
-                state: draft,
-                character: char,
-                registry,
-                events,
-              });
-            }
-            if (emitCycleEvents) {
-              events.push({
-                type: 'ACTIVE_CYCLE_COMPLETED',
-                characterId: char.id,
-                kind: char.activeTask.kind,
-                targetId: char.activeTask.targetId,
-                cycleNumber: char.activeTask.cyclesCompleted,
-                rollSample: res.rollSample,
-                succeeded: res.succeeded,
-                xpGained: res.xpGained,
-                masteryXpGained: res.masteryXpGained,
-              });
-            }
-
-            // Check Action Queue progression if active task was spawned by queue head
-            const queueHead = char.actionQueue[0];
-            if (queueHead && char.activeTask.queueEntryId === queueHead.queueId) {
-              queueHead.completedCount += 1;
-              const stopReason = isQueueStopMet(queueHead, char, draft.sharedBank.items);
-              if (stopReason) {
-                char.actionQueue.shift();
-                events.push({
-                  type: 'QUEUE_ADVANCED',
-                  characterId: char.id,
-                  reason: stopReason,
-                  nextTargetId: char.actionQueue[0]?.targetId,
-                });
-                tryStartNextQueueEntry(char, draft, registry, events);
-              } else if (!hasCapacityForSnapshotOutputs(char, draft, snap, registry)) {
-                char.activeTask.pausedReason = 'inventory_full';
-                char.activeTask.inputsConsumedForCycle = false;
-                events.push({
-                  type: 'TASK_PAUSED',
-                  characterId: char.id,
-                  source: 'active',
-                  label: char.activeTask.label ?? snap.actionId,
-                  reason: 'inventory_full',
-                });
-              } else if (
-                !prepareNextActiveCycle(char, draft, registry, res.speedPct, res.toolBroken, snapPlan)
-              ) {
-                char.actionQueue.shift();
-                events.push({
-                  type: 'QUEUE_ADVANCED',
-                  characterId: char.id,
-                  reason: 'resource_exhausted',
-                  nextTargetId: char.actionQueue[0]?.targetId,
-                });
-                tryStartNextQueueEntry(char, draft, registry, events);
-              }
-            } else {
-              // Auto-repeat standalone active task — pause cleanly if both Carried & Bank are full
-              const outCount = snap.outputs.length + snap.byproducts.length;
-              if (
-                outCount > 0 &&
-                char.inventory.length + outCount > getCharacterMaxInventorySlots(char) &&
-                !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
-              ) {
-                char.activeTask.pausedReason = 'inventory_full';
-                char.activeTask.inputsConsumedForCycle = false;
-                if (char.activeTask.mirroredFromPartyId) {
-                  const pm = draft.account.partyState?.members.find((m) => m.characterId === char.id);
-                  if (pm) pm.mirroredBlockedReason = 'inventory_full';
-                }
-                events.push({
-                  type: 'TASK_PAUSED',
-                  characterId: char.id,
-                  source: 'active',
-                  label: char.activeTask.label ?? snap.actionId,
-                  reason: 'inventory_full',
-                });
-              } else {
-                const canFastRepeat =
-                  !snap.recipeId &&
-                  !res.toolBroken &&
-                  snap.inputs.length === 0 &&
-                  snapPlan !== undefined &&
-                  snapPlan.latestActionDef !== undefined &&
-                  snapPlan.cachedLastSpeedPct === res.speedPct &&
-                  (!snapPlan.latestActionDef.toolReq ||
-                    snapPlan.latestActionDef.toolReq.minTier < 2 ||
-                    (char.toolBelt[snapPlan.latestActionDef.toolReq.toolType] === snapPlan.cachedToolInst &&
-                      snapPlan.cachedToolTier >= snapPlan.latestActionDef.toolReq.minTier));
-                if (!canFastRepeat) {
-                  if (
-                    !prepareNextActiveCycle(
-                      char,
-                      draft,
-                      registry,
-                      res.speedPct,
-                      res.toolBroken,
-                      snapPlan
-                    )
-                  ) {
-                    if (char.activeTask.mirroredFromPartyId) {
-                      const blockedReason: 'missing_inputs' | 'missing_tool' = res.toolBroken
-                        ? 'missing_tool'
-                        : 'missing_inputs';
-                      char.activeTask.pausedReason = blockedReason;
-                      char.activeTask.inputsConsumedForCycle = false;
-                      if (blockedReason === 'missing_inputs') {
-                        waitingMirroredCount++;
-                      }
-                      const pm = draft.account.partyState?.members.find(
-                        (m) => m.characterId === char.id
-                      );
-                      if (pm) pm.mirroredBlockedReason = blockedReason;
-                      if (emitCycleEvents) {
-                        events.push({
-                          type: 'TASK_PAUSED',
-                          characterId: char.id,
-                          source: 'active',
-                          label: char.activeTask.label ?? snap.actionId,
-                          reason: blockedReason,
-                        });
-                      }
-                    } else {
-                      char.activeTask = {
-                        kind: 'idle',
-                        progressTicks: 0,
-                        durationTicks: 0,
-                        cyclesCompleted: 0,
-                      };
-                    }
-                  } else if (snapPlan && char.activeTask.actionSnapshot === snap) {
-                    snapPlan.cachedLastSpeedPct = res.speedPct;
-                  }
-                }
-              }
-            }
-          } else {
-            // Raw M1 deterministic tick fixture mode
-            const rollValue = nextFloatInPlace(rng);
-            if (emitCycleEvents) {
-              events.push({
-                type: 'ACTIVE_CYCLE_COMPLETED',
-                characterId: char.id,
-                kind: char.activeTask.kind,
-                targetId: char.activeTask.targetId,
-                cycleNumber: char.activeTask.cyclesCompleted,
-                rollSample: Math.round(rollValue * 1_000_000) / 1_000_000,
-              });
-            }
+        if (char.foodCooldownTicks && char.foodCooldownTicks > 0 && charHasFoodCd[c] === 0) {
+          charHasFoodCd[c] = 1;
+          foodCdActiveCount++;
+        }
+        if (!char.combatState) {
+          const nt = char.activeTask;
+          tasks[c] = nt;
+          charActiveSimple[c] =
+            !char.partyPaused &&
+            (nt.kind === 'skill' || nt.kind === 'craft') &&
+            !nt.pausedReason &&
+            nt.durationTicks > 0
+              ? 1
+              : 0;
+          if (
+            char.hp > 0 &&
+            char.hp < char.maxHp &&
+            !char.partyPaused &&
+            nt.kind !== 'combat' &&
+            nt.kind !== 'dungeon' &&
+            charNeedsOocRegen[c] === 0
+          ) {
+            charNeedsOocRegen[c] = 1;
+            oocRegenActiveCount++;
           }
         }
       }
 
       // 2. Passive Slots (continue running even when partyPaused)
       if (hasAnyPassive && charHasActivePassive[c] === 1) {
-      const passiveSlots = char.passiveSlots;
-      for (let s = 0; s < passiveSlots.length; s++) {
-        const slot = passiveSlots[s];
-        if (
-          !slot.unlocked ||
-          !slot.passiveId ||
-          slot.waitingForInputs ||
-          slot.pausedReason ||
-          slot.durationTicks <= 0
-        ) {
-          continue;
-        }
-        slot.progressTicks += step;
-        if (slot.progressTicks >= slot.durationTicks) {
-          slot.progressTicks = 0;
-          slot.cyclesCompleted += 1;
+        const passiveSlots = char.passiveSlots;
+        for (let s = 0; s < passiveSlots.length; s++) {
+          const slot = passiveSlots[s];
+          if (
+            !slot.unlocked ||
+            !slot.passiveId ||
+            slot.waitingForInputs ||
+            slot.pausedReason ||
+            slot.durationTicks <= 0
+          ) {
+            continue;
+          }
+          slot.progressTicks += step;
+          if (slot.progressTicks >= slot.durationTicks) {
+            slot.progressTicks = 0;
+            slot.cyclesCompleted += 1;
 
-          if (slot.actionSnapshot) {
-            const snap = slot.actionSnapshot;
-            const res = resolveSnapshotCycleFast(
-              snap,
-              char,
-              draft.account,
-              draft,
-              rng,
-              registry,
-              events,
-              emitCycleEvents,
-              slot.cyclesCompleted,
-              true,
-              charHasActiveQuest[c] === 1,
-              getPassiveHotPlan(c, s, snap, char)
-            );
-            if (snap.outputs.length > 0 || snap.byproducts.length > 0) {
-              inventoryDirty = true;
-            }
-            if (autoEquipActive && (res.leveledUp || res.craftedEquipmentOrTool)) {
-              autoEquipBestGearOnDraft({
-                state: draft,
-                character: char,
+            if (slot.actionSnapshot) {
+              const snap = slot.actionSnapshot;
+              let pPlan: SnapshotHotPlan | undefined;
+              if (useHotPlan) {
+                if (passiveSnapCache[c][s] === snap) {
+                  pPlan = passivePlanCache[c][s];
+                } else {
+                  pPlan = buildSnapshotHotPlan(snap, char, draft.account, registry, draft, simEpoch);
+                  passiveSnapCache[c][s] = snap;
+                  passivePlanCache[c][s] = pPlan;
+                }
+              }
+              const res = resolveCycle(
+                snap,
+                char,
+                draft.account,
+                draft,
+                rng,
                 registry,
                 events,
-              });
-            }
-            if (emitCycleEvents) {
-              events.push({
-                type: 'PASSIVE_CYCLE_COMPLETED',
-                characterId: char.id,
-                slotIndex: slot.slotIndex,
-                passiveId: slot.passiveId,
-                cycleNumber: slot.cyclesCompleted,
-                succeeded: res.succeeded,
-                xpGained: res.xpGained,
-              });
-            }
+                emitCycleEvents,
+                slot.cyclesCompleted,
+                true,
+                charHasActiveQuest[c] === 1,
+                pPlan,
+                activeQuestTargetSet
+              );
+              if (res.leveledUp) {
+                simEpoch.skillLevelVer += 1;
+              }
+              if (
+                (waitingPassiveCount > 0 || waitingMirroredCount > 0) &&
+                (pPlan ? pPlan.cachedHasOutputs : (snap.outputs.length > 0 || snap.byproducts.length > 0))
+              ) {
+                inventoryDirty = true;
+              }
+              if (autoEquipActive && (res.leveledUp || res.craftedEquipmentOrTool)) {
+                autoEquipBestGearOnDraft({
+                  state: draft,
+                  character: char,
+                  registry,
+                  events,
+                });
+              }
+              if (emitCycleEvents) {
+                events.push({
+                  type: 'PASSIVE_CYCLE_COMPLETED',
+                  characterId: char.id,
+                  slotIndex: slot.slotIndex,
+                  passiveId: slot.passiveId,
+                  cycleNumber: slot.cyclesCompleted,
+                  succeeded: res.succeeded,
+                  xpGained: res.xpGained,
+                });
+              }
 
-            if (res.toolBroken) {
-              const latestAct = registry.actions.get(snap.actionId);
-              if (latestAct && !canStartAction(latestAct, char, draft.account, registry)) {
-                slot.passiveId = null;
-                slot.durationTicks = 0;
-                slot.waitingForInputs = false;
-                slot.pausedReason = undefined;
-                slot.actionSnapshot = undefined;
+              if (res.toolBroken) {
+                const latestAct = registry.actions.get(snap.actionId);
+                if (latestAct && !canStartAction(latestAct, char, draft.account, registry)) {
+                  slot.passiveId = null;
+                  slot.durationTicks = 0;
+                  slot.waitingForInputs = false;
+                  slot.pausedReason = undefined;
+                  slot.actionSnapshot = undefined;
+                  continue;
+                }
+                const eqTool = snap.toolType
+                  ? findEquippedTool(char, snap.toolType, registry)
+                  : null;
+                snap.toolTierSnapshot = eqTool
+                  ? eqTool.toolDef.tier * (eqTool.isBroken ? 0.01 : 1)
+                  : 0;
+              }
+
+              const passiveOutCount = snap.outputs.length + snap.byproducts.length;
+              if (
+                passiveOutCount > 0 &&
+                char.inventory.length + passiveOutCount > charMaxInvSlots[c] &&
+                !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
+              ) {
+                slot.pausedReason = 'inventory_full';
+                slot.inputsConsumedForCycle = false;
+                const pDef = registry.passives.get(slot.passiveId);
+                events.push({
+                  type: 'TASK_PAUSED',
+                  characterId: char.id,
+                  source: 'passive',
+                  slotIndex: slot.slotIndex,
+                  label: pDef ? registry.strings.t(pDef.nameKey) : slot.passiveId,
+                  reason: 'inventory_full',
+                });
                 continue;
               }
-              const eqTool = snap.toolType
-                ? findEquippedTool(char, snap.toolType, registry)
-                : null;
-              snap.toolTierSnapshot = eqTool
-                ? eqTool.toolDef.tier * (eqTool.isBroken ? 0.01 : 1)
-                : 0;
-            }
 
-            const passiveOutCount = snap.outputs.length + snap.byproducts.length;
-            if (
-              passiveOutCount > 0 &&
-              char.inventory.length + passiveOutCount > getCharacterMaxInventorySlots(char) &&
-              !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
-            ) {
-              slot.pausedReason = 'inventory_full';
-              slot.inputsConsumedForCycle = false;
-              const pDef = registry.passives.get(slot.passiveId);
-              events.push({
-                type: 'TASK_PAUSED',
-                characterId: char.id,
-                source: 'passive',
-                slotIndex: slot.slotIndex,
-                label: pDef ? registry.strings.t(pDef.nameKey) : slot.passiveId,
-                reason: 'inventory_full',
-              });
-              continue;
-            }
-
-            if (
-              snap.inputs.length > 0 &&
-              !consumeCombinedInputs(char.inventory, draft.sharedBank.items, snap.inputs)
-            ) {
-              slot.waitingForInputs = true;
-              slot.inputsConsumedForCycle = false;
-              waitingPassiveCount++;
-            }
-          } else {
-            nextFloatInPlace(rng);
-            if (emitCycleEvents) {
-              events.push({
-                type: 'PASSIVE_CYCLE_COMPLETED',
-                characterId: char.id,
-                slotIndex: slot.slotIndex,
-                passiveId: slot.passiveId,
-                cycleNumber: slot.cyclesCompleted,
-              });
+              if (
+                snap.inputs.length > 0 &&
+                !consumeCombinedInputs(char.inventory, draft.sharedBank.items, snap.inputs)
+              ) {
+                slot.waitingForInputs = true;
+                slot.inputsConsumedForCycle = false;
+                waitingPassiveCount++;
+              }
+            } else {
+              nextFloatInPlace(rng);
+              if (emitCycleEvents) {
+                events.push({
+                  type: 'PASSIVE_CYCLE_COMPLETED',
+                  characterId: char.id,
+                  slotIndex: slot.slotIndex,
+                  passiveId: slot.passiveId,
+                  cycleNumber: slot.cyclesCompleted,
+                });
+              }
             }
           }
         }
-      }
       }
     }
 
     if (
       canTryOfflineCombatBatch &&
       !offlineBatchApplied &&
-      ticks - remaining >= OFFLINE_COMBAT_EPOCH_TICKS
+      elapsedTicks >= OFFLINE_COMBAT_EPOCH_TICKS
     ) {
       offlineBatchApplied = true;
       const batchChar = draft.characters[charIds[0]];
@@ -1377,8 +1702,9 @@ export function advanceState(
           rng,
           registry,
           events,
-          currentTick: draft.totalTicks + (ticks - remaining) + skippedTicks,
+          currentTick: baseTotalTicks + elapsedTicks + skippedTicks,
         });
+        elapsedTicks += skippedTicks;
         remaining -= skippedTicks;
         inventoryDirty = true;
       }

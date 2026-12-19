@@ -33,7 +33,7 @@ jobs:
         run: npm run lint
 
       - name: Run Full Test Suite
-        run: npx vitest run
+        run: npx vitest run --maxWorkers=2
 
       - name: Build Web / PWA Production Bundle
         run: npm run build
