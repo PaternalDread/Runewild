@@ -13,12 +13,12 @@ import type {
 } from '../types/schema';
 import { discoverLoreOnDraft, setRegionStateOnDraft } from './factions';
 import {
-  BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   canFitItemsInContainer,
+  getCharacterMaxInventorySlots,
   routeItemWithSpillover,
 } from './inventoryRules';
-import { checkMilestonesForSkill, consumeCombinedInputs } from './skills';
+import { checkMilestonesForSkill, consumeCombinedInputs, countCombinedItemQty } from './skills';
 import { recordGoldStatInPlace } from './stats';
 import { applyXpGainInPlace } from './xp';
 
@@ -117,6 +117,94 @@ export function getTrackedQuestSummary(
   return { status: 'all_complete' };
 }
 
+const ITEM_ACQUISITION_KINDS = new Set(['gather', 'craft']);
+
+/**
+ * Returns a player-facing normalized verb for a quest objective:
+ * refined/crafted items display 'Craft' instead of misleading 'Gather'.
+ */
+export function getQuestObjectiveVerb(
+  obj: { kind: string; targetId: ContentId },
+  registry: ContentRegistry = contentRegistry
+): string {
+  if (obj.kind === 'kill') return 'Defeat';
+  if (obj.kind === 'deliver') return 'Deliver';
+  if (obj.kind === 'explore') return 'Explore';
+  if (obj.kind === 'escort') return 'Escort';
+  if (obj.kind === 'puzzle') return 'Solve';
+  if (obj.kind === 'choice' || obj.kind === 'story') return 'Complete';
+  if (obj.kind === 'craft') return 'Craft';
+  if (obj.kind === 'gather') {
+    const itemDef = registry.items.get(obj.targetId);
+    if (
+      itemDef &&
+      (itemDef.kind === 'refined' ||
+        itemDef.kind === 'equipment' ||
+        itemDef.kind === 'tool' ||
+        itemDef.kind === 'component' ||
+        itemDef.kind === 'consumable')
+    ) {
+      return 'Craft';
+    }
+    return 'Gather';
+  }
+  return 'Obtain';
+}
+
+/**
+ * Reconciles active item-based quest objectives (gather / craft) against combined
+ * unique stock across Carried Inventory + Shared Account Bank without double-counting.
+ */
+export function reconcileQuestInventoryAndBankOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  registry?: ContentRegistry;
+  events?: SimEvent[];
+  emitDetailed?: boolean;
+}): number {
+  const { state, character, events, emitDetailed = false } = params;
+  const registry = params.registry ?? contentRegistry;
+  let updatedCount = 0;
+
+  for (const qId in character.activeQuests) {
+    const quest = registry.quests.get(qId);
+    if (!quest) continue;
+    const progress = character.activeQuests[qId];
+    if (!progress) continue;
+
+    for (let j = 0; j < quest.objectives.length; j++) {
+      const obj = quest.objectives[j];
+      if (!ITEM_ACQUISITION_KINDS.has(obj.kind)) continue;
+      const prev = progress[obj.id] ?? 0;
+      if (prev >= obj.requiredCount) continue;
+
+      // Single canonical count across Carried Bag + Shared Bank (each stack counted once, any rarity)
+      const combinedStock = countCombinedItemQty(
+        character.inventory,
+        state.sharedBank.items,
+        obj.targetId
+      );
+      const next = Math.min(obj.requiredCount, Math.max(prev, combinedStock));
+      if (next > prev) {
+        progress[obj.id] = next;
+        updatedCount += 1;
+        if (emitDetailed && events) {
+          events.push({
+            type: 'QUEST_PROGRESSED',
+            characterId: character.id,
+            questId: qId,
+            objectiveId: obj.id,
+            count: next,
+            requiredCount: obj.requiredCount,
+          });
+        }
+      }
+    }
+  }
+
+  return updatedCount;
+}
+
 export function acceptQuestOnDraft(params: {
   state: SaveState;
   character: CharacterState;
@@ -144,6 +232,15 @@ export function acceptQuestOnDraft(params: {
   if (!character.trackedQuestId || !character.activeQuests[character.trackedQuestId]) {
     character.trackedQuestId = quest.id;
   }
+
+  // Immediately reconcile existing Carried + Shared Bank stock for item objectives
+  reconcileQuestInventoryAndBankOnDraft({
+    state,
+    character,
+    registry,
+    events,
+    emitDetailed: false,
+  });
 
   events.push({
     type: 'QUEST_ACCEPTED',
@@ -180,6 +277,8 @@ export function recordQuestProgressOnDraft(params: {
 
   const { character, kind, targetId, registry, events, emitDetailed = true } = params;
   const inc = Math.max(1, Math.floor(params.amount ?? 1));
+  const canonicalTargetId = registry.resolveId(targetId);
+  const isItemEvent = ITEM_ACQUISITION_KINDS.has(kind);
 
   for (const qId in character.activeQuests) {
     const quest = registry.quests.get(qId);
@@ -189,7 +288,11 @@ export function recordQuestProgressOnDraft(params: {
 
     for (let j = 0; j < quest.objectives.length; j++) {
       const obj = quest.objectives[j];
-      if (obj.kind !== kind || obj.targetId !== targetId) continue;
+      const kindMatches =
+        obj.kind === kind || (isItemEvent && ITEM_ACQUISITION_KINDS.has(obj.kind));
+      if (!kindMatches) continue;
+      if (registry.resolveId(obj.targetId) !== canonicalTargetId) continue;
+
       const prev = progress[obj.id] ?? 0;
       if (prev >= obj.requiredCount) continue;
       const next = Math.min(obj.requiredCount, prev + inc);
@@ -205,6 +308,76 @@ export function recordQuestProgressOnDraft(params: {
         });
       }
     }
+  }
+}
+
+/**
+ * Credits quest progress on the acting character AND propagates item/kill progress
+ * to active party members (e.g. leader-follow gathering/crafting & party combat)
+ * without double-crediting the actor.
+ */
+export function creditPartyQuestProgressOnDraft(params: {
+  state?: SaveState;
+  character: CharacterState;
+  kind:
+    | 'kill'
+    | 'gather'
+    | 'craft'
+    | 'deliver'
+    | 'escort'
+    | 'explore'
+    | 'story'
+    | 'puzzle'
+    | 'choice';
+  targetId: ContentId;
+  amount?: number;
+  registry: ContentRegistry;
+  events: SimEvent[];
+  emitDetailed?: boolean;
+}): void {
+  const { state, character, kind, targetId, amount, registry, events, emitDetailed = true } = params;
+  recordQuestProgressOnDraft({
+    character,
+    kind,
+    targetId,
+    amount,
+    registry,
+    events,
+    emitDetailed,
+  });
+
+  const party = state?.account.partyState;
+  if (!state || !party || !party.active) return;
+
+  const isMember =
+    party.leaderId === character.id ||
+    party.members.some((m) => m.characterId === character.id && !m.standby);
+  if (!isMember) return;
+
+  // Propagate to leader and non-standby party mates (excluding actor)
+  const recipientIds = new Set<string>();
+  if (party.leaderId !== character.id) {
+    recipientIds.add(party.leaderId);
+  }
+  for (let i = 0; i < party.members.length; i++) {
+    const m = party.members[i];
+    if (!m.standby && m.characterId !== character.id) {
+      recipientIds.add(m.characterId);
+    }
+  }
+
+  for (const cid of recipientIds) {
+    const mate = state.characters[cid];
+    if (!mate) continue;
+    recordQuestProgressOnDraft({
+      character: mate,
+      kind,
+      targetId,
+      amount,
+      registry,
+      events,
+      emitDetailed,
+    });
   }
 }
 
@@ -264,22 +437,31 @@ export function completeQuestOnDraft(params: {
   if (character.completedQuestIds.includes(quest.id)) return false;
 
   const progress = character.activeQuests[quest.id];
-  if (!progress || !areQuestObjectivesComplete(quest, progress)) {
+  if (!progress) return false;
+  reconcileQuestInventoryAndBankOnDraft({
+    state,
+    character,
+    registry,
+    events,
+    emitDetailed: false,
+  });
+  if (!areQuestObjectivesComplete(quest, progress)) {
     return false;
   }
 
-  // Atomic capacity pre-check for quest item rewards under the 40-slot carried cap
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  // Atomic capacity pre-check for quest item rewards under character's carried cap
   if (quest.rewards.items.length > 0) {
     const rewardSpecs = quest.rewards.items.map((r) => ({
       itemId: r.itemId,
       tier: r.tier,
       quantity: r.qty,
     }));
-    if (!canFitItemsInContainer(character.inventory, rewardSpecs, BASE_INVENTORY_SLOTS, registry)) {
+    if (!canFitItemsInContainer(character.inventory, rewardSpecs, maxInvSlots, registry)) {
       events.push({
         type: 'INVENTORY_FULL_BLOCKED',
         action: 'COMPLETE_QUEST',
-        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+        reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
       });
       return false;
     }
@@ -347,7 +529,7 @@ export function completeQuestOnDraft(params: {
         tier: rewardItem.tier,
         quantity: rewardItem.qty,
       },
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account: state.account,
       idPrefix: 'inst',
       registry,

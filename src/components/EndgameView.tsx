@@ -25,6 +25,9 @@ import {
   evaluateWorldTierUnlock,
   getAccountLevelBonuses,
   getAurelianCalendarDate,
+  getEndgameVendorOfferEffectiveCost,
+  getEndgameVendorPurchaseCount,
+  getEndgameVendorRemainingStock,
   getLegacyUpgradeCost,
   getWorldTierAccountSnapshot,
   getWorldTierDef,
@@ -49,6 +52,7 @@ interface EndgameViewProps {
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   onJumpToCombat?: () => void;
+  initialSubTab?: EndgameSubTab;
   initialPreviewRebirthTier?: RebirthTierNumber | null;
 }
 
@@ -68,9 +72,10 @@ export function EndgameView({
   saveState,
   activeChar,
   sendIntent,
+  initialSubTab = 'prestige',
   initialPreviewRebirthTier = null,
 }: EndgameViewProps) {
-  const [subTab, setSubTab] = useState<EndgameSubTab>('prestige');
+  const [subTab, setSubTab] = useState<EndgameSubTab>(initialSubTab);
   const [previewRebirthTier, setPreviewRebirthTier] = useState<RebirthTierNumber | null>(
     initialPreviewRebirthTier
   );
@@ -281,7 +286,9 @@ export function EndgameView({
                     </div>
                     <div className="text-[11px] font-mono-num text-[var(--text-secondary)] space-y-0.5">
                       <div>Account Lv {eligibility.accountLevel} / {rule.minAccountLevel}</div>
-                      <div>Avg Skill Lv {eligibility.averageSkillLevel.toFixed(1)} / {rule.minAverageSkillLevel}</div>
+                      <div data-testid={`rebirth-total-skill-req-${tier}`}>
+                        Total Skill Lv {eligibility.totalSkillLevel.toLocaleString()} / {rule.minTotalSkillLevel.toLocaleString()}
+                      </div>
                       <div>Skills Lv 100+: {eligibility.totalSkillsAt100} / {rule.minSkillsAt100}</div>
                       {rule.minPerCategoryAt100 > 0 && (
                         <div>Min per category (all 7): {rule.minPerCategoryAt100}</div>
@@ -597,20 +604,44 @@ export function EndgameView({
                     ? account.currencies.resonance ?? 0
                     : account.currencies.relic_shards ?? 0;
                 const meetsWt = account.highestWorldTierUnlocked >= offer.minWorldTier;
-                const canBuy = meetsWt && balance >= offer.cost;
+                const effectiveCost = getEndgameVendorOfferEffectiveCost(offer, account);
+                const purchased = getEndgameVendorPurchaseCount(offer.id, account);
+                const remaining = getEndgameVendorRemainingStock(offer, account);
+                const soldOut = remaining !== null && remaining <= 0;
+                const canBuy = meetsWt && !soldOut && balance >= effectiveCost;
                 return (
                   <div
                     key={offer.id}
+                    data-testid={`endgame-vendor-offer-${offer.id}`}
                     className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 flex flex-col justify-between gap-2"
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-display text-sm font-bold">{offer.name}</span>
-                        <span className="text-[11px] font-mono-num text-cyan-300">
-                          {offer.cost} {offer.currencyId === 'resonance' ? 'Resonance' : 'Relic Shards'}
+                        <span className="text-[11px] font-mono-num text-cyan-300 font-bold">
+                          {effectiveCost.toLocaleString()}{' '}
+                          {offer.currencyId === 'resonance' ? 'Resonance' : 'Relic Shards'}
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-secondary)]">{offer.description}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono-num text-[var(--text-secondary)]">
+                        {remaining !== null && offer.maxPurchasesPerRebirth ? (
+                          <span
+                            className={
+                              soldOut ? 'text-rose-300 font-semibold' : 'text-amber-300'
+                            }
+                          >
+                            Stock: {remaining}/{offer.maxPurchasesPerRebirth} per Rebirth
+                          </span>
+                        ) : (
+                          <span>Unlimited Stock</span>
+                        )}
+                        {offer.costEscalationPct ? (
+                          <span>
+                            · +{offer.costEscalationPct}%/buy (Bought {purchased}×)
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -620,7 +651,11 @@ export function EndgameView({
                       }
                       className="min-h-[38px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      {!meetsWt ? `Requires WT ${offer.minWorldTier}` : 'Purchase'}
+                      {!meetsWt
+                        ? `Requires WT ${offer.minWorldTier}`
+                        : soldOut
+                          ? 'Cap Reached (Resets on Rebirth)'
+                          : `Purchase (${effectiveCost.toLocaleString()})`}
                     </button>
                   </div>
                 );

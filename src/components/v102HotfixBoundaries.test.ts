@@ -33,14 +33,13 @@ describe('Runewild v1.0.2 Hotfix 2 — Bank / Shop / Salvage View Boundary Clean
       expect(bankHtml).toContain('data-testid="bank-go-to-shop-btn"');
       expect(bankHtml).toContain('Go to Shop');
       expect(bankHtml).toContain('data-testid="bank-overflow-access"');
+      expect(bankHtml).toContain('data-testid="bank-bulk-salvage-panel"');
 
-      // Strictly NO vendor card, NO Buy/Sell controls, NO Bulk Salvage UI inside Bank
+      // Strictly NO vendor card or Buy/Sell controls inside Bank
       expect(bankHtml).not.toContain('Oakhaven Outfitter');
       expect(bankHtml).not.toContain('Buy Stock');
       expect(bankHtml).not.toContain('Sell Items');
       expect(bankHtml).not.toContain('data-testid="shop-bulk-sell-panel"');
-      expect(bankHtml).not.toContain('data-testid="inventory-bulk-salvage-panel"');
-      expect(bankHtml).not.toContain('Bulk Salvage');
 
       expect(errSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();

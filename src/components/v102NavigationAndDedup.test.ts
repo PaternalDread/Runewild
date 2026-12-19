@@ -151,12 +151,11 @@ describe('Runewild v1.0.2 — Dedicated Party Route, Combat Chip Isolation, Inve
         })
       );
       expect(invHtml).toContain('data-testid="inventory-view"');
-      expect(invHtml).toContain('data-testid="unified-loadout-menu"');
+      expect(invHtml).toContain('data-testid="equipment-tab-combat"');
+      expect(invHtml).toContain('data-testid="equipment-tab-lifeskill"');
+      expect(invHtml).toContain('data-testid="equipment-set-active-btn"');
       expect(invHtml).toContain('data-testid="loadout-combat-btn"');
-      expect(invHtml).toContain('data-testid="loadout-lifeskill-btn"');
-      expect(invHtml).toContain('data-testid="loadout-all-btn"');
       expect(invHtml).toContain('data-testid="repair-all-gear-btn"');
-      expect(invHtml).toContain('data-testid="repair-all-tools-btn"');
       expect(invHtml).not.toContain('Auto-Equip Best Gear');
       expect(invHtml).not.toContain('Bag &amp; Gear (');
       expect(invHtml).not.toContain('Inventory, Bank &amp; Shops');

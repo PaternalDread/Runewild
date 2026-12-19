@@ -218,7 +218,7 @@ describe('Part A — First-Run Creation, Delete Character & Real MVP Race/Class 
     expect(
       checkEquipEligibility(cuirass, { instanceId: '3', itemId: cuirass.id, tier: 'common', quantity: 1 }, mage, contentRegistry)
         .canEquip
-    ).toBe(false);
+    ).toBe(true);
     expect(
       checkEquipEligibility(wand, { instanceId: '4', itemId: wand.id, tier: 'common', quantity: 1 }, mage, contentRegistry)
         .canEquip

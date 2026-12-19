@@ -393,6 +393,8 @@ function resetSingleCharacterForAccountPrestige(
 
   char.inventory = [];
   char.equipment = {};
+  char.combatEquipment = {};
+  char.lifeskillEquipment = {};
   char.toolBelt = {};
 
   char.carriedGold = 50 + legacyBonuses.starterKitRank * 150;
@@ -537,6 +539,8 @@ export interface RebirthEligibilityResult {
   eligible: boolean;
   accountLevel: number;
   minAccountLevel: number;
+  totalSkillLevel: number;
+  minTotalSkillLevel: number;
   averageSkillLevel: number;
   minAverageSkillLevel: number;
   totalSkillsAt100: number;
@@ -632,12 +636,14 @@ export function evaluateRebirthEligibility(
 
   const allCategoriesMet = categoryBreakdown.every((c) => c.met);
   const meetsAcc = accountLevel >= rule.minAccountLevel;
-  const meetsAvg = averageSkillLevel >= rule.minAverageSkillLevel;
+  const meetsTotalSkillLevel = sumLevels >= rule.minTotalSkillLevel;
   const meetsTotal100 = isParagonTier
     ? totalSkillsAt100 >= allSkills.length && allSkills.length > 0
     : totalSkillsAt100 >= rule.minSkillsAt100;
 
-  const eligible = Boolean(char && !char.partyPaused && meetsAcc && meetsAvg && meetsTotal100 && allCategoriesMet);
+  const eligible = Boolean(
+    char && !char.partyPaused && meetsAcc && meetsTotalSkillLevel && meetsTotal100 && allCategoriesMet
+  );
 
   let reason: string | undefined;
   if (!char) {
@@ -646,8 +652,8 @@ export function evaluateRebirthEligibility(
     reason = 'Cannot rebirth while deployed in an active party.';
   } else if (!meetsAcc) {
     reason = `Requires Account Level ${rule.minAccountLevel}+ (current ${accountLevel}).`;
-  } else if (!meetsAvg) {
-    reason = `Requires Average Skill Level ${rule.minAverageSkillLevel}+ (current ${averageSkillLevel}).`;
+  } else if (!meetsTotalSkillLevel) {
+    reason = `Requires Total Skill Levels ${rule.minTotalSkillLevel.toLocaleString()}+ (current ${sumLevels.toLocaleString()}).`;
   } else if (!meetsTotal100) {
     reason = `Requires ${rule.minSkillsAt100} skills at Lv 100+ (current ${totalSkillsAt100}/${allSkills.length}).`;
   } else if (!allCategoriesMet) {
@@ -660,6 +666,8 @@ export function evaluateRebirthEligibility(
     eligible,
     accountLevel,
     minAccountLevel: rule.minAccountLevel,
+    totalSkillLevel: sumLevels,
+    minTotalSkillLevel: rule.minTotalSkillLevel,
     averageSkillLevel,
     minAverageSkillLevel: rule.minAverageSkillLevel,
     totalSkillsAt100,
@@ -809,6 +817,7 @@ export function performRebirthOnDraft(params: {
   state.overflowStash = [];
   state.account.currencies.gold = goldCarryover;
   state.account.dungeonLockouts = {};
+  state.account.endgameVendorPurchasesPerRebirth = {};
 
   const legacyBonuses = getLegacyUpgradeBonuses(state.account);
 
@@ -1401,6 +1410,32 @@ export function getEndgameVendorOffer(id: ContentId): EndgameVendorOfferDef | un
   return ENDGAME_VENDOR_OFFERS.find((o) => o.id === id);
 }
 
+export function getEndgameVendorPurchaseCount(
+  offerId: ContentId,
+  account: AccountState
+): number {
+  return Math.max(0, Math.floor(account.endgameVendorPurchasesPerRebirth?.[offerId] ?? 0));
+}
+
+export function getEndgameVendorRemainingStock(
+  offer: EndgameVendorOfferDef,
+  account: AccountState
+): number | null {
+  if (offer.maxPurchasesPerRebirth === undefined) return null;
+  const purchased = getEndgameVendorPurchaseCount(offer.id, account);
+  return Math.max(0, offer.maxPurchasesPerRebirth - purchased);
+}
+
+export function getEndgameVendorOfferEffectiveCost(
+  offer: EndgameVendorOfferDef,
+  account: AccountState
+): number {
+  const purchased = getEndgameVendorPurchaseCount(offer.id, account);
+  const escalationPct = offer.costEscalationPct ?? 0;
+  if (purchased <= 0 || escalationPct <= 0) return offer.cost;
+  return Math.max(offer.cost, Math.round(offer.cost * Math.pow(1 + escalationPct / 100, purchased)));
+}
+
 export function buyEndgameVendorOfferOnDraft(params: {
   state: SaveState;
   character: CharacterState;
@@ -1415,11 +1450,20 @@ export function buyEndgameVendorOfferOnDraft(params: {
   const account = state.account;
   if ((account.highestWorldTierUnlocked ?? 1) < offer.minWorldTier) return false;
 
+  const remaining = getEndgameVendorRemainingStock(offer, account);
+  if (remaining !== null && remaining <= 0) return false;
+
+  const effectiveCost = getEndgameVendorOfferEffectiveCost(offer, account);
   const balance = account.currencies[offer.currencyId as Exclude<CurrencyId, 'faction_token'>] ?? 0;
-  if (balance < offer.cost) return false;
+  if (balance < effectiveCost) return false;
 
   account.currencies[offer.currencyId as Exclude<CurrencyId, 'faction_token'>] =
-    balance - offer.cost;
+    balance - effectiveCost;
+  if (!account.endgameVendorPurchasesPerRebirth) {
+    account.endgameVendorPurchasesPerRebirth = {};
+  }
+  account.endgameVendorPurchasesPerRebirth[offer.id] =
+    getEndgameVendorPurchaseCount(offer.id, account) + 1;
 
   if (offer.reward.kind === 'item') {
     routeItemWithSpillover({
@@ -1445,7 +1489,7 @@ export function buyEndgameVendorOfferOnDraft(params: {
     type: 'ENDGAME_VENDOR_PURCHASED',
     offerId: offer.id,
     currencyId: offer.currencyId,
-    cost: offer.cost,
+    cost: effectiveCost,
   });
   return true;
 }

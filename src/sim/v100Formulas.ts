@@ -9,7 +9,7 @@ import type {
   SkillCategory,
 } from '../types/schema';
 
-export const V100_VERSION = '1.0.2';
+export const V100_VERSION = '1.0.3';
 
 // ============================================================================
 // 1. CANONICAL 7 SKILL CATEGORIES (INTERNAL IDS STABLE; DISPLAY LABELS RENAMED)
@@ -311,6 +311,73 @@ export function computeBankUpgradeCost(upgradeIndex: number): number {
   return Math.round(1000 * Math.pow(1.15, idx - 6));
 }
 
+export const SLOT_EXPANSION_PACK_SIZES = [5, 10, 25, 50] as const;
+export type SlotExpansionPackSize = (typeof SLOT_EXPANSION_PACK_SIZES)[number];
+
+/**
+ * Tiered slot expansion cost curve (+5 / +10 / +25 / +50) shared by Carried Inventory (40->500 cap)
+ * and Shared Bank (40->uncapped). Uses exact 5-slot half-steps on computeBankUpgradeCost so
+ * +10 at 10-slot boundaries matches legacy checkpoints identically and multi-packs have zero arbitrage.
+ */
+export function computeTieredSlotExpansionCost(
+  currentMaxSlots: number,
+  packSize: number,
+  baseSlots = 40
+): number {
+  const stepSlots = Math.max(5, Math.floor((packSize || 10) / 5) * 5);
+  const start = Math.max(baseSlots, Math.floor(currentMaxSlots || baseSlots));
+  let total = 0;
+  let cursor = start;
+  let remaining = stepSlots;
+  while (remaining > 0) {
+    const idx = Math.max(0, Math.floor((cursor - baseSlots) / 10));
+    const full10Cost = computeBankUpgradeCost(idx);
+    if (remaining >= 10 && (cursor - baseSlots) % 10 === 0) {
+      total += full10Cost;
+      cursor += 10;
+      remaining -= 10;
+    } else {
+      total += Math.round(full10Cost / 2);
+      cursor += 5;
+      remaining -= 5;
+    }
+  }
+  return Math.max(1, total);
+}
+
+/**
+ * v1.0.3 Infinite Dungeon Economy Rebalance:
+ * Applies soft diminishing returns & hard per-floor caps on high-floor Resonance and Relic Shards,
+ * plus party-size damping so full-party speed clears cannot print unbounded endgame currency.
+ */
+export function computeInfiniteDungeonFloorRewards(params: {
+  floor: number;
+  isBossFloor: boolean;
+  partySize?: number;
+}): { resonanceBase: number; relicShardsBase: number } {
+  const f = Math.max(1, Math.floor(params.floor || 1));
+  const partySize = Math.max(1, Math.min(8, Math.floor(params.partySize || 1)));
+  // Party clears faster and reaches higher floors, so apply gentle per-member damping on raw floor currency
+  const partyDamping = partySize <= 1 ? 1.0 : Math.max(0.62, 1 - (partySize - 1) * 0.055);
+
+  const rawRes =
+    f <= 25
+      ? 2 + Math.floor(f * 0.65)
+      : Math.floor(18 + Math.sqrt(f - 25) * 3.0);
+  const cappedRes = Math.min(42, rawRes);
+
+  const rawShards =
+    f <= 25
+      ? 1 + Math.floor(f / 4) + (params.isBossFloor ? 2 : 0)
+      : Math.floor(7 + Math.sqrt(f - 25) * 1.35) + (params.isBossFloor ? 2 : 0);
+  const cappedShards = Math.min(params.isBossFloor ? 20 : 18, rawShards);
+
+  return {
+    resonanceBase: Math.max(1, Math.round(cappedRes * partyDamping)),
+    relicShardsBase: Math.max(1, Math.round(cappedShards * partyDamping)),
+  };
+}
+
 /**
  * Station unlock gold sink: Math.round(500 * (1.45 ^ (Tier - 1))).
  */
@@ -368,6 +435,8 @@ export interface RebirthTierRule {
   tier: RebirthTierNumber;
   name: string;
   minAccountLevel: number;
+  minTotalSkillLevel: number;
+  /** Informational equivalent (minTotalSkillLevel / 150) preserved for legacy telemetry compatibility. */
   minAverageSkillLevel: number;
   minSkillsAt100: number;
   minPerCategoryAt100: number;
@@ -380,6 +449,7 @@ export const REBIRTH_TIER_RULES: Record<RebirthTierNumber, RebirthTierRule> = {
     tier: 1,
     name: 'Soft Awakening',
     minAccountLevel: 25,
+    minTotalSkillLevel: 7500,
     minAverageSkillLevel: 50,
     minSkillsAt100: 21,
     minPerCategoryAt100: 3,
@@ -390,7 +460,8 @@ export const REBIRTH_TIER_RULES: Record<RebirthTierNumber, RebirthTierRule> = {
     tier: 2,
     name: 'Standard Rebirth',
     minAccountLevel: 50,
-    minAverageSkillLevel: 85,
+    minTotalSkillLevel: 15000,
+    minAverageSkillLevel: 100,
     minSkillsAt100: 70,
     minPerCategoryAt100: 10,
     lpMultiplier: 1.75,
@@ -400,7 +471,8 @@ export const REBIRTH_TIER_RULES: Record<RebirthTierNumber, RebirthTierRule> = {
     tier: 3,
     name: 'True Paragon',
     minAccountLevel: 100,
-    minAverageSkillLevel: 100,
+    minTotalSkillLevel: 30000,
+    minAverageSkillLevel: 200,
     minSkillsAt100: 150,
     minPerCategoryAt100: 0, // 150/150 all skills >= 100 automatically satisfies every category
     lpMultiplier: 3.0,

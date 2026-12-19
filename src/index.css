@@ -10,6 +10,10 @@
   --text-secondary: #555966;
   --accent-gold: #9A6B21;
   --accent-gold-fg: #FFFDF9;
+  --scrollbar-track: #EFE8D8;
+  --scrollbar-thumb: #C8B792;
+  --scrollbar-thumb-hover: #9A6B21;
+  --scrollbar-border: rgba(30, 32, 40, 0.12);
 }
 
 .dark {
@@ -21,6 +25,10 @@
   --text-secondary: #9CA3B2;
   --accent-gold: #D4A853;
   --accent-gold-fg: #0F1218;
+  --scrollbar-track: #0F1218;
+  --scrollbar-thumb: #2D3342;
+  --scrollbar-thumb-hover: #D4A853;
+  --scrollbar-border: rgba(212, 168, 83, 0.28);
 }
 
 /* M11 Accessibility: High Contrast Mode */
@@ -33,6 +41,10 @@ html.high-contrast {
   --text-secondary: #222222;
   --accent-gold: #7A4B00;
   --accent-gold-fg: #FFFFFF;
+  --scrollbar-track: #F2F2F2;
+  --scrollbar-thumb: #555555;
+  --scrollbar-thumb-hover: #7A4B00;
+  --scrollbar-border: #111111;
 }
 
 html.dark.high-contrast {
@@ -44,6 +56,10 @@ html.dark.high-contrast {
   --text-secondary: #E2E6F0;
   --accent-gold: #FFD166;
   --accent-gold-fg: #000000;
+  --scrollbar-track: #0A0C10;
+  --scrollbar-thumb: #3A4152;
+  --scrollbar-thumb-hover: #FFD166;
+  --scrollbar-border: rgba(255, 209, 102, 0.55);
 }
 
 /* M11 Accessibility: Root Text Scaling */
@@ -95,6 +111,37 @@ html.large-taps button,
 html.large-taps select,
 html.large-taps [role="button"] {
   min-height: 48px;
+}
+
+/* v1.0.3 Obsidian/Gold Dark Scrollbar Theming (Web, Chromium & Electron/NSIS) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 1.5px solid var(--scrollbar-border);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+  border-color: var(--accent-gold);
+}
+
+*::-webkit-scrollbar-corner {
+  background: var(--scrollbar-track);
 }
 
 @layer base {

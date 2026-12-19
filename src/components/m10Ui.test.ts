@@ -129,7 +129,7 @@ describe('M10 Portrait Mobile Shell, Infinite Stack Formatting, Crafting DAG Vie
       })
     );
     expect(invHubHtml.replace(/<!-- -->/g, '')).toContain('×3.2K');
-    expect(invHubHtml).toContain('Unlimited materials');
+    expect(invHubHtml.replace(/<!-- -->/g, '')).toContain('Expandable per character up to 500 slots');
 
     // 4. CharacterView
     const charHtml = renderToString(

@@ -273,11 +273,15 @@ export function SkillsView({
     softCapLevel: 100,
     softCapExponent: 2.2,
   };
-  const currentLevelXpFloor = xpForLevel(selectedSkillProg.level, xpCurve);
-  const nextLevelXp = xpForLevel(selectedSkillProg.level + 1, xpCurve);
-  const xpIntoLevel = Math.max(0, selectedSkillProg.xp - currentLevelXpFloor);
-  const xpNeededForLevel = Math.max(1, nextLevelXp - currentLevelXpFloor);
-  const xpPct = Math.min(100, Math.round((xpIntoLevel / xpNeededForLevel) * 100));
+  const xpNeededForLevel = Math.max(1, xpForLevel(selectedSkillProg.level, xpCurve));
+  const xpIntoLevel =
+    selectedSkillProg.level >= 500
+      ? xpNeededForLevel
+      : Math.max(0, Math.min(xpNeededForLevel, Math.floor(selectedSkillProg.xp)));
+  const xpPct =
+    selectedSkillProg.level >= 500
+      ? 100
+      : Math.min(100, Math.max(0, Math.round((xpIntoLevel / xpNeededForLevel) * 100)));
 
   return (
     <div
@@ -325,6 +329,7 @@ export function SkillsView({
               </button>
             ) : (
               isLifeskillContext &&
+              lockedCategory !== 'gathering' &&
               onOpenParty && (
                 <button
                   type="button"
@@ -398,12 +403,11 @@ export function SkillsView({
             const selected = sk.id === effectiveSkillId;
             const isTraining =
               activeTask.kind === 'skill' && activeTask.actionSnapshot?.skillId === sk.id;
-            const floor = xpForLevel(prog.level, sk.xpCurve);
-            const next = xpForLevel(prog.level + 1, sk.xpCurve);
-            const pct = Math.min(
-              100,
-              Math.round(((prog.xp - floor) / Math.max(1, next - floor)) * 100)
-            );
+            const nextNeeded = Math.max(1, xpForLevel(prog.level, sk.xpCurve));
+            const pct =
+              prog.level >= 500
+                ? 100
+                : Math.min(100, Math.max(0, Math.round((prog.xp / nextNeeded) * 100)));
 
             return (
               <button
@@ -432,7 +436,11 @@ export function SkillsView({
                     </div>
                   </div>
                 </div>
-                <div className="h-1.5 w-full rounded-full bg-black/25 overflow-hidden">
+                <div
+                  data-testid={`skill-card-xp-${sk.id}`}
+                  data-xp-pct={pct}
+                  className="h-1.5 w-full rounded-full bg-black/25 overflow-hidden"
+                >
                   <div
                     className="h-full bg-[var(--accent-gold)] origin-left"
                     style={{ transform: `scaleX(${pct / 100})` }}
@@ -484,7 +492,11 @@ export function SkillsView({
               </div>
             </div>
 
-            <div className="h-2 w-full rounded-full bg-black/25 overflow-hidden">
+            <div
+              data-testid="selected-skill-xp-bar"
+              data-xp-pct={xpPct}
+              className="h-2 w-full rounded-full bg-black/25 overflow-hidden"
+            >
               <div
                 className="h-full bg-[var(--accent-gold)] origin-left transition-transform"
                 style={{ transform: `scaleX(${xpPct / 100})` }}
@@ -593,7 +605,7 @@ export function SkillsView({
                   )}
                 </div>
 
-                {workshopMovedActions.length > 0 && (
+                {workshopMovedActions.length > 0 && selectedSkillDef.category !== 'processing' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--accent-gold)]/20">
                     <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
                       Background Passives:
@@ -857,7 +869,7 @@ export function SkillsView({
                         </button>
                       )}
 
-                      {linkedPassive && (
+                      {linkedPassive && selectedSkillDef.category !== 'processing' && (
                         <button
                           type="button"
                           role="switch"

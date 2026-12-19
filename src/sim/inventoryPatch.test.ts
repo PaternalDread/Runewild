@@ -224,12 +224,23 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
       quantity: 10,
     };
 
-    // 1. Craft blocked cleanly (consuming 2 of 10 ore does not free the ore slot, and copper ingot needs a 41st slot)
-    const craftBlocked = dispatchIntent(state, {
+    // 1. Craft succeeds when Shared Bank has space (v1.0.3 Item 6), and blocks only when BOTH bag & bank are full
+    const stateBankFull = structuredClone(state);
+    while (stateBankFull.sharedBank.items.length < stateBankFull.sharedBank.maxSlots) {
+      stateBankFull.sharedBank.items.push({
+        instanceId: `bank_fill_${stateBankFull.sharedBank.items.length}`,
+        itemId: 'item_steel_longsword',
+        tier: 'common',
+        quantity: 1,
+        durability: 10 + (stateBankFull.sharedBank.items.length % 90),
+        maxDurability: 240,
+      });
+    }
+    const craftBlocked = dispatchIntent(stateBankFull, {
       type: 'START_CRAFTING_RECIPE',
       recipeId: 'recipe_copper_ingot',
     });
-    expect(craftBlocked.state).toBe(state);
+    expect(craftBlocked.state).toBe(stateBankFull);
     expect(craftBlocked.events.some((e) => e.type === 'INVENTORY_FULL_BLOCKED')).toBe(true);
     expect(
       craftBlocked.state.characters.char_primary.inventory.find((i) => i.instanceId === 'ore_slot')?.quantity
@@ -676,31 +687,21 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     }
   });
 
-  it('F2: Optional Auto-Equip automation enforces progression unlock gate and runs automatically after craft/loot', () => {
+  it('F2: Optional Auto-Equip automation is unlocked by default (v1.0.3) and runs automatically after craft/loot', () => {
     let state = createInitialSaveState({ seed: 9108 });
     const char = state.characters.char_primary;
     char.carriedGold = 500;
 
-    // Blocked before Smithing Lv 20 + Combat Lv 20
-    const blocked = dispatchIntent(state, { type: 'UNLOCK_AUTO_EQUIP_AUTOMATION' });
-    expect(blocked.state).toBe(state);
-
-    // Meet requirements and unlock
-    char.skills.smithing = { level: AUTO_EQUIP_UNLOCK_REQUIREMENTS.smithingLevel, xp: 0 };
-    char.skills.attack = { level: AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel, xp: 0 };
-    char.skills.strength = { level: AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel, xp: 0 };
-    char.skills.defense = { level: AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel, xp: 0 };
-    char.skills.constitution = { level: AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel, xp: 0 };
-
+    // v1.0.3 Item 11: Auto-Equip is unlocked from Lv 1 with zero gold/skill gate
+    expect(state.account.unlockedAutomationIds).toContain(AUTO_EQUIP_AUTOMATION_ID);
     state = dispatchIntent(state, { type: 'UNLOCK_AUTO_EQUIP_AUTOMATION' }).state;
     expect(state.account.unlockedAutomationIds).toContain(AUTO_EQUIP_AUTOMATION_ID);
     expect(state.settings.autoEquipBestGearEnabled).toBe(true);
-    expect(state.characters.char_primary.carriedGold).toBe(
-      500 - AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost
-    );
+    expect(state.characters.char_primary.carriedGold).toBe(500);
 
-    // Craft a copper blade with empty weapon slot -> auto-equips automatically on cycle completion!
+    // Craft a copper blade (Smithing Lv 5, still well below legacy Lv 20 Auto-Equip gate) with empty weapon slot -> auto-equips automatically!
     state.account.workshopStations.station_forge = 1;
+    state.characters.char_primary.skills.smithing = { level: 5, xp: 0 };
     state.characters.char_primary.equipment.main_hand = null;
     addItemToInventory(
       state.characters.char_primary.inventory,

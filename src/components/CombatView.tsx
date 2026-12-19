@@ -33,6 +33,7 @@ import {
   getCombatTriangleModifiers,
   getEffectiveCombatAutoCastMode,
   getMaxUnlockedAutoCastMode,
+  sortEnemiesForRegion,
 } from '../sim/combat';
 import {
   getAllRegions,
@@ -1069,11 +1070,14 @@ export function CombatView({
                 </div>
               </div>
 
-              {/* Enemies Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {selectedRegion.enemyIds.map((enemyId) => {
-                  const enemy = contentRegistry.enemies.get(enemyId);
-                  if (!enemy) return null;
+              {/* Enemies Grid (v1.0.3 sorted by Level asc, Threat Tier, Name) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="hunting-grounds-enemy-grid">
+                {sortEnemiesForRegion(
+                  selectedRegion.enemyIds
+                    .map((id) => contentRegistry.enemies.get(id))
+                    .filter((e): e is NonNullable<typeof e> => Boolean(e)),
+                  contentRegistry
+                ).map((enemy) => {
                   const tri = getCombatTriangleModifiers(
                     playerStats.combatStyle,
                     enemy.combatStyle

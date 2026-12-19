@@ -141,7 +141,7 @@ describe('Runewild v0.9.0 UI — Sidebar Active Task Cancel Fix, 12-Slot Paperdo
     expect(skillsHtml).toContain('Active');
     expect(skillsHtml).not.toContain('>Flee</button>');
 
-    // InventoryGearView renders 12-slot paperdoll (no Dedicated Tool Slot) + Unified Pathfinder + Tool Belt Master
+    // InventoryGearView renders 12-slot Lifeskill Loadout paperdoll (no Dedicated Tool Slot) + Unified Pathfinder + Tool Belt Master
     const invHtml = renderToStaticMarkup(
       createElement(InventoryGearView, {
         saveState: state,
@@ -149,7 +149,7 @@ describe('Runewild v0.9.0 UI — Sidebar Active Task Cancel Fix, 12-Slot Paperdo
         sendIntent: () => {},
       })
     );
-    expect(invHtml).toContain('Equipment Paperdoll (12 Slots)');
+    expect(invHtml).toContain('data-testid="equipment-tab-lifeskill"');
     expect(invHtml).not.toContain('Dedicated Tool Slot (1)');
     expect(invHtml).toContain('All 126 Non-Combat');
     expect(invHtml).toContain('Tool Belt Master');

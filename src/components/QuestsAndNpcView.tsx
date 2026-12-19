@@ -17,7 +17,7 @@ import {
 import { AssetCrest } from './AssetCrest';
 import { checkUnlockCondition, contentRegistry } from '../registry/contentRegistry';
 import { countClassChangeRunes } from '../sim/inventory';
-import { areQuestObjectivesComplete } from '../sim/quests';
+import { areQuestObjectivesComplete, getQuestObjectiveVerb } from '../sim/quests';
 import { getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
@@ -741,8 +741,8 @@ export function QuestsAndNpcView({
                             className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 space-y-2"
                           >
                             <div className="flex items-center justify-between text-[11px] gap-2">
-                              <span className="truncate font-medium capitalize">
-                                {obj.kind}: {targetName}
+                              <span className="truncate font-medium">
+                                {getQuestObjectiveVerb(obj, contentRegistry)}: {targetName}
                               </span>
                               <span className="font-mono-num text-[var(--accent-gold)] shrink-0">
                                 {cur}/{obj.requiredCount}

@@ -498,10 +498,10 @@ describe('Runewild v1.0.0 — Economy, Gear Math, WT1-10, 3-Tier Rebirth, Raids,
     expect(lint.stats.dagEdges).toBeGreaterThan(0);
 
     // 1.0.2 version parity across package.json, APP_VERSION, CURRENT_CONTENT_VERSION, manifestLock, electron-builder, workflow
-    expect(packageJson.version).toBe('1.0.2');
-    expect(APP_VERSION).toBe('1.0.2');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.0.2');
-    expect(manifestLock.contentVersion).toBe('1.0.2');
+    expect(packageJson.version).toBe('1.0.3');
+    expect(APP_VERSION).toBe('1.0.3');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.0.3');
+    expect(manifestLock.contentVersion).toBe('1.0.3');
     expect(electronBuilderConfig.appId).toBe('com.runewild.desktop');
     expect(electronBuilderConfig.productName).toBe('Runewild');
     expect(electronBuilderConfig.nsis?.deleteAppDataOnUninstall).toBe(false);

@@ -19,8 +19,19 @@ import { getTierRank } from './itemTiers';
 import { getCanonicalRarityForItem } from './v100Formulas';
 
 export const BASE_INVENTORY_SLOTS = 40;
+export const MAX_INVENTORY_SLOTS = 500;
 export const STACKABLE_MAX_STACK = Number.MAX_SAFE_INTEGER;
 export const GEAR_MAX_STACK = 20;
+
+export function getCharacterMaxInventorySlots(
+  character?: Pick<CharacterState, 'maxInventorySlots'> | null
+): number {
+  const raw = character?.maxInventorySlots;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return BASE_INVENTORY_SLOTS;
+  }
+  return Math.max(BASE_INVENTORY_SLOTS, Math.min(MAX_INVENTORY_SLOTS, Math.floor(raw)));
+}
 
 export const ALL_ITEM_TIERS: readonly ItemTierId[] = [
   'poor',
@@ -51,10 +62,11 @@ export const BULK_FILTER_PRESETS: Record<
 };
 
 export const AUTO_EQUIP_AUTOMATION_ID = 'auto_equip_best_gear';
+// v1.0.3: Legacy Smithing Lv 20 + Combat Lv 20 + 250g unlock gate removed; Auto-Equip is free & immediately available.
 export const AUTO_EQUIP_UNLOCK_REQUIREMENTS = {
-  smithingLevel: 20,
-  combatLevel: 20,
-  goldCost: 250,
+  smithingLevel: 0,
+  combatLevel: 0,
+  goldCost: 0,
 } as const;
 
 export function allocateInstanceId(
@@ -734,11 +746,12 @@ export function routeItemWithSpillover(params: {
     }
   }
 
-  // Step 1 & 2: Carried Inventory (merge then free slots < 40)
+  // Step 1 & 2: Carried Inventory (merge then free slots < character maxInventorySlots)
+  const carriedCap = getCharacterMaxInventorySlots(character);
   const carriedRes = addItemToContainerWithCap({
     items: character.inventory,
     spec,
-    maxSlots: BASE_INVENTORY_SLOTS,
+    maxSlots: carriedCap,
     account: state.account,
     idPrefix: 'inst',
     registry,
@@ -860,7 +873,14 @@ export function canFitOutputsInCarriedOrBank(
   registry: ContentRegistry = contentRegistry
 ): boolean {
   if (outputs.length === 0) return true;
-  if (canFitItemsInContainer(character.inventory, outputs, BASE_INVENTORY_SLOTS, registry)) {
+  if (
+    canFitItemsInContainer(
+      character.inventory,
+      outputs,
+      getCharacterMaxInventorySlots(character),
+      registry
+    )
+  ) {
     return true;
   }
   return canFitItemsInContainer(state.sharedBank.items, outputs, state.sharedBank.maxSlots, registry);
@@ -910,27 +930,17 @@ export function canUnlockAutoEquipAutomation(
   totalGold: number;
   missingReasons: string[];
 } {
-  const unlocked = account.unlockedAutomationIds.includes(AUTO_EQUIP_AUTOMATION_ID);
+  // v1.0.3: Per-tab Auto-Equip is immediately unlocked with zero skill/gold gate.
   const smithingLevel = character.skills.smithing?.level ?? 1;
   const combatLevel = getCharacterCombatLevel(character);
   const totalGold = character.carriedGold + (account.currencies.gold ?? 0);
-  const missingReasons: string[] = [];
-  if (smithingLevel < AUTO_EQUIP_UNLOCK_REQUIREMENTS.smithingLevel) {
-    missingReasons.push(`Smithing Lv ${AUTO_EQUIP_UNLOCK_REQUIREMENTS.smithingLevel}`);
-  }
-  if (combatLevel < AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel) {
-    missingReasons.push(`Combat Lv ${AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel}`);
-  }
-  if (totalGold < AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost) {
-    missingReasons.push(`${AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost}g`);
-  }
   return {
-    unlocked,
-    canUnlock: !unlocked && missingReasons.length === 0,
+    unlocked: true,
+    canUnlock: true,
     smithingLevel,
     combatLevel,
     totalGold,
-    missingReasons,
+    missingReasons: [],
   };
 }
 

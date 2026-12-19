@@ -248,7 +248,7 @@ describe('Runewild v1.0.0 — Persistent 8-Member Party, Gathering Aura, Wipe Re
     const mig = migrateSaveState(v092, contentRegistry);
     expect(mig.ok).toBe(true);
     expect(mig.state!.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.state!.contentVersion).toBe('1.0.2');
+    expect(mig.state!.contentVersion).toBe('1.0.3');
     expect(mig.state!.characters[charId].carriedGold).toBe(4321);
     expect(mig.state!.account.legacyPoints).toBe(77);
     expect(mig.state!.account.heirloomVault).toBeDefined();

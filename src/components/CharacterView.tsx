@@ -27,7 +27,7 @@ import {
   getRaceClassSynergy,
   isClassEarnedByProgression,
 } from '../sim/raceClass';
-import { getLevelBand, MAX_LEVEL } from '../sim/xp';
+import { getLevelBand, MAX_LEVEL, xpForLevel } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
@@ -76,7 +76,19 @@ export function CharacterView({
     [activeChar, saveState.world]
   );
 
-  const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
+  const currentClassProg = activeChar.classLevels[activeChar.classId] ?? { level: 1, xp: 0 };
+  const currentClassLv = currentClassProg.level;
+  const currentClassXpCurve = classDef?.xpCurve ?? {
+    baseXp: 120,
+    growthRate: 1.13,
+    softCapLevel: 100,
+    softCapExponent: 2.25,
+  };
+  const currentClassNextXp = xpForLevel(currentClassLv, currentClassXpCurve);
+  const currentClassXpPct =
+    currentClassLv >= MAX_LEVEL
+      ? 100
+      : Math.max(0, Math.min(100, (currentClassProg.xp / Math.max(1, currentClassNextXp)) * 100));
   const classChangeRunes = useMemo(
     () => countClassChangeRunes(activeChar, saveState),
     [activeChar, saveState]
@@ -267,6 +279,22 @@ export function CharacterView({
                   {synergy.title} — {synergy.summary}
                 </div>
               )}
+              <div className="mt-1.5 max-w-xs space-y-0.5" data-testid="character-class-xp-bar">
+                <div className="flex justify-between text-[10px] font-mono-num text-[var(--text-secondary)]">
+                  <span>Class Mastery XP</span>
+                  <span>
+                    {currentClassLv >= MAX_LEVEL
+                      ? 'MAX'
+                      : `${formatCompactNumber(Math.floor(currentClassProg.xp))} / ${formatCompactNumber(currentClassNextXp)} (${Math.floor(currentClassXpPct)}%)`}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-black/25 overflow-hidden">
+                  <div
+                    className="h-full origin-left bg-[var(--accent-gold)] transition-transform duration-150"
+                    style={{ transform: `scaleX(${currentClassXpPct / 100})` }}
+                  />
+                </div>
+              </div>
             </div>
           </div>
 
@@ -361,18 +389,46 @@ export function CharacterView({
       </section>
 
       {/* Class Progression, Subclasses & Dynamic Respec */}
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-5 w-5 text-[var(--accent-gold)]" />
-          <div>
-            <h3 className="font-display text-base font-bold">
-              Class Mastery, Subclasses &amp; Unlocks ({saveState.account.unlockedClassIds.length}/
-              {contentRegistry.classes.all().length})
-            </h3>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Respec keeps all class levels intact and safely unequips incompatible gear
-            </p>
+      <section
+        data-testid="character-class-mastery-section"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-5 w-5 text-[var(--accent-gold)]" />
+            <div>
+              <h3 className="font-display text-base font-bold">
+                Class Mastery, Subclasses &amp; Race×Class Synergy ({saveState.account.unlockedClassIds.length}/
+                {contentRegistry.classes.all().length})
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Respec keeps all class levels intact and safely unequips incompatible gear
+              </p>
+            </div>
           </div>
+          {synergy && (
+            <span className="text-xs font-semibold px-3 py-1 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)]">
+              Synergy: {synergy.title}
+            </span>
+          )}
+        </div>
+
+        <div
+          data-testid="active-pairing-class-list"
+          className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num"
+        >
+          {saveState.account.unlockedClassIds.map((cId) => (
+            <span
+              key={cId}
+              className={`px-2 py-0.5 rounded border capitalize whitespace-nowrap ${
+                cId === activeChar.classId
+                  ? 'border-[var(--accent-gold)] text-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
+                  : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
+              }`}
+            >
+              {cId} Lv {activeChar.classLevels[cId]?.level ?? 1}
+            </span>
+          ))}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">

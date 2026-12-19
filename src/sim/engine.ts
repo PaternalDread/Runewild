@@ -7,6 +7,7 @@ import {
   getRecipeBlockingStatus,
   repairToolOnDraft,
   salvageItemOnDraft,
+  scaleRecipeInputsForTargetTier,
 } from './crafting';
 import { getStationSpeedBonusPct } from './itemTiers';
 import {
@@ -82,6 +83,7 @@ import {
   discardItemOnDraft,
   equipItemOnDraft,
   expandBankSlotsOnDraft,
+  expandCarriedInventoryOnDraft,
   mergeStacksOnList,
   moveGoldBankOnDraft,
   repairAllEquipmentAndToolsOnDraft,
@@ -90,6 +92,7 @@ import {
   respecClassOnDraft,
   salvageEquippedItemOnDraft,
   selectSubclassOnDraft,
+  setActiveLoadoutOnDraft,
   shopBuyOnDraft,
   shopSellBulkOnDraft,
   shopSellOnDraft,
@@ -105,12 +108,12 @@ import {
 } from './inventory';
 import {
   AUTO_EQUIP_AUTOMATION_ID,
-  BASE_INVENTORY_SLOTS,
   STACKABLE_MAX_STACK,
   canFitAfterConsuming,
   canFitItemsInContainer,
   canFitOutputsInCarriedOrBank,
   compactStacksInPlace,
+  getCharacterMaxInventorySlots,
   routeItemWithSpillover,
   type IncomingItemSpec,
 } from './inventoryRules';
@@ -129,6 +132,7 @@ import {
   advanceQuestObjectiveOnDraft,
   closeDialogueOnDraft,
   completeQuestOnDraft,
+  reconcileQuestInventoryAndBankOnDraft,
   recordQuestProgressOnDraft,
   resetDailyQuestsOnDraft,
   selectDialogueChoiceOnDraft,
@@ -202,8 +206,9 @@ function hasCapacityForSnapshotOutputs(
 ): boolean {
   const outCount = snap.outputs.length + snap.byproducts.length;
   if (outCount === 0) return true;
+  const maxInvSlots = getCharacterMaxInventorySlots(char);
   // O(1) zero-allocation fast path when Carried Bag or Shared Bank clearly has free slots
-  if (char.inventory.length + outCount <= BASE_INVENTORY_SLOTS) {
+  if (char.inventory.length + outCount <= maxInvSlots) {
     return true;
   }
   if (draft.sharedBank.items.length + outCount <= draft.sharedBank.maxSlots) {
@@ -214,7 +219,7 @@ function hasCapacityForSnapshotOutputs(
   if (snap.inputs.length === 0) {
     const inv = char.inventory;
     const bank = draft.sharedBank.items;
-    const invFree = Math.max(0, BASE_INVENTORY_SLOTS - inv.length);
+    const invFree = Math.max(0, maxInvSlots - inv.length);
     const bankFree = Math.max(0, draft.sharedBank.maxSlots - bank.length);
 
     let allStackable = true;
@@ -286,7 +291,7 @@ function hasCapacityForSnapshotOutputs(
         char.inventory,
         snap.inputs,
         expected,
-        BASE_INVENTORY_SLOTS,
+        maxInvSlots,
         registry
       )
     ) {
@@ -418,7 +423,8 @@ function tryStartNextQueueEntry(
         char,
         draft.account,
         registry,
-        draft.sharedBank.items
+        draft.sharedBank.items,
+        draft.sharedBank.maxSlots
       );
       if (!blocking.canCraft) {
         char.actionQueue.shift();
@@ -601,10 +607,11 @@ function prepareNextActiveCycle(
     if ((!plan || plan.recipeHasCurrencyCost) && !hasRecipeCurrencyCosts(latestRecipe, draft.account)) {
       return false;
     }
+    const scaledInputs = scaleRecipeInputsForTargetTier(latestRecipe, snap.targetTier);
     const consumed = consumeCombinedInputsWithMeta(
       char.inventory,
       draft.sharedBank.items,
-      latestRecipe.inputs,
+      scaledInputs,
       registry,
       true
     );
@@ -656,6 +663,7 @@ function prepareNextActiveCycle(
       avgInputTierRank: consumed.avgInputTierRank,
       minInputTierRank: consumed.minInputTierRank,
       maxInputTierRank: consumed.maxInputTierRank,
+      targetTier: snap.targetTier,
       registry,
     });
     char.activeTask.actionSnapshot = nextSnap;
@@ -978,13 +986,31 @@ export function advanceState(
 
     // Advance progress by minDelta
     const step = minDelta > 1 ? minDelta : 1;
-    const currentTickAtStepEnd = draft.totalTicks + (ticks - remaining) + step;
+    const prevTickAtStepStart = draft.totalTicks + (ticks - remaining);
+    const currentTickAtStepEnd = prevTickAtStepStart + step;
+    const oocRegenIntervals =
+      Math.floor(currentTickAtStepEnd / 10) - Math.floor(prevTickAtStepStart / 10);
     remaining -= step;
 
     for (let c = 0; c < charCount; c++) {
       const char = chars[c];
       if (char.foodCooldownTicks && char.foodCooldownTicks > 0) {
         char.foodCooldownTicks = Math.max(0, char.foodCooldownTicks - step);
+      }
+
+      // v1.0.3: Deterministic Out-of-Combat HP Regeneration (1.5% maxHp / sec, min 1 HP/s)
+      // Respects active combat/dungeons/raids/infinite dungeon and death states (hp === 0).
+      if (
+        oocRegenIntervals > 0 &&
+        char.hp > 0 &&
+        char.hp < char.maxHp &&
+        !char.partyPaused &&
+        !char.combatState &&
+        char.activeTask.kind !== 'combat' &&
+        char.activeTask.kind !== 'dungeon'
+      ) {
+        const healPerSec = Math.max(1, Math.round(char.maxHp * 0.015));
+        char.hp = Math.min(char.maxHp, char.hp + healPerSec * oocRegenIntervals);
       }
 
       // 1. Active Task step & completion
@@ -1106,7 +1132,7 @@ export function advanceState(
               const outCount = snap.outputs.length + snap.byproducts.length;
               if (
                 outCount > 0 &&
-                char.inventory.length + outCount > BASE_INVENTORY_SLOTS &&
+                char.inventory.length + outCount > getCharacterMaxInventorySlots(char) &&
                 !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
               ) {
                 char.activeTask.pausedReason = 'inventory_full';
@@ -1277,7 +1303,7 @@ export function advanceState(
             const passiveOutCount = snap.outputs.length + snap.byproducts.length;
             if (
               passiveOutCount > 0 &&
-              char.inventory.length + passiveOutCount > BASE_INVENTORY_SLOTS &&
+              char.inventory.length + passiveOutCount > getCharacterMaxInventorySlots(char) &&
               !hasCapacityForSnapshotOutputs(char, draft, snap, registry)
             ) {
               slot.pausedReason = 'inventory_full';
@@ -1536,13 +1562,17 @@ export function dispatchIntent(
       let avgInputTierRank = 1;
       let minInputTierRank: number | undefined;
       let maxInputTierRank: number | undefined;
+      const targetTier = intent.targetTier;
+      const scaledInputs = scaleRecipeInputsForTargetTier(recipeDef, targetTier);
       if (!ignoreReqs) {
         const blocking = getRecipeBlockingStatus(
           recipeDef,
           char,
           draft.account,
           registry,
-          draft.sharedBank.items
+          draft.sharedBank.items,
+          draft.sharedBank.maxSlots,
+          targetTier
         );
         if (!blocking.canCraft) {
           if (blocking.inventoryFull) {
@@ -1551,7 +1581,7 @@ export function dispatchIntent(
               action: 'START_CRAFTING_RECIPE',
               reason:
                 blocking.blockingReason ??
-                `Inventory Full (${char.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+                `Inventory Full (${char.inventory.length}/${getCharacterMaxInventorySlots(char)})`,
             });
           }
           return { state, events };
@@ -1560,7 +1590,7 @@ export function dispatchIntent(
         const consumed = consumeCombinedInputsWithMeta(
           char.inventory,
           draft.sharedBank.items,
-          recipeDef.inputs,
+          scaledInputs,
           registry,
           true
         );
@@ -1580,6 +1610,7 @@ export function dispatchIntent(
         avgInputTierRank,
         minInputTierRank,
         maxInputTierRank,
+        targetTier,
         registry,
       });
       if (instantActs) {
@@ -1601,6 +1632,7 @@ export function dispatchIntent(
         inputsConsumedForCycle: true,
         snapshotInputs: snapshot.inputs.map((i) => ({ ...i })),
         actionSnapshot: snapshot,
+        ...(targetTier ? { targetTier } : {}),
       };
       mirrorLeaderRecipeToFollowersOnDraft({
         state: draft,
@@ -1880,6 +1912,8 @@ export function dispatchIntent(
         instanceId: intent.instanceId,
         character: char,
         account: draft.account,
+        targetDomain: intent.targetDomain,
+        targetSlotOverride: intent.targetSlotOverride,
         registry,
         events,
       });
@@ -1892,6 +1926,7 @@ export function dispatchIntent(
       const ok = unequipSlotOnDraft({
         slot: intent.slot,
         isToolSlot: !!intent.isToolSlot,
+        targetDomain: intent.targetDomain,
         character: char,
         account: draft.account,
         registry,
@@ -2014,7 +2049,9 @@ export function dispatchIntent(
     case 'SPLIT_ITEM_STACK': {
       const targetList = intent.target === 'bank' ? draft.sharedBank.items : char.inventory;
       const maxSlots =
-        intent.target === 'bank' ? draft.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
+        intent.target === 'bank'
+          ? draft.sharedBank.maxSlots
+          : getCharacterMaxInventorySlots(char);
       const ok = splitItemStackOnList({
         items: targetList,
         instanceId: intent.instanceId,
@@ -2058,6 +2095,13 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
+      reconcileQuestInventoryAndBankOnDraft({
+        state: draft,
+        character: char,
+        registry,
+        events,
+        emitDetailed: true,
+      });
       wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -2073,6 +2117,13 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
+      reconcileQuestInventoryAndBankOnDraft({
+        state: draft,
+        character: char,
+        registry,
+        events,
+        emitDetailed: true,
+      });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -2085,6 +2136,19 @@ export function dispatchIntent(
 
     case 'EXPAND_BANK_SLOTS': {
       const ok = expandBankSlotsOnDraft({
+        state: draft,
+        character: char,
+        packSize: intent.packSize ?? 10,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'EXPAND_CARRIED_INVENTORY': {
+      const ok = expandCarriedInventoryOnDraft({
         state: draft,
         character: char,
         packSize: intent.packSize ?? 10,
@@ -2986,6 +3050,8 @@ export function dispatchIntent(
         if (newest) spawnedIds.push(newest.instanceId);
       }
       if (intent.autoEquip) {
+        const targetDomain: 'combat' | 'lifeskill' =
+          setDef.archetypeTag === 'non_combat_unified' ? 'lifeskill' : 'combat';
         for (const instId of spawnedIds) {
           equipItemOnDraft({
             instanceId: instId,
@@ -2993,8 +3059,16 @@ export function dispatchIntent(
             account: draft.account,
             registry,
             events,
+            targetDomain,
           });
         }
+        setActiveLoadoutOnDraft({
+          state: draft,
+          character: char,
+          domain: targetDomain,
+          registry,
+          events,
+        });
         syncCharacterMaxHp(char, registry);
       }
       events.push({
@@ -3298,9 +3372,23 @@ export function dispatchIntent(
         state: draft,
         character: char,
         loadout: intent.loadout,
+        activate: intent.activate,
         registry,
         events,
       });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_ACTIVE_LOADOUT': {
+      const ok = setActiveLoadoutOnDraft({
+        state: draft,
+        character: char,
+        domain: intent.domain,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }

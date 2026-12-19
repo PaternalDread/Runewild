@@ -40,22 +40,23 @@ import {
   checkEquipEligibility,
   computeCharacterDerivedStats,
   computeItemUnitValue,
-  countClassChangeRunes,
   getBankExpandCost,
+  getCharacterActiveLoadoutDomain,
+  getEquipmentMapForDomain,
+  getInventoryExpandCost,
+  isMidRunGearSwapLocked,
 } from '../sim/inventory';
 import { isItemBroken } from '../sim/itemTiers';
 import { countCombinedItemQty } from '../sim/skills';
 import {
   ALL_ITEM_TIERS,
-  AUTO_EQUIP_AUTOMATION_ID,
-  AUTO_EQUIP_UNLOCK_REQUIREMENTS,
-  BASE_INVENTORY_SLOTS,
+  MAX_INVENTORY_SLOTS,
   canFitItemsInContainer,
-  canUnlockAutoEquipAutomation,
+  getCharacterMaxInventorySlots,
   isToolTypeLockedByActiveOrPassive,
   previewBulkSalvage,
 } from '../sim/inventoryRules';
-import { getRaceClassSynergy } from '../sim/raceClass';
+import { SLOT_EXPANSION_PACK_SIZES } from '../sim/v100Formulas';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type {
   BulkActionFilter,
@@ -71,18 +72,37 @@ import type {
   SaveState,
 } from '../types/schema';
 
-function getCarriedCapBadgeClass(count: number): string {
-  if (count >= BASE_INVENTORY_SLOTS) {
+function getCarriedCapBadgeClass(count: number, maxSlots: number): string {
+  if (count >= maxSlots) {
     return 'border-red-500/50 bg-red-500/15 text-red-300';
   }
-  if (count >= 32) {
+  if (count >= Math.floor(maxSlots * 0.8)) {
     return 'border-amber-500/50 bg-amber-500/15 text-amber-300';
   }
   return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
 }
 
 type InvFilterKind = 'all' | 'equipment' | 'tool' | 'consumable' | 'material';
-type BankTabFilter = 'General' | 'Materials' | 'Gear';
+type BankCategoryFilter =
+  | 'all'
+  | 'weapons'
+  | 'armor'
+  | 'jewelry'
+  | 'tools'
+  | 'consumables'
+  | 'materials'
+  | 'misc';
+
+const BANK_CATEGORY_TABS: { id: BankCategoryFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'weapons', label: 'Weapons' },
+  { id: 'armor', label: 'Armor' },
+  { id: 'jewelry', label: 'Jewelry' },
+  { id: 'tools', label: 'Tools' },
+  { id: 'consumables', label: 'Consumables' },
+  { id: 'materials', label: 'Materials' },
+  { id: 'misc', label: 'Misc' },
+];
 
 const SLOT_LABELS: Record<EquipSlotId, string> = {
   main_hand: 'Main Hand',
@@ -117,13 +137,47 @@ function matchesInvFilter(def: ItemDef | undefined, filter: InvFilterKind): bool
   return def.kind === filter;
 }
 
-function matchesBankTab(def: ItemDef | undefined, tab: BankTabFilter): boolean {
-  if (tab === 'General') return true;
-  if (!def) return false;
-  if (tab === 'Materials') {
+const WEAPON_SLOTS = new Set<EquipSlotId>(['main_hand', 'off_hand']);
+const ARMOR_SLOTS = new Set<EquipSlotId>(['head', 'chest', 'legs', 'feet']);
+const JEWELRY_SLOTS = new Set<EquipSlotId>([
+  'ring_1',
+  'ring_2',
+  'earring_1',
+  'earring_2',
+  'necklace',
+  'belt',
+]);
+
+function matchesBankCategory(def: ItemDef | undefined, cat: BankCategoryFilter): boolean {
+  if (cat === 'all') return true;
+  if (!def) return cat === 'misc';
+  if (cat === 'weapons') {
+    return def.kind === 'equipment' && !!def.equipSlot && WEAPON_SLOTS.has(def.equipSlot);
+  }
+  if (cat === 'armor') {
+    return def.kind === 'equipment' && !!def.equipSlot && ARMOR_SLOTS.has(def.equipSlot);
+  }
+  if (cat === 'jewelry') {
+    return def.kind === 'equipment' && !!def.equipSlot && JEWELRY_SLOTS.has(def.equipSlot);
+  }
+  if (cat === 'tools') {
+    return def.kind === 'tool';
+  }
+  if (cat === 'consumables') {
+    return def.kind === 'consumable';
+  }
+  if (cat === 'materials') {
     return def.kind === 'raw' || def.kind === 'refined' || def.kind === 'component';
   }
-  return def.kind === 'equipment' || def.kind === 'tool';
+  // misc: quest, currency, junk, runes, or any other non-primary item
+  return (
+    def.kind !== 'equipment' &&
+    def.kind !== 'tool' &&
+    def.kind !== 'consumable' &&
+    def.kind !== 'raw' &&
+    def.kind !== 'refined' &&
+    def.kind !== 'component'
+  );
 }
 
 function formatItemStatsSummary(def: ItemDef, statMult: number): string {
@@ -188,7 +242,12 @@ export function InventoryGearView({
   activeChar,
   sendIntent,
   onOpenInCodex,
-}: SharedProps) {
+  initialEquipmentTab,
+}: SharedProps & { initialEquipmentTab?: 'combat' | 'lifeskill' }) {
+  const activeDomain = getCharacterActiveLoadoutDomain(activeChar);
+  const [viewedEquipTab, setViewedEquipTab] = useState<'combat' | 'lifeskill'>(
+    initialEquipmentTab ?? activeDomain
+  );
   const [search, setSearch] = useState('');
   const [filterKind, setFilterKind] = useState<InvFilterKind>('all');
   const [sortMode, setSortMode] = useState<ItemSortMode>('newest');
@@ -208,6 +267,13 @@ export function InventoryGearView({
   });
   const [confirmBulkSalvageOpen, setConfirmBulkSalvageOpen] = useState(false);
 
+  const maxInvSlots = getCharacterMaxInventorySlots(activeChar);
+  const swapLocked = isMidRunGearSwapLocked(activeChar);
+  const viewedEquipMap = useMemo(
+    () => getEquipmentMapForDomain(activeChar, viewedEquipTab),
+    [activeChar, viewedEquipTab]
+  );
+
   const effectiveBulkSalvageSource: 'inventory' | 'overflow' =
     bulkSalvageSource === 'overflow' && saveState.overflowStash.length > 0
       ? 'overflow'
@@ -224,7 +290,7 @@ export function InventoryGearView({
       maxSlots:
         effectiveBulkSalvageSource === 'overflow'
           ? Number.MAX_SAFE_INTEGER
-          : BASE_INVENTORY_SLOTS,
+          : maxInvSlots,
       filter: bulkSalvageFilter,
       computeSalvage: computeSalvageOutputs,
       computeXp: (itemDef, tier, quantity, reg) =>
@@ -317,24 +383,8 @@ export function InventoryGearView({
 
   const foodCdTicks = activeChar.foodCooldownTicks ?? 0;
   const carriedCount = activeChar.inventory.length;
-  const isBagFull = carriedCount >= BASE_INVENTORY_SLOTS;
-  const autoEquipUnlocked = saveState.account.unlockedAutomationIds.includes(
-    AUTO_EQUIP_AUTOMATION_ID
-  );
-  const autoEquipCheck = useMemo(
-    () => canUnlockAutoEquipAutomation(activeChar, saveState.account),
-    [activeChar, saveState.account]
-  );
-  const activeSynergy = useMemo(
-    () => getRaceClassSynergy(activeChar.raceId, activeChar.classId),
-    [activeChar.raceId, activeChar.classId]
-  );
-  const currentClassDef = contentRegistry.classes.get(activeChar.classId);
-  const currentClassLv = activeChar.classLevels[activeChar.classId]?.level ?? 1;
-  const classChangeRunes = useMemo(
-    () => countClassChangeRunes(activeChar, saveState),
-    [activeChar, saveState]
-  );
+  const isBagFull = carriedCount >= maxInvSlots;
+  const totalAvailableGold = activeChar.carriedGold + (saveState.account.currencies.gold ?? 0);
 
   return (
     <div className="space-y-6">
@@ -350,65 +400,138 @@ export function InventoryGearView({
         sendIntent={sendIntent}
       />
 
-      {/* Derived Combat & Vitality Summary */}
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
+      {/* Two-Tab Equipment Window (Combat vs Lifeskill) */}
+      <section
+        data-testid="equipment-window-section"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Sword className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
             <div>
               <h2 className="font-display text-base font-bold">
-                Equipment Paperdoll (12 Slots) &amp; Active Set Bonuses
+                Equipment Loadouts — {viewedEquipTab === 'combat' ? 'Combat' : 'Lifeskill'} Tab
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Weapons (2) · Armor (4) · Jewelry (6) · Plus 25-Tool Belt below · Tier multipliers &amp; modular Set Bonuses scale power
+                Switching tabs previews gear without changing your active loadout until you click Set Active
               </p>
             </div>
           </div>
+
+          {/* Two-Tab Switcher (View-Only) + Explicit Set Active + Per-Tab Auto-Equip */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Equipment Loadout Tabs"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewedEquipTab === 'combat'}
+                data-testid="equipment-tab-combat"
+                onClick={() => setViewedEquipTab('combat')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  viewedEquipTab === 'combat'
+                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Sword className="h-3.5 w-3.5" />
+                Combat
+                {activeDomain === 'combat' && (
+                  <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-black/25 font-mono-num">
+                    Active
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewedEquipTab === 'lifeskill'}
+                data-testid="equipment-tab-lifeskill"
+                onClick={() => setViewedEquipTab('lifeskill')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  viewedEquipTab === 'lifeskill'
+                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                Lifeskill
+                {activeDomain === 'lifeskill' && (
+                  <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-black/25 font-mono-num">
+                    Active
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="equipment-set-active-btn"
+              disabled={swapLocked || viewedEquipTab === activeDomain}
+              onClick={() => sendIntent({ type: 'SET_ACTIVE_LOADOUT', domain: viewedEquipTab })}
+              className={`min-h-[36px] px-3.5 rounded-xl text-xs font-bold border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                viewedEquipTab === activeDomain
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                  : 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+              }`}
+            >
+              {viewedEquipTab === activeDomain ? 'Active Loadout' : `Set Active (${viewedEquipTab === 'combat' ? 'Combat' : 'Lifeskill'})`}
+            </button>
+
+            <button
+              type="button"
+              data-testid={viewedEquipTab === 'combat' ? 'loadout-combat-btn' : 'loadout-lifeskill-btn'}
+              disabled={swapLocked}
+              title={
+                swapLocked
+                  ? 'Gear swaps locked during Abyssal dungeon run'
+                  : viewedEquipTab === 'combat'
+                    ? 'Auto-equip best eligible Combat gear into the Combat tab'
+                    : 'Auto-equip best Lifeskill gear & Tool Belt tools into the Lifeskill tab'
+              }
+              onClick={() =>
+                sendIntent({
+                  type: 'AUTO_EQUIP_LOADOUT',
+                  loadout: viewedEquipTab,
+                  activate: viewedEquipTab === activeDomain,
+                })
+              }
+              className="min-h-[36px] px-3.5 rounded-xl border border-[var(--accent-gold)]/55 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--accent-gold)]/25 disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {viewedEquipTab === 'combat' ? 'Auto-Equip Combat' : 'Auto-Equip Lifeskill'}
+            </button>
+          </div>
         </div>
 
-        {/* Auto-Equip Automation Unlock / Toggle Bar */}
+        {/* Always-Unlocked Auto-Equip on Loot/Craft/Level-Up Toggle */}
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="space-y-0.5">
             <div className="font-semibold flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-              Automatic Best-Gear Equipper
+              Automatic Upgrade Equipper
             </div>
             <p className="text-[11px] text-[var(--text-secondary)]">
-              {autoEquipUnlocked
-                ? 'Automatically equips eligible upgrades after loot drops, crafts, and level-ups (never swaps locked items or active cycle tools).'
-                : `Unlock at Smithing Lv ${AUTO_EQUIP_UNLOCK_REQUIREMENTS.smithingLevel} + Combat Lv ${AUTO_EQUIP_UNLOCK_REQUIREMENTS.combatLevel} + ${AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost}g (Current: Smithing Lv ${autoEquipCheck.smithingLevel}, Combat Lv ${autoEquipCheck.combatLevel}).`}
+              Automatically equips eligible upgrades into your active {activeDomain === 'lifeskill' ? 'Lifeskill' : 'Combat'} loadout after loot drops, crafts, and level-ups (respects locked items &amp; domain isolation).
             </p>
           </div>
-          {autoEquipUnlocked ? (
-            <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold">
-              <input
-                type="checkbox"
-                checked={!!saveState.settings.autoEquipBestGearEnabled}
-                onChange={(e) =>
-                  sendIntent({
-                    type: 'UPDATE_SETTINGS',
-                    patch: { autoEquipBestGearEnabled: e.target.checked },
-                  })
-                }
-                className="accent-[var(--accent-gold)] h-4 w-4"
-              />
-              Auto-Equip on Loot/Craft/Level-Up
-            </label>
-          ) : (
-            <button
-              type="button"
-              disabled={!autoEquipCheck.canUnlock}
-              title={
-                autoEquipCheck.missingReasons.length > 0
-                  ? `Requires ${autoEquipCheck.missingReasons.join(', ')}`
-                  : undefined
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold">
+            <input
+              type="checkbox"
+              checked={!!saveState.settings.autoEquipBestGearEnabled}
+              onChange={(e) =>
+                sendIntent({
+                  type: 'UPDATE_SETTINGS',
+                  patch: { autoEquipBestGearEnabled: e.target.checked },
+                })
               }
-              onClick={() => sendIntent({ type: 'UNLOCK_AUTO_EQUIP_AUTOMATION' })}
-              className="min-h-[34px] px-3 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              Unlock ({AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost}g)
-            </button>
-          )}
+              className="accent-[var(--accent-gold)] h-4 w-4"
+            />
+            Auto-Equip on Loot/Craft/Level-Up
+          </label>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
@@ -436,11 +559,15 @@ export function InventoryGearView({
           ))}
         </div>
 
-        {/* 13 Modular Equipment Slots Grouped by Category */}
-        <div className="space-y-3" data-testid="equipment-13-slot-grid">
+        {/* 12 Modular Equipment Slots for the Currently Viewed Tab (Combat or Lifeskill) */}
+        <div
+          className="space-y-3"
+          data-testid={`equipment-13-slot-grid`}
+          data-viewed-domain={viewedEquipTab}
+        >
           {SLOT_GROUPS.map((group) => {
-            const mainHandDef = activeChar.equipment.main_hand
-              ? contentRegistry.items.get(activeChar.equipment.main_hand.itemId)
+            const mainHandDef = viewedEquipMap.main_hand
+              ? contentRegistry.items.get(viewedEquipMap.main_hand.itemId)
               : undefined;
             const twoHandedEquipped = Boolean(mainHandDef?.isTwoHanded);
             return (
@@ -450,7 +577,7 @@ export function InventoryGearView({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {group.slots.map((slot) => {
-                    const inst = activeChar.equipment[slot];
+                    const inst = viewedEquipMap[slot];
                     const itemDef = inst ? contentRegistry.items.get(inst.itemId) : undefined;
                     const tierDef = inst ? contentRegistry.itemTiers.get(inst.tier) : undefined;
                     const setDef = itemDef?.setId
@@ -583,17 +710,22 @@ export function InventoryGearView({
                                       upgradeLevel: inst.upgradeLevel,
                                     },
                                   ],
-                                  BASE_INVENTORY_SLOTS,
+                                  maxInvSlots,
                                   contentRegistry
                                 )
                               }
                               title={
                                 isBagFull
-                                  ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                                  ? `Inventory Full (${carriedCount}/${maxInvSlots})`
                                   : 'Unequip to inventory'
                               }
                               onClick={() =>
-                                sendIntent({ type: 'UNEQUIP_SLOT', slot, isToolSlot: false })
+                                sendIntent({
+                                  type: 'UNEQUIP_SLOT',
+                                  slot,
+                                  isToolSlot: false,
+                                  targetDomain: viewedEquipTab,
+                                })
                               }
                               className="flex-1 min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-medium hover:border-[var(--accent-gold)] disabled:opacity-45 disabled:cursor-not-allowed"
                             >
@@ -743,8 +875,9 @@ export function InventoryGearView({
           )}
         </div>
 
-        {/* Dynamic Tool Belt Quick View */}
-        <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+        {/* Dynamic Tool Belt (Lives Strictly Inside Lifeskill Tab) */}
+        {viewedEquipTab === 'lifeskill' && (
+        <div data-testid="lifeskill-toolbelt-panel" className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Wrench className="h-4 w-4 text-[var(--accent-gold)]" />
@@ -854,146 +987,7 @@ export function InventoryGearView({
             })}
           </div>
         </div>
-      </section>
-
-      {/* Race x Class Synergy, Class Respec & Lv 20 Subclass */}
-      <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
-            <div>
-              <h2 className="font-display text-base font-bold">
-                Class Mastery, Subclasses &amp; Race×Class Synergy
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Respec preserves all per-class levels and safely unequips incompatible gear to inventory
-              </p>
-            </div>
-          </div>
-          {activeSynergy && (
-            <span className="text-xs font-semibold px-3 py-1 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)]">
-              Synergy: {activeSynergy.title}
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 min-w-0">
-          {/* Synergy & Class Master Link (strict overflow containment — Req #12 & Req #6) */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 min-w-0 max-w-full overflow-hidden">
-            <div className="space-y-2 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Active Pairing &amp; Class Mastery
-                </div>
-                <span className="text-[11px] font-mono-num px-2 py-0.5 rounded border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] font-bold">
-                  Runes: {classChangeRunes}
-                </span>
-              </div>
-              <div
-                data-testid="active-pairing-class-list"
-                className="flex items-center gap-1.5 text-[11px] font-mono-num max-w-full overflow-x-auto pb-1"
-              >
-                {saveState.account.unlockedClassIds.map((cId) => (
-                  <span
-                    key={cId}
-                    className={`px-2 py-0.5 rounded border capitalize whitespace-nowrap shrink-0 ${
-                      cId === activeChar.classId
-                        ? 'border-[var(--accent-gold)] text-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
-                        : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {cId} Lv {activeChar.classLevels[cId]?.level ?? 1}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {activeSynergy && (
-              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 text-xs space-y-1">
-                <div className="font-bold text-[var(--accent-gold)]">{activeSynergy.title}</div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
-                  {activeSynergy.summary}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Visit Vaelor, Arbiter of Paths with 1 Class Change Rune to switch Base Class. Unlocked Subclasses swap freely anytime!
-              </div>
-              <button
-                type="button"
-                onClick={() => sendIntent({ type: 'START_DIALOGUE', npcId: 'npc_class_master' })}
-                className="min-h-[38px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold whitespace-nowrap"
-              >
-                Visit Class Master
-              </button>
-            </div>
-          </div>
-
-          {/* Lv 20 & Lv 40 Subclasses (Free Swap Once Unlocked) */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                {currentClassDef ? contentRegistry.strings.t(currentClassDef.nameKey) : activeChar.classId} Subclasses
-              </div>
-              <span className="text-[11px] font-mono-num text-[var(--accent-gold)]">
-                Class Lv {currentClassLv} / 500
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {(currentClassDef?.subclasses ?? []).map((sub) => {
-                const unlocked = currentClassLv >= sub.unlockClassLevel;
-                const selected = activeChar.subclassId === sub.id;
-                const hasOtherSubclass =
-                  Boolean(activeChar.subclassId) && activeChar.subclassId !== sub.id;
-                return (
-                  <div
-                    key={sub.id}
-                    className={`rounded-lg border p-3 space-y-2 ${
-                      selected
-                        ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
-                        : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-xs font-bold">
-                        {contentRegistry.strings.t(sub.nameKey)}
-                      </span>
-                      {!unlocked && <Lock className="h-3.5 w-3.5 text-[var(--text-secondary)]" />}
-                    </div>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      {contentRegistry.strings.t(sub.descriptionKey)}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={!unlocked || selected}
-                      onClick={() =>
-                        sendIntent({ type: 'SELECT_SUBCLASS', subclassId: sub.id })
-                      }
-                      className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold ${
-                        selected
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                          : !unlocked
-                            ? 'bg-white/5 text-[var(--text-secondary)] border border-[var(--border-hairline)] opacity-55 cursor-not-allowed'
-                            : 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                      }`}
-                    >
-                      {selected
-                        ? 'Active Subclass'
-                        : !unlocked
-                          ? `Unlocks Lv ${sub.unlockClassLevel}`
-                          : hasOtherSubclass
-                            ? 'Switch Free'
-                            : 'Select Subclass'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        )}
       </section>
 
       {/* Overflow Stash / Mailbox Panel (8D — Search, Filter, Sort, Partial Claim, Bulk Sell/Salvage) */}
@@ -1212,7 +1206,7 @@ export function InventoryGearView({
         </section>
       )}
 
-      {/* Carried Inventory (At-Risk · 40-Slot Hard Cap) */}
+      {/* Carried Inventory (At-Risk · Expandable up to 500 Slots) */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1220,24 +1214,58 @@ export function InventoryGearView({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-display text-base font-bold">
-                  Carried Inventory: {carriedCount} / {BASE_INVENTORY_SLOTS} Slots
+                  Carried Inventory: {carriedCount} / {maxInvSlots} Slots
                 </h2>
                 <span
-                  className={`text-[10px] font-mono-num px-2 py-0.5 rounded-md border font-semibold ${getCarriedCapBadgeClass(carriedCount)}`}
+                  className={`text-[10px] font-mono-num px-2 py-0.5 rounded-md border font-semibold ${getCarriedCapBadgeClass(carriedCount, maxInvSlots)}`}
                 >
-                  {isBagFull ? 'FULL (40/40)' : carriedCount >= 32 ? 'Near Cap' : 'Capacity OK'}
+                  {isBagFull
+                    ? `FULL (${carriedCount}/${maxInvSlots})`
+                    : carriedCount >= Math.floor(maxInvSlots * 0.8)
+                      ? 'Near Cap'
+                      : 'Capacity OK'}
                 </span>
                 <span className="text-[10px] font-mono-num px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300">
                   Carried · At-Risk on Death
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary)]">
-                Unlimited materials &amp; consumables · 20 pristine gear/tools · Lock favorites to protect from bulk actions
+                Expandable per character up to {MAX_INVENTORY_SLOTS} slots · Overflow Stash catches any excess safely
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="carried-inventory-expand-controls">
+            {maxInvSlots >= MAX_INVENTORY_SLOTS ? (
+              <span
+                data-testid="carried-inventory-max-badge"
+                className="min-h-[34px] px-3 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 text-xs font-bold inline-flex items-center"
+              >
+                Max ({MAX_INVENTORY_SLOTS} Slots)
+              </span>
+            ) : (
+              SLOT_EXPANSION_PACK_SIZES.map((packSize) => {
+                const effPack = Math.min(packSize, MAX_INVENTORY_SLOTS - maxInvSlots);
+                const cost = getInventoryExpandCost(maxInvSlots, effPack);
+                const canAfford = effPack > 0 && totalAvailableGold >= cost;
+                return (
+                  <button
+                    key={packSize}
+                    type="button"
+                    data-testid={`expand-inventory-${packSize}`}
+                    disabled={!canAfford}
+                    onClick={() => sendIntent({ type: 'EXPAND_CARRIED_INVENTORY', packSize })}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[var(--accent-gold)]/20"
+                  >
+                    <Plus className="h-3 w-3" />+{effPack} ({formatCompactNumber(cost)}g)
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => sendIntent({ type: 'MERGE_INVENTORY_STACKS' })}
@@ -1262,7 +1290,6 @@ export function InventoryGearView({
               <option value="type">Sort: Type</option>
               <option value="name">Sort: Name</option>
             </select>
-          </div>
         </div>
 
         {/* Auto-Actions When Full Settings */}
@@ -1557,7 +1584,7 @@ export function InventoryGearView({
                         disabled={isBagFull}
                         title={
                           isBagFull
-                            ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                            ? `Inventory Full (${carriedCount}/${maxInvSlots})`
                             : 'Split stack'
                         }
                         onClick={() =>
@@ -1917,7 +1944,7 @@ export function BankAndShopView({
   sendIntent,
   onOpenShop,
 }: SharedProps) {
-  const [bankTab, setBankTab] = useState<BankTabFilter>('General');
+  const [bankCategory, setBankCategory] = useState<BankCategoryFilter>('all');
   const [bankSearch, setBankSearch] = useState('');
   const [bankSortMode, setBankSortMode] = useState<ItemSortMode>('newest');
   const [bankTierFilter, setBankTierFilter] = useState<'all' | ItemTierId>('all');
@@ -1929,13 +1956,80 @@ export function BankAndShopView({
   } | null>(null);
   const [customGoldInput, setCustomGoldInput] = useState<string>('100');
   const [customItemQtys, setCustomItemQtys] = useState<Record<string, string>>({});
+  const [bankSalvageSource, setBankSalvageSource] = useState<'bank' | 'inventory' | 'overflow'>('bank');
+  const [bankSalvageFilter, setBankSalvageFilter] = useState<BulkActionFilter>({
+    categories: ['gear'],
+    tiers: ['poor', 'common', 'uncommon'],
+  });
+  const [confirmBankSalvageOpen, setConfirmBankSalvageOpen] = useState(false);
 
   const bankGold = saveState.account.currencies.gold ?? 0;
-  const expandCost = getBankExpandCost(saveState.sharedBank.maxSlots, 10);
-  const canAffordExpand = activeChar.carriedGold + bankGold >= expandCost;
+  const totalAvailableGold = activeChar.carriedGold + bankGold;
+  const maxInvSlots = getCharacterMaxInventorySlots(activeChar);
   const carriedCount = activeChar.inventory.length;
-  const isBagFull = carriedCount >= BASE_INVENTORY_SLOTS;
+  const isBagFull = carriedCount >= maxInvSlots;
   const parsedCustomGold = Math.max(0, Math.floor(Number(customGoldInput) || 0));
+
+  const effectiveBankSalvageSource: 'bank' | 'inventory' | 'overflow' =
+    bankSalvageSource === 'overflow' && saveState.overflowStash.length === 0
+      ? 'bank'
+      : bankSalvageSource;
+
+  const bankSalvagePreview = useMemo(() => {
+    const items =
+      effectiveBankSalvageSource === 'bank'
+        ? saveState.sharedBank.items
+        : effectiveBankSalvageSource === 'overflow'
+          ? saveState.overflowStash
+          : activeChar.inventory;
+    return previewBulkSalvage({
+      items,
+      source: effectiveBankSalvageSource,
+      maxSlots:
+        effectiveBankSalvageSource === 'bank'
+          ? saveState.sharedBank.maxSlots
+          : effectiveBankSalvageSource === 'overflow'
+            ? Number.MAX_SAFE_INTEGER
+            : maxInvSlots,
+      filter: bankSalvageFilter,
+      computeSalvage: computeSalvageOutputs,
+      computeXp: (itemDef, tier, quantity, reg) =>
+        resolveSalvageXpPreview({
+          itemDef,
+          tierId: tier,
+          quantity,
+          character: activeChar,
+          account: saveState.account,
+          registry: reg,
+        }).totalXp,
+      registry: contentRegistry,
+    });
+  }, [
+    effectiveBankSalvageSource,
+    saveState.sharedBank.items,
+    saveState.sharedBank.maxSlots,
+    saveState.overflowStash,
+    saveState.account,
+    activeChar,
+    maxInvSlots,
+    bankSalvageFilter,
+  ]);
+
+  const toggleBankSalvageCategory = (cat: BulkItemCategory) => {
+    setBankSalvageFilter((prev) => {
+      const has = prev.categories.includes(cat);
+      const next = has ? prev.categories.filter((c) => c !== cat) : [...prev.categories, cat];
+      return { ...prev, categories: next };
+    });
+  };
+
+  const toggleBankSalvageTier = (tier: ItemTierId) => {
+    setBankSalvageFilter((prev) => {
+      const has = prev.tiers.includes(tier);
+      const next = has ? prev.tiers.filter((t) => t !== tier) : [...prev.tiers, tier];
+      return { ...prev, tiers: next };
+    });
+  };
 
   const getCustomQtyFor = (instanceId: string, maxQty: number): number => {
     const raw = customItemQtys[instanceId];
@@ -1947,7 +2041,7 @@ export function BankAndShopView({
     const q = bankSearch.trim().toLowerCase();
     return saveState.sharedBank.items.filter((inst) => {
       const def = contentRegistry.items.get(inst.itemId);
-      if (!matchesBankTab(def, bankTab)) return false;
+      if (!matchesBankCategory(def, bankCategory)) return false;
       if (bankTierFilter !== 'all' && inst.tier !== bankTierFilter) return false;
       if (bankSetOnly && !def?.setId) return false;
       if (!q) return true;
@@ -1957,7 +2051,7 @@ export function BankAndShopView({
         : '';
       return name.includes(q) || inst.tier.includes(q) || setName.includes(q);
     });
-  }, [saveState.sharedBank.items, bankTab, bankSearch, bankTierFilter, bankSetOnly]);
+  }, [saveState.sharedBank.items, bankCategory, bankSearch, bankTierFilter, bankSetOnly]);
 
   const groupedBankItems = useMemo(() => {
     if (bankGroupMode === 'none') {
@@ -2014,27 +2108,34 @@ export function BankAndShopView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="bank-expand-controls">
             {onOpenShop && (
               <button
                 type="button"
                 data-testid="bank-go-to-shop-btn"
                 onClick={onOpenShop}
-                className="min-h-[38px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)] text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)] text-xs font-semibold flex items-center gap-1.5"
               >
                 <Store className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
                 Go to Shop
               </button>
             )}
-            <button
-              type="button"
-              disabled={!canAffordExpand}
-              onClick={() => sendIntent({ type: 'EXPAND_BANK_SLOTS', packSize: 10 })}
-              className="min-h-[38px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              +10 Slots ({expandCost}g)
-            </button>
+            {SLOT_EXPANSION_PACK_SIZES.map((packSize) => {
+              const cost = getBankExpandCost(saveState.sharedBank.maxSlots, packSize);
+              const canAfford = totalAvailableGold >= cost;
+              return (
+                <button
+                  key={packSize}
+                  type="button"
+                  data-testid={`expand-bank-${packSize}`}
+                  disabled={!canAfford}
+                  onClick={() => sendIntent({ type: 'EXPAND_BANK_SLOTS', packSize })}
+                  className="min-h-[36px] px-2.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold flex items-center gap-1 disabled:opacity-45"
+                >
+                  <Plus className="h-3 w-3" />+{packSize} ({formatCompactNumber(cost)}g)
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -2168,19 +2269,23 @@ export function BankAndShopView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex gap-1 p-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                {(['General', 'Materials', 'Gear'] as const).map((tab) => (
+              <div
+                data-testid="bank-category-tabs"
+                className="flex flex-wrap gap-1 p-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+              >
+                {BANK_CATEGORY_TABS.map((tab) => (
                   <button
-                    key={tab}
+                    key={tab.id}
                     type="button"
-                    onClick={() => setBankTab(tab)}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md ${
-                      bankTab === tab
+                    data-testid={`bank-cat-${tab.id}`}
+                    onClick={() => setBankCategory(tab.id)}
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md ${
+                      bankCategory === tab.id
                         ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                        : 'text-[var(--text-secondary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {tab}
+                    {tab.label}
                   </button>
                 ))}
               </div>
@@ -2327,7 +2432,7 @@ export function BankAndShopView({
                                       upgradeLevel: inst.upgradeLevel,
                                     },
                                   ],
-                                  BASE_INVENTORY_SLOTS,
+                                  maxInvSlots,
                                   contentRegistry
                                 )
                               }
@@ -2360,13 +2465,13 @@ export function BankAndShopView({
                                       upgradeLevel: inst.upgradeLevel,
                                     },
                                   ],
-                                  BASE_INVENTORY_SLOTS,
+                                  maxInvSlots,
                                   contentRegistry
                                 )
                               }
                               title={
                                 isBagFull
-                                  ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                                  ? `Inventory Full (${carriedCount}/${maxInvSlots})`
                                   : 'Withdraw 1'
                               }
                               onClick={() =>
@@ -2399,13 +2504,13 @@ export function BankAndShopView({
                                   upgradeLevel: inst.upgradeLevel,
                                 },
                               ],
-                              BASE_INVENTORY_SLOTS,
+                              maxInvSlots,
                               contentRegistry
                             )
                           }
                           title={
                             isBagFull
-                              ? `Inventory Full (${carriedCount}/${BASE_INVENTORY_SLOTS})`
+                              ? `Inventory Full (${carriedCount}/${maxInvSlots})`
                               : 'Withdraw all'
                           }
                           onClick={() =>
@@ -2445,9 +2550,9 @@ export function BankAndShopView({
                 {activeChar.name}&apos;s Carried Bag (At-Risk)
               </h3>
               <span
-                className={`text-[11px] font-mono-num px-2 py-0.5 rounded border ${getCarriedCapBadgeClass(carriedCount)}`}
+                className={`text-[11px] font-mono-num px-2 py-0.5 rounded border ${getCarriedCapBadgeClass(carriedCount, maxInvSlots)}`}
               >
-                {carriedCount} / {BASE_INVENTORY_SLOTS} Slots
+                {carriedCount} / {maxInvSlots} Slots
               </span>
             </div>
 
@@ -2641,6 +2746,238 @@ export function BankAndShopView({
           </div>
         )}
       </section>
+
+      {/* Bank Bulk Salvage Tooling (Restored in v1.0.3 with Explicit Source Selector, ZERO Vendor UI) */}
+      <section
+        data-testid="bank-bulk-salvage-panel"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Recycle className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-bold">Bulk Salvage</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Dismantle unlocked surplus items from Shared Bank or Carried Inventory into rarity-preserved materials &amp; Salvaging XP. Locked, equipped, and quest items remain protected.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="bank-salvage-source-bank"
+              onClick={() => setBankSalvageSource('bank')}
+              className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold ${
+                effectiveBankSalvageSource === 'bank'
+                  ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+              }`}
+            >
+              Shared Bank ({saveState.sharedBank.items.length})
+            </button>
+            <button
+              type="button"
+              data-testid="bank-salvage-source-inventory"
+              onClick={() => setBankSalvageSource('inventory')}
+              className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold ${
+                effectiveBankSalvageSource === 'inventory'
+                  ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+              }`}
+            >
+              Carried Inventory ({activeChar.inventory.length})
+            </button>
+            {saveState.overflowStash.length > 0 && (
+              <button
+                type="button"
+                data-testid="bank-salvage-source-overflow"
+                onClick={() => setBankSalvageSource('overflow')}
+                className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold ${
+                  effectiveBankSalvageSource === 'overflow'
+                    ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                }`}
+              >
+                Overflow ({saveState.overflowStash.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SALVAGE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setBankSalvageFilter(preset.filter)}
+              className="min-h-[28px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[var(--text-secondary)] font-semibold">Categories:</span>
+            {SALVAGE_CATEGORIES.map((cat) => {
+              const active = bankSalvageFilter.categories.includes(cat.id);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => toggleBankSalvageCategory(cat.id)}
+                  className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-semibold ${
+                    active
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[var(--text-secondary)] font-semibold">Rarities:</span>
+            {ALL_ITEM_TIERS.map((tier) => {
+              const active = bankSalvageFilter.tiers.includes(tier);
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => toggleBankSalvageTier(tier)}
+                  className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-semibold capitalize ${
+                    active
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {tier}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            <div className="font-mono-num">
+              Matched:{' '}
+              <strong className="text-[var(--text-primary)]">
+                {bankSalvagePreview.totalItemCount} items ({bankSalvagePreview.totalStackCount} stacks)
+              </strong>{' '}
+              · Est.{' '}
+              <strong className="text-emerald-300">
+                +{formatCompactNumber(bankSalvagePreview.totalXp)} Salvaging XP
+              </strong>
+              {bankSalvagePreview.skippedProtectedCount > 0 && (
+                <span className="text-[var(--text-secondary)]">
+                  {' '}
+                  · {bankSalvagePreview.skippedProtectedCount} protected skipped
+                </span>
+              )}
+            </div>
+            {bankSalvagePreview.returnedTotals.length > 0 && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                Returns:{' '}
+                {bankSalvagePreview.returnedTotals
+                  .slice(0, 6)
+                  .map(
+                    (ret) =>
+                      `${ret.quantity}× ${contentRegistry.strings.t(
+                        contentRegistry.items.get(ret.itemId)?.nameKey ?? ret.itemId
+                      )} (${ret.tier})`
+                  )
+                  .join(', ')}
+                {bankSalvagePreview.returnedTotals.length > 6
+                  ? ` +${bankSalvagePreview.returnedTotals.length - 6} more`
+                  : ''}
+              </div>
+            )}
+            {bankSalvagePreview.blockedByCapacity && (
+              <div className="text-[11px] text-amber-300 font-semibold">
+                Not enough storage slots to hold returned materials — free space or expand slots first.
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="bank-bulk-salvage-trigger-btn"
+            disabled={
+              bankSalvagePreview.totalItemCount === 0 || bankSalvagePreview.blockedByCapacity
+            }
+            onClick={() => setConfirmBankSalvageOpen(true)}
+            className="min-h-[36px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Recycle className="h-3.5 w-3.5" />
+            Bulk Salvage ({bankSalvagePreview.totalItemCount})
+          </button>
+        </div>
+      </section>
+
+      {confirmBankSalvageOpen && bankSalvagePreview.totalItemCount > 0 && (
+        <div
+          data-testid="bank-bulk-salvage-confirm-modal"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm p-4 flex items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Bank Bulk Salvage"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-2.5">
+              <Recycle className="h-5 w-5 text-[var(--accent-gold)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-bold">
+                  Confirm Bulk Salvage ({bankSalvagePreview.totalItemCount} Items)
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Dismantle{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {bankSalvagePreview.totalItemCount} unlocked items
+                  </strong>{' '}
+                  from{' '}
+                  {effectiveBankSalvageSource === 'bank'
+                    ? 'Shared Bank'
+                    : effectiveBankSalvageSource === 'overflow'
+                      ? 'Overflow Stash'
+                      : 'Carried Inventory'}{' '}
+                  for{' '}
+                  <strong className="text-emerald-300">
+                    +{formatCompactNumber(bankSalvagePreview.totalXp)} Salvaging XP
+                  </strong>
+                  ?
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmBankSalvageOpen(false)}
+                className="min-h-[36px] px-3.5 rounded-lg border border-[var(--border-hairline)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="bank-bulk-salvage-confirm-btn"
+                onClick={() => {
+                  sendIntent({
+                    type: 'BULK_SALVAGE',
+                    source: effectiveBankSalvageSource,
+                    filter: bankSalvageFilter,
+                  });
+                  setConfirmBankSalvageOpen(false);
+                }}
+                className="min-h-[36px] px-3.5 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+              >
+                Confirm Bulk Salvage
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2655,11 +2992,14 @@ export function InventoryBankHubView({
   onSubTabChange,
   onOpenShop,
   onOpenInCodex,
+  initialEquipmentTab,
 }: SharedProps & {
   subTab: InventorySubTab;
   onSubTabChange?: (next: InventorySubTab) => void;
+  initialEquipmentTab?: 'combat' | 'lifeskill';
 }) {
   const carriedCount = activeChar.inventory.length;
+  const maxInvSlots = getCharacterMaxInventorySlots(activeChar);
   const bankCount = saveState.sharedBank.items.length;
   const shopCount = contentRegistry.shops.all().length;
   const handleOpenShop = onOpenShop ?? (onSubTabChange ? () => onSubTabChange('shop') : undefined);
@@ -2674,8 +3014,8 @@ export function InventoryBankHubView({
               Inventory &amp; Equipment
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              12-slot gear, unified combat &amp; lifeskill loadouts, carried bag ({carriedCount}/
-              {BASE_INVENTORY_SLOTS}), and Heirloom Vault
+              Two-tab Combat &amp; Lifeskill loadouts, carried bag ({carriedCount}/
+              {maxInvSlots}), and Heirloom Vault
             </p>
           </div>
         </div>
@@ -2685,6 +3025,7 @@ export function InventoryBankHubView({
           sendIntent={sendIntent}
           onOpenShop={handleOpenShop}
           onOpenInCodex={onOpenInCodex}
+          initialEquipmentTab={initialEquipmentTab}
         />
       </div>
     );

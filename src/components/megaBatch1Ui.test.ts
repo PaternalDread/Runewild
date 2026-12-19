@@ -82,11 +82,21 @@ describe('Post-MVP Mega-Batch 1 — Dynamic UI Rendering (34 Skills, 12 Stations
     expect(dagHtml).toContain('Fletching');
     expect(dagHtml).toContain('Tailoring');
 
-    // 4. InventoryBankHubView shows dynamic Tool Belt slot count (17)
+    // 4. InventoryBankHubView shows dynamic Tool Belt slot count (25) inside Lifeskill Loadout tab (v1.0.3)
+    const lsChar = {
+      ...activeChar,
+      loadoutConfig: {
+        activeDomain: 'lifeskill' as const,
+        combatSlotItemIds: {},
+        lifeskillSlotItemIds: {},
+        toolSlotItemIds: {},
+        lastUpdatedTick: 0,
+      },
+    };
     const invHtml = renderToString(
       React.createElement(InventoryBankHubView, {
-        saveState: state,
-        activeChar,
+        saveState: { ...state, characters: { ...state.characters, [state.activeCharacterId]: lsChar } },
+        activeChar: lsChar,
         sendIntent: noop,
         subTab: 'bag',
         onSubTabChange: noop,

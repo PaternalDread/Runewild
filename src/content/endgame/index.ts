@@ -310,6 +310,10 @@ export interface EndgameVendorOfferDef {
     | { kind: 'item'; itemId: ContentId; tier: ItemTierId; quantity: number }
     | { kind: 'account_xp'; amount: number }
     | { kind: 'legacy_points'; amount: number };
+  /** Optional per-Rebirth purchase cap (resets on Rebirth). */
+  maxPurchasesPerRebirth?: number;
+  /** Optional percentage price escalation per purchase in the current Rebirth cycle. */
+  costEscalationPct?: number;
 }
 
 export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
@@ -318,7 +322,7 @@ export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
     name: 'Resonant Ley Core',
     description: 'Crystallized Resonance conduit required for Transcendent forging.',
     currencyId: 'resonance',
-    cost: 15,
+    cost: 35,
     minWorldTier: 1,
     reward: { kind: 'item', itemId: 'item_resonant_core', tier: 'epic', quantity: 1 },
   },
@@ -327,7 +331,7 @@ export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
     name: 'Ancient Relic Sigil',
     description: 'Recovered Seventh-Seal ward amplifying endgame crafting and gear.',
     currencyId: 'relic_shards',
-    cost: 12,
+    cost: 30,
     minWorldTier: 1,
     reward: { kind: 'item', itemId: 'item_relic_sigil', tier: 'artifact', quantity: 1 },
   },
@@ -336,26 +340,30 @@ export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
     name: 'Ley-Shatter Relic Blade',
     description: 'Artifact-tier weapon forged for high World Tiers and deep Infinite floors.',
     currencyId: 'relic_shards',
-    cost: 35,
+    cost: 90,
     minWorldTier: 2,
     reward: { kind: 'item', itemId: 'item_transcendent_edge', tier: 'artifact', quantity: 1 },
   },
   {
     id: 'offer_resonance_tome',
     name: 'Chronicle of the Anchor (+250 Account XP)',
-    description: 'Distilled Resonance study granting immediate Account Level progression.',
+    description: 'Distilled Resonance study granting immediate Account Level progression. Price escalates per purchase and resets on Rebirth.',
     currencyId: 'resonance',
-    cost: 20,
+    cost: 120,
     minWorldTier: 1,
+    maxPurchasesPerRebirth: 10,
+    costEscalationPct: 35,
     reward: { kind: 'account_xp', amount: 250 },
   },
   {
     id: 'offer_relic_legacy_cache',
     name: 'Ancestral Legacy Seal (+3 Legacy Points)',
-    description: 'Convert rare Relic Shards into permanent Legacy Points.',
+    description: 'Convert rare Relic Shards into permanent Legacy Points. Capped per Rebirth cycle with escalating cost.',
     currencyId: 'relic_shards',
-    cost: 40,
+    cost: 200,
     minWorldTier: 2,
+    maxPurchasesPerRebirth: 5,
+    costEscalationPct: 50,
     reward: { kind: 'legacy_points', amount: 3 },
   },
 ];

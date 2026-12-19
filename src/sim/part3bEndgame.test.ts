@@ -519,19 +519,19 @@ describe('Part 3B — Endgame & Meta Systems', () => {
     expect(blockBefore.canCraft).toBe(false);
     expect(blockBefore.missingCurrency).toBe(true);
 
-    // Unblocked when resonance >= 10
-    state.account.currencies.resonance = 30;
+    // Unblocked when resonance >= 10 (seed 150 for v1.0.3 rebalanced 120-cost offer_resonant_core)
+    state.account.currencies.resonance = 150;
     const blockAfter = getRecipeBlockingStatus(rec, ch, state.account, contentRegistry);
     expect(blockAfter.canCraft).toBe(true);
 
-    // Buy from Endgame Vendor with Resonance
+    // Buy from Endgame Vendor with Resonance (v1.0.3 base cost = 35)
     const vendorRes = dispatchIntent(
       state,
       { type: 'BUY_ENDGAME_VENDOR_ITEM', offerId: 'offer_resonant_core' },
       contentRegistry
     );
     expect(vendorRes.events.some((e) => e.type === 'ENDGAME_VENDOR_PURCHASED')).toBe(true);
-    expect(vendorRes.state.account.currencies.resonance).toBe(15);
+    expect(vendorRes.state.account.currencies.resonance).toBe(115);
     expect(
       vendorRes.state.characters[vendorRes.state.activeCharacterId].inventory.some(
         (i) => i.itemId === 'item_resonant_core'

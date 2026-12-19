@@ -172,7 +172,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     });
     expect(gruumSave.characters[gruumSave.activeCharacterId].unlockedPassiveSlotCount).toBe(0);
 
-    // 2. Lumen cannot equip heavy armor (Small Stature) & heals +25% more from food (Second Breakfast)
+    // 2. Lumen can equip heavy armor (v1.0.3 Item 15 removed armor-weight locks) & heals +25% more from food (Second Breakfast)
     const lumenSave = createInitialSaveState({
       seed: 3103,
       raceId: 'lumen',
@@ -187,8 +187,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
       lumen,
       contentRegistry
     );
-    expect(heavyCheck.canEquip).toBe(false);
-    expect(heavyCheck.reason).toContain('Small Stature');
+    expect(heavyCheck.canEquip).toBe(true);
 
     lumen.hp = 10;
     lumen.inventory.push({
@@ -319,7 +318,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     expect(bzkChar.classId).toBe('berserker');
     expect(bzkChar.equipment.off_hand).toBeNull();
 
-    // Respec to Druid -> metal iron cuirass safely unequipped and cannot re-equip
+    // Respec to Druid -> v1.0.3 Item 15 removed armor-weight/metal armor locks so cuirass remains equipped
     const afterDruid = dispatchIntent(
       afterBzk.state,
       { type: 'RESPEC_CLASS', classId: 'druid' },
@@ -327,7 +326,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     );
     const druidChar = afterDruid.state.characters[afterDruid.state.activeCharacterId];
     expect(druidChar.classId).toBe('druid');
-    expect(druidChar.equipment.chest).toBeNull();
+    expect(druidChar.equipment.chest?.itemId).toBe('item_iron_cuirass');
 
     const metalItem = contentRegistry.items.get('item_iron_cuirass')!;
     const druidMetalCheck = checkEquipEligibility(
@@ -336,7 +335,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
       druidChar,
       contentRegistry
     );
-    expect(druidMetalCheck.canEquip).toBe(false);
+    expect(druidMetalCheck.canEquip).toBe(true);
 
     // Select Class Lv 40 Subclass 2 on Druid
     const sSub = structuredClone(afterDruid.state);

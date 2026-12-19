@@ -70,7 +70,7 @@ import { contentRegistry } from './registry/contentRegistry';
 import { TICKS_PER_SECOND } from './sim/clock';
 import { advanceState, dispatchIntent } from './sim/engine';
 import { getLifeskillPartySummary } from './sim/lifeskillParty';
-import { BASE_INVENTORY_SLOTS } from './sim/inventoryRules';
+import { getCharacterMaxInventorySlots } from './sim/inventoryRules';
 import { exportSaveToString, importSaveFromString } from './sim/migrations';
 import {
   OFFLINE_MAX_TICKS,
@@ -488,15 +488,11 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const [showCharSwitcher, setShowCharSwitcher] = useState<boolean>(false);
   const [deleteTargetChar, setDeleteTargetChar] = useState<CharacterState | null>(null);
   const [onboardingReplayOpen, setOnboardingReplayOpen] = useState<boolean>(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(
-    () => initialBootRef.current!.bootNotice
-  );
 
   const pushNotification = useCallback(
     (text: string, tone: SidebarNotificationItem['tone'] = 'info') => {
-      setToastMessage(text);
       const id = `n_${notifSeqRef.current++}`;
-      setNotifications((prev) => [{ id, text, tone }, ...prev].slice(0, 8));
+      setNotifications((prev) => [{ id, text, tone }, ...prev].slice(0, 12));
     },
     []
   );
@@ -603,12 +599,6 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     };
   }, [ambientContext, settings.audioEnabled, settings.masterVolume, settings.musicVolume]);
 
-  // Auto-dismiss transient toast notifications
-  useEffect(() => {
-    if (!toastMessage) return;
-    const t = window.setTimeout(() => setToastMessage(null), 4400);
-    return () => window.clearTimeout(t);
-  }, [toastMessage]);
 
   const persistNow = useCallback((stateToPersist: SaveState) => {
     if (typeof window === 'undefined') return;
@@ -733,7 +723,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
           );
         } else if (ev.type === 'BULK_SALVAGED' && ev.itemCount > 0) {
           pushNotification(
-            `Salvaged ${formatCompactNumber(ev.itemCount)} items (+${formatCompactNumber(ev.xpGained)} Smithing XP).`,
+            `Salvaged ${formatCompactNumber(ev.itemCount)} items (+${formatCompactNumber(ev.xpGained)} Salvaging XP).`,
             'success'
           );
         } else if (
@@ -942,8 +932,8 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     setSaveState(fresh);
     setEventLog([]);
     persistNow(fresh);
-    setToastMessage('Simulation reset to clean deterministic seed.');
-  }, [persistNow]);
+    pushNotification('Simulation reset to clean deterministic seed.', 'info');
+  }, [persistNow, pushNotification]);
 
   const handleNewSave = useCallback(() => {
     const fresh = createInitialSaveState({ seed: Date.now() & 0x7fffffff });
@@ -953,28 +943,28 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     persistNow(fresh);
     setOverflowRoute(null);
     setActiveTab('skills');
-    setToastMessage('Started a new save — create your first character.');
-  }, [persistNow]);
+    pushNotification('Started a new save — create your first character.', 'info');
+  }, [persistNow, pushNotification]);
 
   const handleExportSave = useCallback(() => {
     const str = exportSaveToString(saveStateRef.current);
-    setToastMessage('Exported RW1 save string.');
+    pushNotification('Exported RW1 save string.', 'success');
     return str;
-  }, []);
+  }, [pushNotification]);
 
   const handleImportSave = useCallback(
     (payload: string) => {
       const parsed = importSaveFromString(payload, contentRegistry);
       if (!parsed.ok || !parsed.state) {
-        setToastMessage(`Import failed: ${parsed.error ?? 'Invalid save payload'}`);
+        pushNotification(`Import failed: ${parsed.error ?? 'Invalid save payload'}`, 'warn');
         return;
       }
       saveStateRef.current = parsed.state;
       setSaveState(parsed.state);
       persistNow(parsed.state);
-      setToastMessage('Imported save successfully.');
+      pushNotification('Imported save successfully.', 'success');
     },
-    [persistNow]
+    [persistNow, pushNotification]
   );
 
   const handleCompleteOnboarding = useCallback(() => {
@@ -1162,21 +1152,21 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
             saveStateRef.current = retry.saveState;
             setSaveState(retry.saveState);
             setOfflineSummary(retry.offlineSummary);
-            setToastMessage(retry.bootNotice);
+            if (retry.bootNotice) pushNotification(retry.bootNotice, 'info');
           }
         }}
         onRecoveredState={(recovered) => {
           saveStateRef.current = recovered;
           setSaveState(recovered);
           setCorruptedSaveError(null);
-          setToastMessage('Recovered save from backup slot.');
+          pushNotification('Recovered save from backup slot.', 'success');
         }}
         onStartFresh={() => {
           const fresh = createInitialSaveState({ seed: Date.now() & 0x7fffffff });
           saveStateRef.current = fresh;
           setSaveState(fresh);
           setCorruptedSaveError(null);
-          setToastMessage('Reset to a fresh Runewild save.');
+          pushNotification('Reset to a fresh Runewild save.', 'info');
         }}
       />
     );
@@ -1567,6 +1557,56 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 </div>
               );
             })()}
+
+            {/* Docked Compact Activity Feed directly beneath Active Skill display (zero top layout shift) */}
+            <div
+              data-testid="sidebar-notification-dock"
+              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 space-y-1.5"
+            >
+              <div
+                data-testid="sidebar-activity-feed"
+                className="space-y-1.5"
+              >
+                <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1">
+                    <Bell className="h-3 w-3 text-[var(--accent-gold)]" />
+                    Activity Feed ({notifications.length})
+                  </span>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-activity-feed-clear-btn"
+                      onClick={() => setNotifications([])}
+                      className="text-[10px] text-[var(--accent-gold)] hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {notifications.length === 0 ? (
+                  <div className="text-[10px] text-[var(--text-secondary)] italic px-0.5">
+                    No recent activity.
+                  </div>
+                ) : (
+                  <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                    {notifications.slice(0, 6).map((item) => (
+                      <div
+                        key={item.id}
+                        className={`rounded-lg border px-2 py-1 text-[10px] leading-snug ${
+                          item.tone === 'warn'
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                            : item.tone === 'success'
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {item.text}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* 4-Group Sidebar Navigation (Settings lives in Header Cog beside Theme Toggle) */}
@@ -1611,50 +1651,6 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
               </div>
             ))}
           </nav>
-
-          {/* Unified Sidebar Notification & Tooltip Dock */}
-          <div
-            data-testid="sidebar-notification-dock"
-            className="px-3 pb-3 border-t border-[var(--border-hairline)] pt-2.5 space-y-1.5"
-          >
-            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-              <span className="inline-flex items-center gap-1">
-                <Bell className="h-3 w-3 text-[var(--accent-gold)]" />
-                Activity Feed ({notifications.length})
-              </span>
-              {notifications.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setNotifications([])}
-                  className="text-[10px] text-[var(--accent-gold)] hover:underline"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-            {notifications.length === 0 ? (
-              <div className="text-[10px] text-[var(--text-secondary)] italic px-1">
-                No recent alerts.
-              </div>
-            ) : (
-              <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
-                {notifications.slice(0, 5).map((item) => (
-                  <div
-                    key={item.id}
-                    className={`rounded-lg border px-2 py-1 text-[10px] leading-snug ${
-                      item.tone === 'warn'
-                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                        : item.tone === 'success'
-                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {item.text}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
 
           {/* Desktop Footer Controls & Shortcut Legend */}
           <div className="mt-auto p-3 border-t border-[var(--border-hairline)] space-y-2">
@@ -1921,25 +1917,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 />
               )}
 
-            {/* Transient Toast Notification */}
-            {toastMessage && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="rounded-xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] px-4 py-2.5 text-xs flex items-center justify-between gap-3"
-              >
-                <span>{toastMessage}</span>
-                <button
-                  type="button"
-                  onClick={() => setToastMessage(null)}
-                  className="text-[var(--accent-gold)] font-semibold shrink-0"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {/* Active Route Content */}
+            {/* Active Route Content (v1.0.3: zero top layout-shifting notification banner — all alerts dock in left sidebar Activity Feed) */}
             {overflowRoute ? (
               <OverflowScreenRenderer
                 route={overflowRoute}
@@ -1953,7 +1931,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 saveMeta={saveMeta}
                 onManualSave={() => {
                   persistNow(saveStateRef.current);
-                  setToastMessage('Progress saved locally.');
+                  pushNotification('Progress saved locally.', 'success');
                 }}
                 onExportSave={handleExportSave}
                 onImportSave={handleImportSave}
@@ -2224,8 +2202,9 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                     Legacy Inventory Compacted into Overflow Stash
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    Carried bags hold {BASE_INVENTORY_SLOTS} slots. {saveState.overflowStash.length}{' '}
-                    overflow stack(s) are safely preserved here until you claim or tidy them.
+                    Carried bags hold {getCharacterMaxInventorySlots(activeChar)} slots.{' '}
+                    {saveState.overflowStash.length} overflow stack(s) are safely preserved here
+                    until you claim or tidy them.
                   </p>
                 </div>
               </div>

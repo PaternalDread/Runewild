@@ -1014,6 +1014,7 @@ export interface ActionSnapshot {
   maxInputTierRank?: number;
   mechanicType?: SkillMechanicType;
   mechanicParams?: SkillMechanicParams;
+  targetTier?: ItemTierId;
 }
 
 export interface ActiveTaskState {
@@ -1031,6 +1032,7 @@ export interface ActiveTaskState {
   mirroredFromPartyId?: string;
   mirroredLeaderTargetId?: ContentId;
   mirroredFallback?: boolean;
+  targetTier?: ItemTierId;
 }
 
 export type QueueStopCondition =
@@ -1342,8 +1344,12 @@ export interface CharacterState {
   slottedAbilityIds: (ContentId | null)[];
   combatAutoCastMode?: CombatAutoCastMode;
   equipment: Record<string, ItemInstance | null>;
+  combatEquipment?: Record<string, ItemInstance | null>;
+  lifeskillEquipment?: Record<string, ItemInstance | null>;
   toolBelt: Record<string, ItemInstance | null>;
   inventory: ItemInstance[];
+  maxInventorySlots?: number;
+  inventoryUpgradesPurchased?: number;
   carriedGold: number;
   currentRegionId: ContentId;
   activeTask: ActiveTaskState;
@@ -1386,6 +1392,7 @@ export interface AccountState {
   };
   paragonUnlocked?: boolean;
   bankUpgradesPurchased?: number;
+  endgameVendorPurchasesPerRebirth?: Record<ContentId, number>;
   stationTiers?: Record<ContentId, number>;
   affixRerollCounts?: Record<string, number>;
   heirloomSlots?: ItemInstance[];
@@ -1663,6 +1670,17 @@ export type SimEvent =
       type: 'BANK_SLOTS_EXPANDED';
       newMaxSlots: number;
       goldSpent: number;
+    }
+  | {
+      type: 'INVENTORY_SLOTS_EXPANDED';
+      characterId: string;
+      newMaxSlots: number;
+      goldSpent: number;
+    }
+  | {
+      type: 'ACTIVE_LOADOUT_CHANGED';
+      characterId: string;
+      activeDomain: 'combat' | 'lifeskill';
     }
   | {
       type: 'BANK_GOLD_MOVED';
@@ -2042,6 +2060,7 @@ export type GameIntent =
   | {
       type: 'START_CRAFTING_RECIPE';
       recipeId: ContentId;
+      targetTier?: ItemTierId;
     }
   | {
       type: 'STOP_ACTIVE_TASK';
@@ -2101,11 +2120,14 @@ export type GameIntent =
   | {
       type: 'EQUIP_ITEM';
       instanceId: string;
+      targetDomain?: 'combat' | 'lifeskill';
+      targetSlotOverride?: EquipSlotId;
     }
   | {
       type: 'UNEQUIP_SLOT';
       slot: string;
       isToolSlot?: boolean;
+      targetDomain?: 'combat' | 'lifeskill';
     }
   | {
       type: 'REPAIR_EQUIPPED_ITEM';
@@ -2150,6 +2172,14 @@ export type GameIntent =
   | {
       type: 'EXPAND_BANK_SLOTS';
       packSize?: number;
+    }
+  | {
+      type: 'EXPAND_CARRIED_INVENTORY';
+      packSize?: number;
+    }
+  | {
+      type: 'SET_ACTIVE_LOADOUT';
+      domain: 'combat' | 'lifeskill';
     }
   | {
       type: 'DEPOSIT_GOLD';
@@ -2516,6 +2546,7 @@ export type GameIntent =
   | {
       type: 'AUTO_EQUIP_LOADOUT';
       loadout: LoadoutKind;
+      activate?: boolean;
     }
   | {
       type: 'REROLL_ITEM_AFFIXES';

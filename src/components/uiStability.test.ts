@@ -129,8 +129,9 @@ describe('UI Stability & React Update-Depth Hotfix Regression', () => {
       })
     );
     expect(invHtml.replace(/<!-- -->/g, '')).toContain('/ 40 Slots');
-    expect(invHtml).toContain('data-testid="unified-loadout-menu"');
-    expect(invHtml).toContain('Auto-Equip All');
+    expect(invHtml).toContain('data-testid="equipment-tab-combat"');
+    expect(invHtml).toContain('data-testid="equipment-tab-lifeskill"');
+    expect(invHtml).toContain('data-testid="equipment-set-active-btn"');
 
     const bankHtml = renderToString(
       React.createElement(BankAndShopView, {

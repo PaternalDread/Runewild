@@ -130,24 +130,41 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
       contentRegistry
     ).state;
 
-    const activeChar = state.characters[state.activeCharacterId];
-    const html = renderToStaticMarkup(
+    // Combat tab (currently active from 2H weapon spawn): 12-slot Combat paperdoll + 2H Occupied
+    const activeCharCombat = state.characters[state.activeCharacterId];
+    const combatHtml = renderToStaticMarkup(
       createElement(InventoryGearView, {
         saveState: state,
-        activeChar,
+        activeChar: activeCharCombat,
         sendIntent: () => {},
       })
     );
+    expect(combatHtml).toContain('data-testid="equipment-tab-combat"');
+    expect(combatHtml).toContain('data-testid="equipment-tab-lifeskill"');
+    expect(combatHtml).toContain('2H Occupied');
+    expect(combatHtml).toContain('Active Set Bonuses');
+    expect(combatHtml).toContain('Earring 1');
+    expect(combatHtml).toContain('Earring 2');
+    expect(combatHtml).toContain('Necklace');
+    expect(combatHtml).toContain('Belt');
+    expect(combatHtml).not.toContain('Dedicated Tool Slot (1)');
 
-    expect(html).toContain('Equipment Paperdoll (12 Slots)');
-    expect(html).toContain('2H Occupied');
-    expect(html).toContain('Active Set Bonuses');
-    expect(html).toContain('Tool Belt Master');
-    expect(html).toContain('Earring 1');
-    expect(html).toContain('Earring 2');
-    expect(html).toContain('Necklace');
-    expect(html).toContain('Belt');
-    expect(html).not.toContain('Dedicated Tool Slot (1)');
+    // Lifeskill tab (activate Lifeskill loadout): Unified Pathfinder 10pc + Tool Belt Master
+    state = dispatchIntent(
+      state,
+      { type: 'SET_ACTIVE_LOADOUT', domain: 'lifeskill' },
+      contentRegistry
+    ).state;
+    const activeCharLs = state.characters[state.activeCharacterId];
+    const lsHtml = renderToStaticMarkup(
+      createElement(InventoryGearView, {
+        saveState: state,
+        activeChar: activeCharLs,
+        sendIntent: () => {},
+      })
+    );
+    expect(lsHtml).toContain('Tool Belt Master');
+    expect(lsHtml).not.toContain('Dedicated Tool Slot (1)');
 
     expect(errSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
@@ -226,7 +243,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         onPatchSettings: () => {},
       })
     );
-    expect(updatesHtml).toContain('v1.0.2');
+    expect(updatesHtml).toContain('v1.0.3');
     expect(updatesHtml).toContain('Web / PWA');
     expect(updatesHtml).toContain('https://github.com/paternaldread/runewild/releases');
     expect(updatesHtml).toContain('Check for Updates');
@@ -240,15 +257,15 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         readSlot: () => null,
         writeSlot: () => true,
         deleteSlot: () => true,
-        getAppVersion: async () => '1.0.2',
+        getAppVersion: async () => '1.0.3',
         getUpdateStatus: async () => ({
           state: 'idle',
-          currentVersion: '1.0.2',
+          currentVersion: '1.0.3',
           message: 'Ready',
         }),
         checkForUpdates: async () => ({
           state: 'up_to_date',
-          currentVersion: '1.0.2',
+          currentVersion: '1.0.3',
           message: 'Up to date',
         }),
         installUpdate: async () => true,

@@ -29,7 +29,7 @@ import {
 import {
   RARITY_RULES,
   computeAffixRerollCost,
-  computeBankUpgradeCost,
+  computeTieredSlotExpansionCost,
   getCanonicalRarityForItem,
   getDungeonDifficultyDef,
   getFixedPriceForItem,
@@ -39,12 +39,14 @@ import {
   AUTO_EQUIP_AUTOMATION_ID,
   AUTO_EQUIP_UNLOCK_REQUIREMENTS,
   BASE_INVENTORY_SLOTS,
+  MAX_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   allocateInstanceId,
   canFitItemsInContainer,
   canUnlockAutoEquipAutomation,
   compactStacksInPlace,
   compareCandidateTieBreak,
+  getCharacterMaxInventorySlots,
   isItemProtectedFromBulk,
   isToolTypeLockedByActiveOrPassive,
   previewBulkSalvage,
@@ -287,24 +289,8 @@ export function checkEquipEligibility(
     }
   }
 
-  const isShieldOrWeapon =
-    itemDef.weaponClass === 'shield' ||
-    itemDef.equipSlot === 'main_hand' ||
-    itemDef.equipSlot === 'off_hand';
-
-  // Racial armor restrictions (e.g., Lumen Small Stature cannot equip Heavy Armor — never applies to shields/weapons)
-  if (
-    !isShieldOrWeapon &&
-    itemDef.armorWeight === 'heavy' &&
-    getRacialRuleValue(character, 'small_stature', 'disallowHeavyArmor', registry) > 0
-  ) {
-    return {
-      canEquip: false,
-      reason: 'Lumen Small Stature cannot equip heavy armor.',
-    };
-  }
-
-  // Evaluate ClassDef weapon/armor rules automatically
+  // Evaluate ClassDef weapon/shield rules automatically
+  // v1.0.3: Armor-weight (Light/Medium/Heavy) and metal-material equip restrictions are removed across all classes & races.
   const classDef = registry.classes.get(character.classId);
   if (classDef) {
     if (
@@ -324,30 +310,6 @@ export function checkEquipEligibility(
         return {
           canEquip: false,
           reason: `${character.classId} cannot wield ${itemDef.weaponClass}.`,
-        };
-      }
-    }
-    if (
-      !isShieldOrWeapon &&
-      itemDef.armorWeight &&
-      !classDef.allowedArmorWeights.includes(itemDef.armorWeight)
-    ) {
-      return {
-        canEquip: false,
-        reason: `${character.classId} cannot wear ${itemDef.armorWeight} armor.`,
-      };
-    }
-    if (
-      classDef.disallowMetalArmor &&
-      itemDef.equipSlot &&
-      itemDef.equipSlot !== 'main_hand' &&
-      itemDef.equipSlot !== 'off_hand'
-    ) {
-      const mat = itemDef.materialId ? registry.materials.get(itemDef.materialId) : undefined;
-      if (mat?.ladder === 'metal') {
-        return {
-          canEquip: false,
-          reason: `${character.classId} cannot wear metal armor.`,
         };
       }
     }
@@ -516,6 +478,139 @@ export function syncCharacterMaxHp(
   }
 }
 
+export function getCharacterActiveLoadoutDomain(
+  character: CharacterState
+): 'combat' | 'lifeskill' {
+  return character.loadoutConfig?.activeDomain === 'lifeskill' ? 'lifeskill' : 'combat';
+}
+
+export function ensureCharacterLoadoutMapsInPlace(
+  character: CharacterState
+): {
+  activeDomain: 'combat' | 'lifeskill';
+  combatMap: Record<string, ItemInstance | null>;
+  lifeskillMap: Record<string, ItemInstance | null>;
+} {
+  const activeDomain = getCharacterActiveLoadoutDomain(character);
+  if (!character.combatEquipment) {
+    character.combatEquipment = activeDomain === 'combat' ? { ...character.equipment } : {};
+  }
+  if (!character.lifeskillEquipment) {
+    character.lifeskillEquipment = activeDomain === 'lifeskill' ? { ...character.equipment } : {};
+  }
+  if (activeDomain === 'combat') {
+    character.combatEquipment = { ...character.equipment };
+  } else {
+    character.lifeskillEquipment = { ...character.equipment };
+  }
+  return {
+    activeDomain,
+    combatMap: character.combatEquipment,
+    lifeskillMap: character.lifeskillEquipment,
+  };
+}
+
+export function getEquipmentMapForDomain(
+  character: CharacterState,
+  domain: 'combat' | 'lifeskill'
+): Record<string, ItemInstance | null> {
+  const activeDomain = getCharacterActiveLoadoutDomain(character);
+  if (domain === activeDomain) {
+    return character.equipment;
+  }
+  if (domain === 'combat') {
+    if (!character.combatEquipment) character.combatEquipment = {};
+    return character.combatEquipment;
+  }
+  if (!character.lifeskillEquipment) character.lifeskillEquipment = {};
+  return character.lifeskillEquipment;
+}
+
+export function syncActiveEquipmentToDomainMirrorInPlace(character: CharacterState): void {
+  const activeDomain = getCharacterActiveLoadoutDomain(character);
+  if (activeDomain === 'combat') {
+    character.combatEquipment = { ...character.equipment };
+  } else {
+    character.lifeskillEquipment = { ...character.equipment };
+  }
+}
+
+export function setActiveLoadoutOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  domain: 'combat' | 'lifeskill';
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, domain, registry, events } = params;
+  if (isMidRunGearSwapLocked(character)) {
+    events.push({
+      type: 'INVENTORY_FULL_BLOCKED',
+      action: 'SET_ACTIVE_LOADOUT',
+      reason: 'Gear swap blocked: Abyssal dungeon mid-run swap lock is active.',
+    });
+    return false;
+  }
+
+  const prevDomain = getCharacterActiveLoadoutDomain(character);
+  if (!character.combatEquipment) {
+    character.combatEquipment = prevDomain === 'combat' ? { ...character.equipment } : {};
+  }
+  if (!character.lifeskillEquipment) {
+    character.lifeskillEquipment = prevDomain === 'lifeskill' ? { ...character.equipment } : {};
+  }
+
+  // Persist current active equipment into its domain mirror
+  if (prevDomain === 'combat') {
+    character.combatEquipment = { ...character.equipment };
+  } else {
+    character.lifeskillEquipment = { ...character.equipment };
+  }
+
+  // Swap target domain map into active character.equipment
+  const targetMap = domain === 'combat' ? character.combatEquipment : character.lifeskillEquipment;
+  const nextEquipment: Record<string, ItemInstance | null> = {};
+  for (const slot of EQUIP_SLOTS) {
+    const inst = targetMap[slot];
+    if (inst) {
+      nextEquipment[slot] = inst;
+    }
+  }
+  character.equipment = nextEquipment;
+  if (domain === 'combat') {
+    character.combatEquipment = { ...character.equipment };
+  } else {
+    character.lifeskillEquipment = { ...character.equipment };
+  }
+
+  const combatSlotItemIds: Record<string, string | null> = {};
+  const lifeskillSlotItemIds: Record<string, string | null> = {};
+  const toolSlotItemIds: Record<string, string | null> = {};
+  for (const slot of EQUIP_SLOTS) {
+    combatSlotItemIds[slot] = character.combatEquipment[slot]?.itemId ?? null;
+    lifeskillSlotItemIds[slot] = character.lifeskillEquipment[slot]?.itemId ?? null;
+  }
+  for (const t of TOOL_BELT_SLOTS) {
+    toolSlotItemIds[t] = character.toolBelt[t]?.itemId ?? null;
+  }
+  character.loadoutConfig = {
+    activeDomain: domain,
+    combatSlotItemIds,
+    lifeskillSlotItemIds,
+    toolSlotItemIds,
+    lastUpdatedTick: state.totalTicks,
+  };
+
+  syncCharacterMaxHp(character, registry);
+
+  events.push({
+    type: 'ACTIVE_LOADOUT_CHANGED',
+    characterId: character.id,
+    activeDomain: domain,
+  });
+  return true;
+}
+
 export function equipItemOnDraft(params: {
   instanceId: string;
   character: CharacterState;
@@ -523,8 +618,9 @@ export function equipItemOnDraft(params: {
   registry: ContentRegistry;
   events: SimEvent[];
   targetSlotOverride?: EquipSlotId;
+  targetDomain?: 'combat' | 'lifeskill';
 }): boolean {
-  const { instanceId, character, account, registry, events, targetSlotOverride } = params;
+  const { instanceId, character, account, registry, events, targetSlotOverride, targetDomain } = params;
   if (
     character.combatState?.dungeonRun &&
     !getDungeonDifficultyDef(character.combatState.dungeonRun.difficulty).allowMidRunGearSwap
@@ -541,25 +637,51 @@ export function equipItemOnDraft(params: {
   const eligibility = checkEquipEligibility(itemDef, inst, character, registry);
   if (!eligibility.canEquip) return false;
 
+  const activeDomain = getCharacterActiveLoadoutDomain(character);
+  const itemDomain = getItemEquipDomain(itemDef, registry);
+  // Strict domain isolation: when targetDomain is explicitly specified, cross-domain equip is rejected.
+  // When omitted (e.g. equipping from Carried Inventory), route to the item's matching domain tab.
+  let resolvedDomain: 'combat' | 'lifeskill';
+  if (targetDomain) {
+    if (itemDomain !== 'universal' && itemDomain !== targetDomain) {
+      return false;
+    }
+    resolvedDomain = targetDomain;
+  } else if (itemDomain === 'lifeskill') {
+    resolvedDomain = 'lifeskill';
+  } else if (itemDomain === 'combat') {
+    resolvedDomain = 'combat';
+  } else {
+    resolvedDomain = activeDomain;
+  }
+
+  ensureCharacterLoadoutMapsInPlace(character);
+  const isEditingActiveDomain = resolvedDomain === activeDomain;
+  const targetEquipMap = isEditingActiveDomain
+    ? character.equipment
+    : resolvedDomain === 'combat'
+      ? character.combatEquipment!
+      : character.lifeskillEquipment!;
+
   let slot: EquipSlotId;
   if (targetSlotOverride && itemMatchesEquipSlot(itemDef, targetSlotOverride)) {
     slot = targetSlotOverride;
   } else if (itemDef.equipSlot) {
     slot = itemDef.equipSlot;
-    if (slot === 'ring_1' && character.equipment.ring_1 && !character.equipment.ring_2) {
+    if (slot === 'ring_1' && targetEquipMap.ring_1 && !targetEquipMap.ring_2) {
       slot = 'ring_2';
-    } else if (slot === 'ring_2' && character.equipment.ring_2 && !character.equipment.ring_1) {
+    } else if (slot === 'ring_2' && targetEquipMap.ring_2 && !targetEquipMap.ring_1) {
       slot = 'ring_1';
     } else if (
       slot === 'earring_1' &&
-      character.equipment.earring_1 &&
-      !character.equipment.earring_2
+      targetEquipMap.earring_1 &&
+      !targetEquipMap.earring_2
     ) {
       slot = 'earring_2';
     } else if (
       slot === 'earring_2' &&
-      character.equipment.earring_2 &&
-      !character.equipment.earring_1
+      targetEquipMap.earring_2 &&
+      !targetEquipMap.earring_1
     ) {
       slot = 'earring_1';
     }
@@ -567,17 +689,18 @@ export function equipItemOnDraft(params: {
     return false;
   }
 
-  const prevEquipped = character.equipment[slot];
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  const prevEquipped = targetEquipMap[slot];
   const willFreeSlot = inst.quantity <= 1;
 
   // Handle Two-Handed weapon <-> Off-Hand mutual exclusion
   const extraToUnequip: { slot: EquipSlotId; inst: ItemInstance }[] = [];
-  if (slot === 'main_hand' && itemDef.isTwoHanded && character.equipment.off_hand) {
-    extraToUnequip.push({ slot: 'off_hand', inst: character.equipment.off_hand });
-  } else if (slot === 'off_hand' && character.equipment.main_hand) {
-    const mainDef = registry.items.get(character.equipment.main_hand.itemId);
+  if (slot === 'main_hand' && itemDef.isTwoHanded && targetEquipMap.off_hand) {
+    extraToUnequip.push({ slot: 'off_hand', inst: targetEquipMap.off_hand });
+  } else if (slot === 'off_hand' && targetEquipMap.main_hand) {
+    const mainDef = registry.items.get(targetEquipMap.main_hand.itemId);
     if (mainDef?.isTwoHanded) {
-      extraToUnequip.push({ slot: 'main_hand', inst: character.equipment.main_hand });
+      extraToUnequip.push({ slot: 'main_hand', inst: targetEquipMap.main_hand });
     }
   }
 
@@ -591,7 +714,10 @@ export function equipItemOnDraft(params: {
     enchantmentIds: x.enchantmentIds,
     uniqueEffectId: x.uniqueEffectId,
     upgradeLevel: x.upgradeLevel,
+    affixes: x.affixes,
+    affixRerollCount: x.affixRerollCount,
     locked: x.locked,
+    equipDomain: x.equipDomain,
   });
   if (prevEquipped) returnedSpecs.push(toSpec(prevEquipped));
   for (const ex of extraToUnequip) returnedSpecs.push(toSpec(ex.inst));
@@ -602,11 +728,11 @@ export function equipItemOnDraft(params: {
     const effectiveInventory = willFreeSlot
       ? character.inventory.filter((_, i) => i !== idx)
       : character.inventory;
-    if (!canFitItemsInContainer(effectiveInventory, returnedSpecs, BASE_INVENTORY_SLOTS, registry)) {
+    if (!canFitItemsInContainer(effectiveInventory, returnedSpecs, maxInvSlots, registry)) {
       events.push({
         type: 'INVENTORY_FULL_BLOCKED',
         action: 'EQUIP_ITEM',
-        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+        reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
       });
       return false;
     }
@@ -619,7 +745,7 @@ export function equipItemOnDraft(params: {
   }
 
   for (const ex of extraToUnequip) {
-    character.equipment[ex.slot] = null;
+    targetEquipMap[ex.slot] = null;
     events.push({
       type: 'ITEM_UNEQUIPPED',
       slot: ex.slot,
@@ -631,7 +757,7 @@ export function equipItemOnDraft(params: {
     addItemToContainerWithCap({
       items: character.inventory,
       spec,
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account,
       idPrefix: 'inst',
       registry,
@@ -647,6 +773,7 @@ export function equipItemOnDraft(params: {
 
   const equippedInst: ItemInstance = {
     ...inst,
+    equipDomain: itemDomain,
     instanceId: willFreeSlot
       ? inst.instanceId
       : allocateInstanceId(account, `inst_${inst.itemId}_${inst.tier}`, character.inventory),
@@ -654,8 +781,11 @@ export function equipItemOnDraft(params: {
     maxDurability: maxDur,
     durability: inst.durability ?? maxDur,
   };
-  character.equipment[slot] = equippedInst;
-  syncCharacterMaxHp(character, registry);
+  targetEquipMap[slot] = equippedInst;
+  if (isEditingActiveDomain) {
+    syncActiveEquipmentToDomainMirrorInPlace(character);
+    syncCharacterMaxHp(character, registry);
+  }
 
   events.push({
     type: 'ITEM_EQUIPPED',
@@ -673,9 +803,11 @@ export function unequipSlotOnDraft(params: {
   account: AccountState;
   registry?: ContentRegistry;
   events: SimEvent[];
+  targetDomain?: 'combat' | 'lifeskill';
 }): boolean {
-  const { slot, isToolSlot, character, account, events } = params;
+  const { slot, isToolSlot, character, account, events, targetDomain } = params;
   const registry = params.registry ?? contentRegistry;
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
   if (
     !isToolSlot &&
     character.combatState?.dungeonRun &&
@@ -699,12 +831,13 @@ export function unequipSlotOnDraft(params: {
       uniqueEffectId: existingTool.uniqueEffectId,
       upgradeLevel: existingTool.upgradeLevel,
       locked: existingTool.locked,
+      equipDomain: existingTool.equipDomain ?? 'lifeskill',
     };
-    if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+    if (!canFitItemsInContainer(character.inventory, [spec], maxInvSlots, registry)) {
       events.push({
         type: 'INVENTORY_FULL_BLOCKED',
         action: 'UNEQUIP_SLOT',
-        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+        reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
       });
       return false;
     }
@@ -712,7 +845,7 @@ export function unequipSlotOnDraft(params: {
     addItemToContainerWithCap({
       items: character.inventory,
       spec,
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account,
       idPrefix: 'inst',
       registry,
@@ -725,7 +858,17 @@ export function unequipSlotOnDraft(params: {
     return true;
   }
 
-  const existing = character.equipment[slot];
+  ensureCharacterLoadoutMapsInPlace(character);
+  const activeDomain = getCharacterActiveLoadoutDomain(character);
+  const resolvedDomain = targetDomain ?? activeDomain;
+  const isEditingActiveDomain = resolvedDomain === activeDomain;
+  const targetEquipMap = isEditingActiveDomain
+    ? character.equipment
+    : resolvedDomain === 'combat'
+      ? character.combatEquipment!
+      : character.lifeskillEquipment!;
+
+  const existing = targetEquipMap[slot];
   if (!existing) return false;
   const spec: IncomingItemSpec = {
     itemId: existing.itemId,
@@ -736,26 +879,32 @@ export function unequipSlotOnDraft(params: {
     enchantmentIds: existing.enchantmentIds,
     uniqueEffectId: existing.uniqueEffectId,
     upgradeLevel: existing.upgradeLevel,
+    affixes: existing.affixes,
+    affixRerollCount: existing.affixRerollCount,
     locked: existing.locked,
+    equipDomain: existing.equipDomain,
   };
-  if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+  if (!canFitItemsInContainer(character.inventory, [spec], maxInvSlots, registry)) {
     events.push({
       type: 'INVENTORY_FULL_BLOCKED',
       action: 'UNEQUIP_SLOT',
-      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
-  character.equipment[slot] = null;
+  targetEquipMap[slot] = null;
   addItemToContainerWithCap({
     items: character.inventory,
     spec,
-    maxSlots: BASE_INVENTORY_SLOTS,
+    maxSlots: maxInvSlots,
     account,
     idPrefix: 'inst',
     registry,
   });
-  syncCharacterMaxHp(character, registry);
+  if (isEditingActiveDomain) {
+    syncActiveEquipmentToDomainMirrorInPlace(character);
+    syncCharacterMaxHp(character, registry);
+  }
   events.push({
     type: 'ITEM_UNEQUIPPED',
     slot,
@@ -839,16 +988,18 @@ export function salvageEquippedItemOnDraft(params: {
     tier: inst.tier,
     quantity: ret.quantity,
   }));
-  if (!canFitItemsInContainer(character.inventory, incomingSpecs, BASE_INVENTORY_SLOTS, registry)) {
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  if (!canFitItemsInContainer(character.inventory, incomingSpecs, maxInvSlots, registry)) {
     events.push({
       type: 'INVENTORY_FULL_BLOCKED',
       action: 'SALVAGE_EQUIPPED_ITEM',
-      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
 
   character.equipment[slot] = null;
+  syncActiveEquipmentToDomainMirrorInPlace(character);
   syncCharacterMaxHp(character, registry);
 
   const totalReturned: { itemId: ContentId; quantity: number }[] = [];
@@ -856,7 +1007,7 @@ export function salvageEquippedItemOnDraft(params: {
     addItemToContainerWithCap({
       items: character.inventory,
       spec: { itemId: ret.itemId, tier: inst.tier, quantity: ret.quantity },
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account,
       idPrefix: 'inst',
       registry,
@@ -1111,9 +1262,54 @@ export function consumeFoodOnDraft(params: {
 }
 
 export function getBankExpandCost(currentMaxSlots: number, packSize = 10): number {
-  const step = Math.max(1, packSize || 10);
-  const upgradeIndex = Math.max(0, Math.floor((currentMaxSlots - 40) / step));
-  return computeBankUpgradeCost(upgradeIndex);
+  return computeTieredSlotExpansionCost(currentMaxSlots, packSize, BASE_INVENTORY_SLOTS);
+}
+
+export function getInventoryExpandCost(currentMaxSlots: number, packSize = 10): number {
+  const safeCurrent = Math.max(BASE_INVENTORY_SLOTS, Math.min(MAX_INVENTORY_SLOTS, Math.floor(currentMaxSlots || BASE_INVENTORY_SLOTS)));
+  const remaining = Math.max(0, MAX_INVENTORY_SLOTS - safeCurrent);
+  const effectivePack = Math.min(remaining, Math.max(5, Math.min(50, Math.floor(packSize || 10))));
+  if (effectivePack <= 0) return 0;
+  return computeTieredSlotExpansionCost(safeCurrent, effectivePack, BASE_INVENTORY_SLOTS);
+}
+
+export function expandCarriedInventoryOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  packSize: number;
+  events: SimEvent[];
+}): boolean {
+  const { state, character, packSize, events } = params;
+  const currentMax = getCharacterMaxInventorySlots(character);
+  if (currentMax >= MAX_INVENTORY_SLOTS) return false;
+
+  const requested = Math.max(5, Math.min(50, Math.floor(packSize || 10)));
+  const addSlots = Math.min(requested, MAX_INVENTORY_SLOTS - currentMax);
+  if (addSlots <= 0) return false;
+
+  const cost = getInventoryExpandCost(currentMax, addSlots);
+  const totalAvailableGold = character.carriedGold + (state.account.currencies.gold ?? 0);
+  if (totalAvailableGold < cost) return false;
+
+  if (character.carriedGold >= cost) {
+    character.carriedGold -= cost;
+  } else {
+    const rem = cost - character.carriedGold;
+    character.carriedGold = 0;
+    state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
+  }
+  recordGoldStatInPlace(state.account, character, -cost);
+
+  character.maxInventorySlots = currentMax + addSlots;
+  character.inventoryUpgradesPurchased = (character.inventoryUpgradesPurchased ?? 0) + 1;
+
+  events.push({
+    type: 'INVENTORY_SLOTS_EXPANDED',
+    characterId: character.id,
+    newMaxSlots: character.maxInventorySlots,
+    goldSpent: cost,
+  });
+  return true;
 }
 
 export function depositToBankOnDraft(params: {
@@ -1204,11 +1400,12 @@ export function withdrawFromBankOnDraft(params: {
     locked: inst.locked,
   };
 
-  if (!canFitItemsInContainer(character.inventory, [spec], BASE_INVENTORY_SLOTS, registry)) {
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  if (!canFitItemsInContainer(character.inventory, [spec], maxInvSlots, registry)) {
     events.push({
       type: 'INVENTORY_FULL_BLOCKED',
       action: 'WITHDRAW_FROM_BANK',
-      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
@@ -1216,7 +1413,7 @@ export function withdrawFromBankOnDraft(params: {
   addItemToContainerWithCap({
     items: character.inventory,
     spec,
-    maxSlots: BASE_INVENTORY_SLOTS,
+    maxSlots: maxInvSlots,
     account: state.account,
     idPrefix: 'inst',
     registry,
@@ -1257,10 +1454,10 @@ export function expandBankSlotsOnDraft(params: {
     character.carriedGold = 0;
     state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
   }
+  recordGoldStatInPlace(state.account, character, -cost);
 
   state.sharedBank.maxSlots += size;
-  state.account.bankUpgradesPurchased =
-    (state.account.bankUpgradesPurchased ?? Math.max(0, Math.floor((state.sharedBank.maxSlots - size - 40) / size))) + 1;
+  state.account.bankUpgradesPurchased = (state.account.bankUpgradesPurchased ?? 0) + 1;
   events.push({
     type: 'BANK_SLOTS_EXPANDED',
     newMaxSlots: state.sharedBank.maxSlots,
@@ -1359,11 +1556,12 @@ export function shopBuyOnDraft(params: {
     tier: canonicalTier,
     quantity: qty,
   };
-  if (!canFitItemsInContainer(character.inventory, [buySpec], BASE_INVENTORY_SLOTS, registry)) {
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  if (!canFitItemsInContainer(character.inventory, [buySpec], maxInvSlots, registry)) {
     events.push({
       type: 'INVENTORY_FULL_BLOCKED',
       action: 'SHOP_BUY',
-      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
@@ -1382,7 +1580,7 @@ export function shopBuyOnDraft(params: {
   addItemToContainerWithCap({
     items: character.inventory,
     spec: buySpec,
-    maxSlots: BASE_INVENTORY_SLOTS,
+    maxSlots: maxInvSlots,
     account: state.account,
     idPrefix: 'inst',
     registry,
@@ -1941,8 +2139,9 @@ export function claimOverflowItemOnDraft(params: {
     params.quantity !== undefined && params.quantity > 0
       ? Math.min(inst.quantity, Math.floor(params.quantity))
       : inst.quantity;
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
   const targetList = destination === 'bank' ? state.sharedBank.items : character.inventory;
-  const maxSlots = destination === 'bank' ? state.sharedBank.maxSlots : BASE_INVENTORY_SLOTS;
+  const maxSlots = destination === 'bank' ? state.sharedBank.maxSlots : maxInvSlots;
   const idPrefix = destination === 'bank' ? 'bank' : 'inst';
 
   const res = addItemToContainerWithCap({
@@ -1971,7 +2170,7 @@ export function claimOverflowItemOnDraft(params: {
       reason:
         destination === 'bank'
           ? `Shared Bank Full (${state.sharedBank.items.length}/${state.sharedBank.maxSlots})`
-          : `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+          : `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
@@ -1994,6 +2193,7 @@ export function claimAllOverflowOnDraft(params: {
   registry: ContentRegistry;
 }): number {
   const { state, character, registry } = params;
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
   let movedTotal = 0;
   for (let i = state.overflowStash.length - 1; i >= 0; i--) {
     const inst = state.overflowStash[i];
@@ -2011,7 +2211,7 @@ export function claimAllOverflowOnDraft(params: {
     const bagTry = addItemToContainerWithCap({
       items: character.inventory,
       spec,
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account: state.account,
       idPrefix: 'inst',
       registry,
@@ -2124,7 +2324,7 @@ export function bulkSalvageOnDraft(params: {
       ? state.sharedBank.maxSlots
       : source === 'overflow'
         ? Number.MAX_SAFE_INTEGER
-        : BASE_INVENTORY_SLOTS;
+        : getCharacterMaxInventorySlots(character);
 
   const preview = previewBulkSalvage({
     items: sourceList,
@@ -2524,20 +2724,10 @@ export function unlockAutoEquipAutomationOnDraft(params: {
   state: SaveState;
   character: CharacterState;
 }): boolean {
-  const { state, character } = params;
-  const check = canUnlockAutoEquipAutomation(character, state.account);
-  if (!check.canUnlock) return false;
-
-  const cost = AUTO_EQUIP_UNLOCK_REQUIREMENTS.goldCost;
-  if (character.carriedGold >= cost) {
-    character.carriedGold -= cost;
-  } else {
-    const rem = cost - character.carriedGold;
-    character.carriedGold = 0;
-    state.account.currencies.gold = Math.max(0, (state.account.currencies.gold ?? 0) - rem);
+  const { state } = params;
+  if (!state.account.unlockedAutomationIds.includes(AUTO_EQUIP_AUTOMATION_ID)) {
+    state.account.unlockedAutomationIds.push(AUTO_EQUIP_AUTOMATION_ID);
   }
-
-  state.account.unlockedAutomationIds.push(AUTO_EQUIP_AUTOMATION_ID);
   state.settings.autoEquipBestGearEnabled = true;
   return true;
 }
@@ -2898,21 +3088,22 @@ function equipGearDomainInPlace(params: {
   character: CharacterState;
   domain: 'combat' | 'lifeskill';
   preferenceHint: LoadoutKind;
+  targetEquipmentMap: Record<string, ItemInstance | null>;
   registry: ContentRegistry;
   events: SimEvent[];
 }): { updatedCount: number; spilledCount: number; slotsChanged: string[] } {
-  const { state, character, domain, preferenceHint, registry, events } = params;
+  const { state, character, domain, preferenceHint, targetEquipmentMap, registry, events } = params;
   let updatedCount = 0;
   let spilledCount = 0;
   const slotsChanged: string[] = [];
 
   for (const slot of EQUIP_SLOTS) {
-    if (slot === 'off_hand' && character.equipment.main_hand) {
-      const mhDef = registry.items.get(character.equipment.main_hand.itemId);
+    if (slot === 'off_hand' && targetEquipmentMap.main_hand) {
+      const mhDef = registry.items.get(targetEquipmentMap.main_hand.itemId);
       if (mhDef?.isTwoHanded) continue;
     }
 
-    const current = character.equipment[slot];
+    const current = targetEquipmentMap[slot];
     const currentDef = current ? registry.items.get(current.itemId) : undefined;
     const currentBroken =
       current && currentDef && currentDef.baseDurability > 0 && (current.durability ?? 0) <= 0;
@@ -2944,7 +3135,7 @@ function equipGearDomainInPlace(params: {
         if (!checkEquipEligibility(def, inst, character, registry).canEquip) continue;
         const itemScore = scoreItemForLoadout(inst, def, domain, preferenceHint, character, registry);
         if (itemScore < 0) continue;
-        const trialEquip = { ...character.equipment, [slot]: inst };
+        const trialEquip = { ...targetEquipmentMap, [slot]: inst };
         if (slot === 'main_hand' && def.isTwoHanded) trialEquip.off_hand = null;
         const setBonusVal =
           domain === 'combat'
@@ -2985,9 +3176,9 @@ function equipGearDomainInPlace(params: {
         ? Math.max(1, Math.round(best.itemDef.baseDurability * tierDurMult))
         : undefined);
 
-    if (slot === 'main_hand' && best.itemDef.isTwoHanded && character.equipment.off_hand) {
-      const oldOff = character.equipment.off_hand;
-      character.equipment.off_hand = null;
+    if (slot === 'main_hand' && best.itemDef.isTwoHanded && targetEquipmentMap.off_hand) {
+      const oldOff = targetEquipmentMap.off_hand;
+      targetEquipmentMap.off_hand = null;
       const spillOff = routeItemWithSpillover({
         state,
         character,
@@ -2999,7 +3190,7 @@ function equipGearDomainInPlace(params: {
       if (spillOff.toBank > 0 || spillOff.toOverflow > 0) spilledCount += 1;
     }
 
-    character.equipment[slot] = {
+    targetEquipmentMap[slot] = {
       ...chosen,
       equipDomain: getItemEquipDomain(best.itemDef, registry),
       instanceId: tookWholeStack
@@ -3157,18 +3348,21 @@ function isCharacterDoingNonCombatTask(character: CharacterState, registry: Cont
 }
 
 /**
- * Unified Loadout Auto-Equip (v1.0.2):
+ * Unified Loadout Auto-Equip (v1.0.3):
+ * - Two-tab isolated equipment maps (`combatEquipment` & `lifeskillEquipment`) synced with active `character.equipment`.
+ * - `activate` (default true): when false, optimizes the target tab's stored loadout WITHOUT changing the active domain!
  * - 'combat': equips best combat gear across 12 canonical slots (strict equipDomain === 'combat' | 'universal').
- * - 'lifeskill' (and legacy aliases 'crafting' | 'gathering'): equips best 10pc Pathfinder Artisan gear + Tool Belt tools.
- * - 'all' (Auto-Equip All): applies active domain gear (strict domain purity) + all 25 Tool Belt tools + plans secondary domain cleanly.
+ * - 'lifeskill' (and legacy aliases 'crafting' | 'gathering'): equips best Pathfinder Artisan gear + Tool Belt tools.
+ * - 'all' (Auto-Equip All): optimizes BOTH Combat & Lifeskill tabs + all 25 Tool Belt tools and activates the task-relevant domain.
  *
  * Enforces Abyssal mid-run swap lock, alt-equipment isolation, item locks, 0-durability skip, eligibility, and full spillover chain.
- * Emits ONE concise summary on LOADOUT_EQUIPPED for the Notification Dock.
+ * Emits ONE concise summary on LOADOUT_EQUIPPED for the Activity Feed.
  */
 export function autoEquipLoadoutOnDraft(params: {
   state: SaveState;
   character: CharacterState;
   loadout: LoadoutKind;
+  activate?: boolean;
   registry: ContentRegistry;
   events: SimEvent[];
 }): {
@@ -3182,6 +3376,7 @@ export function autoEquipLoadoutOnDraft(params: {
   summary: string;
 } {
   const { state, character, loadout, registry, events } = params;
+  const shouldActivate = params.activate !== false;
 
   if (isMidRunGearSwapLocked(character)) {
     const summary = 'Gear swap blocked: Abyssal dungeon mid-run swap lock is active.';
@@ -3202,37 +3397,54 @@ export function autoEquipLoadoutOnDraft(params: {
     };
   }
 
+  ensureCharacterLoadoutMapsInPlace(character);
+  let activeDomain = getCharacterActiveLoadoutDomain(character);
   let combatUpdated = 0;
   let lifeskillGearUpdated = 0;
   let toolsUpdated = 0;
   let deferredToolCount = 0;
   let spilledCount = 0;
   const slotsChanged: string[] = [];
-  let activeDomain: 'combat' | 'lifeskill' = 'combat';
 
   if (loadout === 'combat') {
-    activeDomain = 'combat';
+    if (shouldActivate && activeDomain !== 'combat') {
+      setActiveLoadoutOnDraft({ state, character, domain: 'combat', registry, events });
+      activeDomain = 'combat';
+    }
+    const targetMap = activeDomain === 'combat' ? character.equipment : character.combatEquipment!;
     const res = equipGearDomainInPlace({
       state,
       character,
       domain: 'combat',
       preferenceHint: 'combat',
+      targetEquipmentMap: targetMap,
       registry,
       events,
     });
+    if (activeDomain === 'combat') {
+      syncActiveEquipmentToDomainMirrorInPlace(character);
+    }
     combatUpdated = res.updatedCount;
     spilledCount += res.spilledCount;
     slotsChanged.push(...res.slotsChanged);
   } else if (loadout === 'lifeskill' || loadout === 'crafting' || loadout === 'gathering') {
-    activeDomain = 'lifeskill';
+    if (shouldActivate && activeDomain !== 'lifeskill') {
+      setActiveLoadoutOnDraft({ state, character, domain: 'lifeskill', registry, events });
+      activeDomain = 'lifeskill';
+    }
+    const targetMap = activeDomain === 'lifeskill' ? character.equipment : character.lifeskillEquipment!;
     const gearRes = equipGearDomainInPlace({
       state,
       character,
       domain: 'lifeskill',
       preferenceHint: loadout,
+      targetEquipmentMap: targetMap,
       registry,
       events,
     });
+    if (activeDomain === 'lifeskill') {
+      syncActiveEquipmentToDomainMirrorInPlace(character);
+    }
     lifeskillGearUpdated = gearRes.updatedCount;
     spilledCount += gearRes.spilledCount;
     slotsChanged.push(...gearRes.slotsChanged);
@@ -3251,23 +3463,30 @@ export function autoEquipLoadoutOnDraft(params: {
     spilledCount += toolRes.spilledCount;
     slotsChanged.push(...toolRes.slotsChanged);
   } else {
-    // 'all': Auto-Equip All — apply primary gear domain (strict domain purity) + all 25 Tool Belt tools
+    // 'all': Auto-Equip All — optimize primary domain + Tool Belt tools
     const preferLifeskill = isCharacterDoingNonCombatTask(character, registry);
     const combatPlan = planDomainSlotMap(state, character, 'combat', 'combat', registry);
     const lifeskillPlan = planDomainSlotMap(state, character, 'lifeskill', 'lifeskill', registry);
-    activeDomain =
+    const desiredDomain: 'combat' | 'lifeskill' =
       preferLifeskill || (combatPlan.matchCount === 0 && lifeskillPlan.matchCount > 0)
         ? 'lifeskill'
         : 'combat';
+
+    if (shouldActivate && activeDomain !== desiredDomain) {
+      setActiveLoadoutOnDraft({ state, character, domain: desiredDomain, registry, events });
+      activeDomain = desiredDomain;
+    }
 
     const gearRes = equipGearDomainInPlace({
       state,
       character,
       domain: activeDomain,
       preferenceHint: activeDomain,
+      targetEquipmentMap: character.equipment,
       registry,
       events,
     });
+    syncActiveEquipmentToDomainMirrorInPlace(character);
     if (activeDomain === 'combat') {
       combatUpdated = gearRes.updatedCount;
     } else {
@@ -3295,21 +3514,25 @@ export function autoEquipLoadoutOnDraft(params: {
   }
 
   // Persist unified loadout config snapshot cleanly on character
-  const finalCombatPlan = planDomainSlotMap(state, character, 'combat', 'combat', registry);
-  const finalLifeskillPlan = planDomainSlotMap(state, character, 'lifeskill', 'lifeskill', registry);
+  const combatSlotItemIds: Record<string, string | null> = {};
+  const lifeskillSlotItemIds: Record<string, string | null> = {};
   const toolSlotItemIds: Record<string, string | null> = {};
+  for (const slot of EQUIP_SLOTS) {
+    combatSlotItemIds[slot] = character.combatEquipment?.[slot]?.itemId ?? null;
+    lifeskillSlotItemIds[slot] = character.lifeskillEquipment?.[slot]?.itemId ?? null;
+  }
   for (const t of TOOL_BELT_SLOTS) {
     toolSlotItemIds[t] = character.toolBelt[t]?.itemId ?? null;
   }
   character.loadoutConfig = {
     activeDomain,
-    combatSlotItemIds: finalCombatPlan.slotMap,
-    lifeskillSlotItemIds: finalLifeskillPlan.slotMap,
+    combatSlotItemIds,
+    lifeskillSlotItemIds,
     toolSlotItemIds,
     lastUpdatedTick: state.totalTicks,
   };
 
-  // Build ONE concise Notification Dock summary string
+  // Build ONE concise summary string
   const suffixParts: string[] = [];
   if (deferredToolCount > 0) suffixParts.push(`${deferredToolCount} deferred`);
   if (spilledCount > 0) suffixParts.push(`${spilledCount} stored to bank`);

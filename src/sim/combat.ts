@@ -10,7 +10,7 @@ import {
   computeRaceClassStatBonuses,
   getRacialRuleValue,
 } from './raceClass';
-import { recordQuestProgressOnDraft } from './quests';
+import { creditPartyQuestProgressOnDraft, recordQuestProgressOnDraft } from './quests';
 import { getRegionById } from './frontier';
 import {
   computeCombatSpecializationBonuses,
@@ -22,6 +22,7 @@ import { applyXpGainInPlace, xpForLevel } from './xp';
 import { calculateActiveSetBonuses } from './equipmentSets';
 import { SET_DROP_POOLS_BY_BAND } from '../content/sets';
 import {
+  computeInfiniteDungeonFloorRewards,
   computeWorldTierActiveGoldMult,
   getCanonicalRarityForItem,
   getDungeonDifficultyDef,
@@ -887,6 +888,18 @@ function grantLootFromTable(params: {
     ) {
       droppedGearOrTool = true;
     }
+    if (routed.autoDiscarded === 0) {
+      creditPartyQuestProgressOnDraft({
+        state,
+        character,
+        kind: 'gather',
+        targetId: entry.itemId,
+        amount: qty,
+        registry,
+        events,
+        emitDetailed,
+      });
+    }
     if (emitDetailed && routed.autoDiscarded === 0) {
       events.push({
         type: 'LOOT_DROPPED',
@@ -975,6 +988,18 @@ function grantLootFromTable(params: {
     });
     if (routed.toCarried > 0 || routed.toBank > 0) {
       droppedGearOrTool = true;
+    }
+    if (routed.autoDiscarded === 0) {
+      creditPartyQuestProgressOnDraft({
+        state,
+        character,
+        kind: 'gather',
+        targetId: bonusDrop.itemId,
+        amount: 1,
+        registry,
+        events,
+        emitDetailed,
+      });
     }
     if (emitDetailed && routed.autoDiscarded === 0) {
       events.push({
@@ -2308,7 +2333,8 @@ function handleEnemyDefeatedInCombat(params: {
     goldDropped
   );
 
-  recordQuestProgressOnDraft({
+  creditPartyQuestProgressOnDraft({
+    state,
     character,
     kind: 'kill',
     targetId: enemy.id,
@@ -2508,16 +2534,21 @@ function handleEnemyDefeatedInCombat(params: {
         state.account.deepestInfiniteDungeonFloor ?? 0,
         clearedFloor
       );
+      const infRewards = computeInfiniteDungeonFloorRewards({
+        floor: clearedFloor,
+        isBossFloor: inf.isBossFloor,
+        partySize: 1 + (cs.partyMembers?.length ?? 0),
+      });
       const resEarned = grantEndgameCurrencyOnDraft({
         account: state.account,
         currencyId: 'resonance',
-        baseAmount: 2 + Math.floor(clearedFloor * 0.8),
+        baseAmount: infRewards.resonanceBase,
         registry,
       });
       const shardsEarned = grantEndgameCurrencyOnDraft({
         account: state.account,
         currencyId: 'relic_shards',
-        baseAmount: 1 + Math.floor(clearedFloor / 3) + (inf.isBossFloor ? 2 : 0),
+        baseAmount: infRewards.relicShardsBase,
         registry,
       });
       grantAccountXpOnDraft(state, 25 + clearedFloor * 8, events);
@@ -3635,7 +3666,8 @@ export function applyBatchedOfflineCombatEpochs(params: {
     Math.max(1, Math.round(enemy.classXpReward * xpMult * (1 + classXpBonusPct / 100))) *
     scaledKills;
 
-  recordQuestProgressOnDraft({
+  creditPartyQuestProgressOnDraft({
+    state,
     character,
     kind: 'kill',
     targetId: enemy.id,
@@ -4292,5 +4324,36 @@ export function runCharacterDuelOnDraft(params: {
   });
   return result;
 }
+
+const ENEMY_TIER_SORT_RANK: Record<EnemyDef['tier'], number> = {
+  common: 0,
+  elite: 1,
+  boss: 2,
+  world_boss: 3,
+};
+
+/**
+ * v1.0.3: Deterministic Hunting Grounds enemy sort:
+ * 1) Level ascending
+ * 2) Threat / archetype tier (common -> elite -> boss -> world_boss)
+ * 3) Display name ascending, then canonical id ascending
+ */
+export function sortEnemiesForRegion(
+  enemies: readonly EnemyDef[],
+  registry: ContentRegistry = contentRegistry
+): EnemyDef[] {
+  return [...enemies].sort((a, b) => {
+    if (a.level !== b.level) return a.level - b.level;
+    const rankA = ENEMY_TIER_SORT_RANK[a.tier] ?? 0;
+    const rankB = ENEMY_TIER_SORT_RANK[b.tier] ?? 0;
+    if (rankA !== rankB) return rankA - rankB;
+    const nameA = registry.strings.t(a.nameKey);
+    const nameB = registry.strings.t(b.nameKey);
+    const cmp = nameA.localeCompare(nameB);
+    if (cmp !== 0) return cmp;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 
 

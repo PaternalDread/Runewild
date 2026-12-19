@@ -2,9 +2,12 @@ import { contentRegistry, type ContentRegistry } from '../registry/contentRegist
 import type { CharacterState, ItemInstance, SaveState } from '../types/schema';
 import { getItemEquipDomain } from './inventory';
 import {
+  AUTO_EQUIP_AUTOMATION_ID,
   BASE_INVENTORY_SLOTS,
+  MAX_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   compactStacksInPlace,
+  getCharacterMaxInventorySlots,
 } from './inventoryRules';
 import { isCombatPartyMode, syncPartyMemberStatesInPlace } from './party';
 import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
@@ -155,6 +158,10 @@ export function normalizeV100SaveInPlace(
     typeof rawUpgrades === 'number' && Number.isFinite(rawUpgrades) && rawUpgrades >= 0
       ? Math.max(Math.floor(rawUpgrades), derivedUpgrades)
       : derivedUpgrades;
+  account.endgameVendorPurchasesPerRebirth = account.endgameVendorPurchasesPerRebirth ?? {};
+  if (!account.unlockedAutomationIds.includes(AUTO_EQUIP_AUTOMATION_ID)) {
+    account.unlockedAutomationIds.push(AUTO_EQUIP_AUTOMATION_ID);
+  }
 
   // 2. Backfill stationTiers synced with workshopStations
   const syncedStations: Record<string, number> = {};
@@ -294,46 +301,170 @@ export function normalizeV100SaveInPlace(
       ? Math.max(0, ch.dailyQuestLastEpochMs!)
       : 0;
 
-    // Backfill canonical equipDomain tags across carried bag, equipped gear, and Tool Belt
+    // Backfill expandable carried inventory capacity (40..500)
+    const safeInvMax = Number.isFinite(ch.maxInventorySlots)
+      ? Math.max(BASE_INVENTORY_SLOTS, Math.min(MAX_INVENTORY_SLOTS, Math.floor(ch.maxInventorySlots!)))
+      : BASE_INVENTORY_SLOTS;
+    ch.maxInventorySlots = safeInvMax;
+    const derivedInvUpgrades = Math.max(0, Math.floor((safeInvMax - BASE_INVENTORY_SLOTS) / 5));
+    ch.inventoryUpgradesPurchased =
+      typeof ch.inventoryUpgradesPurchased === 'number' &&
+      Number.isFinite(ch.inventoryUpgradesPurchased) &&
+      ch.inventoryUpgradesPurchased >= 0
+        ? Math.max(Math.floor(ch.inventoryUpgradesPurchased), derivedInvUpgrades)
+        : derivedInvUpgrades;
+
+    // Backfill canonical equipDomain tags across carried bag, equipped gear, dual loadout maps, and Tool Belt
     for (const inst of ch.inventory) backfillItemDomain(inst);
     for (const inst of Object.values(ch.equipment)) backfillItemDomain(inst);
+    if (ch.combatEquipment) {
+      for (const inst of Object.values(ch.combatEquipment)) backfillItemDomain(inst);
+    }
+    if (ch.lifeskillEquipment) {
+      for (const inst of Object.values(ch.lifeskillEquipment)) backfillItemDomain(inst);
+    }
     for (const inst of Object.values(ch.toolBelt)) backfillItemDomain(inst);
 
-    // Backfill character loadoutConfig losslessly
+    // Backfill character loadoutConfig + dual Combat / Lifeskill equipment tabs with strict domain isolation
+    // Any legacy gear mismatched with the active domain is migrated safely to Shared Bank (zero item loss).
+    let activeDomain: 'combat' | 'lifeskill' =
+      ch.loadoutConfig?.activeDomain === 'lifeskill' ? 'lifeskill' : 'combat';
     if (!ch.loadoutConfig) {
-      const combatSlotItemIds: Record<string, string | null> = {};
-      const lifeskillSlotItemIds: Record<string, string | null> = {};
-      const toolSlotItemIds: Record<string, string | null> = {};
       let lifeskillCount = 0;
       let combatCount = 0;
-      for (const [slot, inst] of Object.entries(ch.equipment)) {
-        if (!inst) {
-          combatSlotItemIds[slot] = null;
-          lifeskillSlotItemIds[slot] = null;
-          continue;
-        }
+      for (const inst of Object.values(ch.equipment)) {
+        if (!inst) continue;
         const dom = inst.equipDomain ?? getItemEquipDomain(registry.items.get(inst.itemId), registry);
-        if (dom === 'lifeskill') {
-          lifeskillSlotItemIds[slot] = inst.itemId;
-          combatSlotItemIds[slot] = null;
-          lifeskillCount++;
+        if (dom === 'lifeskill') lifeskillCount++;
+        else combatCount++;
+      }
+      activeDomain = lifeskillCount > combatCount ? 'lifeskill' : 'combat';
+    }
+
+    const moveMismatchedToBank = (inst: ItemInstance) => {
+      const bankTry = addItemToContainerWithCap({
+        items: state.sharedBank.items,
+        spec: {
+          itemId: inst.itemId,
+          tier: inst.tier,
+          quantity: inst.quantity,
+          durability: inst.durability,
+          maxDurability: inst.maxDurability,
+          enchantmentIds: inst.enchantmentIds,
+          affixes: inst.affixes,
+          affixRerollCount: inst.affixRerollCount,
+          uniqueEffectId: inst.uniqueEffectId,
+          upgradeLevel: inst.upgradeLevel,
+          locked: inst.locked,
+          isHeirloom: inst.isHeirloom,
+          equipDomain: inst.equipDomain,
+        },
+        maxSlots: state.sharedBank.maxSlots,
+        account,
+        idPrefix: 'bank',
+        registry,
+      });
+      if (bankTry.remainderQty > 0) {
+        addItemToContainerWithCap({
+          items: state.overflowStash,
+          spec: {
+            itemId: inst.itemId,
+            tier: inst.tier,
+            quantity: bankTry.remainderQty,
+            durability: inst.durability,
+            maxDurability: inst.maxDurability,
+            enchantmentIds: inst.enchantmentIds,
+            affixes: inst.affixes,
+            affixRerollCount: inst.affixRerollCount,
+            uniqueEffectId: inst.uniqueEffectId,
+            upgradeLevel: inst.upgradeLevel,
+            locked: inst.locked,
+            isHeirloom: inst.isHeirloom,
+            equipDomain: inst.equipDomain,
+          },
+          maxSlots: undefined,
+          account,
+          idPrefix: 'ovf',
+          registry,
+        });
+      }
+    };
+
+    if (!ch.combatEquipment) {
+      ch.combatEquipment = activeDomain === 'combat' ? { ...ch.equipment } : {};
+    }
+    if (!ch.lifeskillEquipment) {
+      ch.lifeskillEquipment = activeDomain === 'lifeskill' ? { ...ch.equipment } : {};
+    }
+
+    // Enforce strict domain isolation on active ch.equipment:
+    // Move mismatched legacy pieces into the opposite domain tab if empty, else Shared Bank (zero item loss).
+    for (const [slot, inst] of Object.entries(ch.equipment)) {
+      if (!inst) continue;
+      const dom = inst.equipDomain ?? getItemEquipDomain(registry.items.get(inst.itemId), registry);
+      if (dom !== 'universal' && dom !== activeDomain) {
+        ch.equipment[slot] = null;
+        const otherMap = dom === 'lifeskill' ? ch.lifeskillEquipment : ch.combatEquipment;
+        if (!otherMap[slot]) {
+          otherMap[slot] = inst;
         } else {
-          combatSlotItemIds[slot] = inst.itemId;
-          lifeskillSlotItemIds[slot] = null;
-          combatCount++;
+          moveMismatchedToBank(inst);
         }
       }
-      for (const [tSlot, tInst] of Object.entries(ch.toolBelt)) {
-        toolSlotItemIds[tSlot] = tInst?.itemId ?? null;
-      }
-      ch.loadoutConfig = {
-        activeDomain: lifeskillCount > combatCount ? 'lifeskill' : 'combat',
-        combatSlotItemIds,
-        lifeskillSlotItemIds,
-        toolSlotItemIds,
-        lastUpdatedTick: state.totalTicks,
-      };
     }
+
+    // Enforce strict domain isolation on stored tab maps as well
+    for (const [slot, inst] of Object.entries(ch.combatEquipment)) {
+      if (!inst) continue;
+      const dom = inst.equipDomain ?? getItemEquipDomain(registry.items.get(inst.itemId), registry);
+      if (dom !== 'universal' && dom !== 'combat') {
+        ch.combatEquipment[slot] = null;
+        if (!ch.lifeskillEquipment[slot]) {
+          ch.lifeskillEquipment[slot] = inst;
+        } else {
+          moveMismatchedToBank(inst);
+        }
+      }
+    }
+    if (activeDomain === 'combat') {
+      ch.combatEquipment = { ...ch.equipment };
+    }
+
+    for (const [slot, inst] of Object.entries(ch.lifeskillEquipment)) {
+      if (!inst) continue;
+      const dom = inst.equipDomain ?? getItemEquipDomain(registry.items.get(inst.itemId), registry);
+      if (dom !== 'universal' && dom !== 'lifeskill') {
+        ch.lifeskillEquipment[slot] = null;
+        if (!ch.combatEquipment[slot]) {
+          ch.combatEquipment[slot] = inst;
+        } else {
+          moveMismatchedToBank(inst);
+        }
+      }
+    }
+    if (activeDomain === 'lifeskill') {
+      ch.lifeskillEquipment = { ...ch.equipment };
+    }
+
+    const combatSlotItemIds: Record<string, string | null> = {};
+    const lifeskillSlotItemIds: Record<string, string | null> = {};
+    const toolSlotItemIds: Record<string, string | null> = {};
+    for (const [slot, inst] of Object.entries(ch.combatEquipment)) {
+      combatSlotItemIds[slot] = inst?.itemId ?? null;
+    }
+    for (const [slot, inst] of Object.entries(ch.lifeskillEquipment)) {
+      lifeskillSlotItemIds[slot] = inst?.itemId ?? null;
+    }
+    for (const [tSlot, tInst] of Object.entries(ch.toolBelt)) {
+      toolSlotItemIds[tSlot] = tInst?.itemId ?? null;
+    }
+    ch.loadoutConfig = {
+      activeDomain,
+      combatSlotItemIds: ch.loadoutConfig?.combatSlotItemIds ?? combatSlotItemIds,
+      lifeskillSlotItemIds: ch.loadoutConfig?.lifeskillSlotItemIds ?? lifeskillSlotItemIds,
+      toolSlotItemIds: ch.loadoutConfig?.toolSlotItemIds ?? toolSlotItemIds,
+      lastUpdatedTick: ch.loadoutConfig?.lastUpdatedTick ?? state.totalTicks,
+    };
 
     // Preserve PAUSED_IN_PARTY if member belongs to a valid active combat/dungeon/raid/infinite party;
     // clear stale flags only if party no longer exists (post-Rebirth or corrupt).
@@ -387,6 +518,14 @@ export function migrate_v0_9_2_to_v1_0_0(
 }
 
 export function migrate_v1_0_x_to_v1_0_2(
+  raw: Record<string, unknown>,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const base = migrateV1ToV2(raw, registry);
+  return normalizeV100SaveInPlace(base, registry);
+}
+
+export function migrate_v1_0_2_to_v1_0_3(
   raw: Record<string, unknown>,
   registry: ContentRegistry = contentRegistry
 ): SaveState {
@@ -723,9 +862,10 @@ export function migrateV1ToV2(
     // Auto-compact legacy unstacked inventory bloat (e.g. 3,209+ identical gear stacks)
     compactStacksInPlace(ch.inventory, registry, clone.account, 'inst');
 
-    // Enforce 40-slot Carried Inventory cap on migration with zero item loss (Bank -> Overflow Stash)
-    if (ch.inventory.length > BASE_INVENTORY_SLOTS) {
-      const excess = ch.inventory.splice(BASE_INVENTORY_SLOTS);
+    // Enforce per-character Carried Inventory cap (40..500) on migration with zero item loss (Bank -> Overflow Stash)
+    const charMaxInvSlots = getCharacterMaxInventorySlots(ch);
+    if (ch.inventory.length > charMaxInvSlots) {
+      const excess = ch.inventory.splice(charMaxInvSlots);
       for (const extra of excess) {
         const bankTry = addItemToContainerWithCap({
           items: clone.sharedBank.items,

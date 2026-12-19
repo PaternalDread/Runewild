@@ -178,6 +178,8 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
           s = dispatchIntent(s, { type: 'EQUIP_TOOL', instanceId: tInst.instanceId }, contentRegistry).state;
         }
       }
+      // Activate Lifeskill Loadout so Pathfinder 10pc + Tool Belt bonuses evaluate cleanly while 2H combat weapon stays preserved in combatEquipment
+      s = dispatchIntent(s, { type: 'SET_ACTIVE_LOADOUT', domain: 'lifeskill' }, contentRegistry).state;
       return s.characters[s.activeCharacterId];
     };
 
@@ -186,8 +188,8 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     const chT12TransNoTools = buildPathfinderChar(12, 'transcendent', false);
     const chT12TransWithTools = buildPathfinderChar(12, 'transcendent', true);
 
-    // Combat weapon remained equipped alongside all 10 Pathfinder slots!
-    expect(chT12TransWithTools.equipment.main_hand).toBeDefined();
+    // Combat weapon remained preserved in Combat Loadout while all 10 Pathfinder slots are active in Lifeskill Loadout!
+    expect(chT12TransWithTools.combatEquipment?.main_hand).toBeDefined();
     expect(Object.keys(chT12TransWithTools.toolBelt).length).toBe(4);
 
     // Dynamic scaling check: T1 Common < T12 Common < T12 Transcendent < T12 Transcendent + Tool Belt Master
@@ -391,6 +393,9 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
       cyclesCompleted: 2,
     };
     ch.combatState = structuredClone(realCombatState);
+    delete (ch as { loadoutConfig?: unknown }).loadoutConfig;
+    delete (ch as { combatEquipment?: unknown }).combatEquipment;
+    delete (ch as { lifeskillEquipment?: unknown }).lifeskillEquipment;
 
     const migRes = migrateSaveState(legacy, contentRegistry);
     expect(migRes.ok).toBe(true);
@@ -399,7 +404,7 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
 
     // Content version bumped to latest (1.0.2)
     expect(mig.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.contentVersion).toBe('1.0.2');
+    expect(mig.contentVersion).toBe('1.0.3');
 
     // Legacy `equipment.tool` removed; T12 pickaxe placed into toolBelt.pickaxe, old copper pickaxe preserved in inventory
     expect('tool' in mCh.equipment).toBe(false);

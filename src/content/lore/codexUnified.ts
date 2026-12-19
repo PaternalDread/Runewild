@@ -10,7 +10,32 @@ import type {
   CharacterState,
   ContentId,
   SaveState,
+  SkillCategory,
 } from '../../types/schema';
+
+export const CODEX_SKILL_CATEGORY_LABELS: Record<SkillCategory, string> = {
+  gathering: 'Gathering',
+  processing: 'Processing',
+  magic: 'Magic',
+  combat: 'Combat',
+  rogue: 'Guile & Trade',
+  social: 'Lore & Exploration',
+  support: 'Science & Medicine',
+};
+
+/**
+ * Formats Codex filter/category tags for human display without mutating canonical internal IDs.
+ * Canonical skill categories `rogue`, `social`, `support` display as `Guile & Trade`,
+ * `Lore & Exploration`, and `Science & Medicine`.
+ */
+export function formatCodexTagLabel(tag: string): string {
+  if (tag in CODEX_SKILL_CATEGORY_LABELS) {
+    return CODEX_SKILL_CATEGORY_LABELS[tag as SkillCategory];
+  }
+  return tag
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 export type CodexCategoryId =
   | 'lore'
@@ -77,6 +102,8 @@ export interface CodexEntrySummary {
   carriedCount?: number;
   bankCount?: number;
   killCount?: number;
+  /** Numeric level/tier rank used for deterministic Codex sorting */
+  sortLevel?: number;
 }
 
 export interface CodexInventoryLookup {
@@ -313,6 +340,7 @@ export function buildUnifiedCodexEntries(
         { label: 'Resources', value: cls.resources.join(' / ') },
       ],
       relatedLinks,
+      sortLevel: charLv,
     });
   }
 
@@ -336,12 +364,13 @@ export function buildUnifiedCodexEntries(
       })
       .filter((x): x is CodexCrossLink => x !== null);
 
+    const catDisplay = CODEX_SKILL_CATEGORY_LABELS[sk.category] ?? sk.category;
     entries.push({
       id: sk.id,
       entityId: sk.id,
       category: 'skills',
       title: registry.strings.t(sk.nameKey),
-      subtitle: `${sk.category} · Lv ${curLv}/500`,
+      subtitle: `${catDisplay} · Lv ${curLv}/500`,
       imageKey: sk.imageKey,
       filterTag: sk.category,
       tierLabel: `Lv ${curLv}`,
@@ -349,9 +378,10 @@ export function buildUnifiedCodexEntries(
       unread: unreadSet.has(sk.id),
       pinned: pinnedSet.has(sk.id),
       unlockHint: 'Trainable from the Skills screen.',
-      tagline: `Mechanic: ${sk.mechanicType.replace(/_/g, ' ')}`,
+      tagline: `${catDisplay} · Mechanic: ${sk.mechanicType.replace(/_/g, ' ')}`,
       loreBody: registry.strings.t(sk.descriptionKey),
       quickStats: [
+        { label: 'Category', value: catDisplay },
         { label: 'Level', value: `${curLv} / 500` },
         { label: 'Base XP', value: String(sk.xpCurve.baseXp) },
         { label: 'Actions', value: String(actions.length) },
@@ -360,6 +390,7 @@ export function buildUnifiedCodexEntries(
         { label: 'Synergies', value: String(sk.synergyEdges.length) },
       ],
       relatedLinks: dedupeCrossLinks(relatedLinks),
+      sortLevel: curLv,
     });
   }
 
@@ -408,6 +439,7 @@ export function buildUnifiedCodexEntries(
         { label: 'Station', value: stationDef ? registry.strings.t(stationDef.nameKey) : 'None' },
       ],
       relatedLinks,
+      sortLevel: rec.levelReq,
     });
   }
 
@@ -479,6 +511,9 @@ export function buildUnifiedCodexEntries(
       relatedLinks,
       carriedCount: carried,
       bankCount: bank,
+      sortLevel:
+        mat?.levelBand[0] ??
+        (itemSet ? itemSet.progressionBand * 25 : 1),
     });
   }
 
@@ -491,21 +526,23 @@ export function buildUnifiedCodexEntries(
       const synId = `syn_${sk.id}_${target.id}_${idx}`;
       const srcName = registry.strings.t(sk.nameKey);
       const tgtName = registry.strings.t(target.nameKey);
+      const catDisplay = CODEX_SKILL_CATEGORY_LABELS[sk.category] ?? sk.category;
       entries.push({
         id: synId,
         entityId: sk.id,
         category: 'synergies',
         title: `${srcName} → ${tgtName}`,
-        subtitle: `Every ${edge.perLevels} levels · ${edge.effect.stat} (${edge.effect.op} ${edge.effect.value})`,
+        subtitle: `${catDisplay} · Every ${edge.perLevels} levels · ${edge.effect.stat} (${edge.effect.op} ${edge.effect.value})`,
         imageKey: sk.imageKey,
         filterTag: sk.category,
         discovered: true,
         unread: false,
         pinned: pinnedSet.has(synId),
         unlockHint: 'Active automatically as you level the source skill.',
-        tagline: `${srcName} amplifies ${tgtName}`,
+        tagline: `${srcName} (${catDisplay}) amplifies ${tgtName}`,
         loreBody: registry.strings.t(edge.descriptionKey),
         quickStats: [
+          { label: 'Category', value: catDisplay },
           { label: 'Source Lv', value: String(activeChar.skills[sk.id]?.level ?? 1) },
           { label: 'Step', value: `Every ${edge.perLevels} Lv` },
           { label: 'Modifier', value: `${edge.effect.op === 'add' ? '+' : '×'}${edge.effect.value} ${edge.effect.stat}` },
@@ -514,6 +551,7 @@ export function buildUnifiedCodexEntries(
           { id: sk.id, label: srcName, category: 'skills' },
           { id: target.id, label: tgtName, category: 'skills' },
         ],
+        sortLevel: activeChar.skills[sk.id]?.level ?? 1,
       });
     }
   }
@@ -568,6 +606,7 @@ export function buildUnifiedCodexEntries(
       ],
       relatedLinks,
       killCount: kills,
+      sortLevel: enemy.level,
     });
   }
 

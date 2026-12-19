@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   Archive,
   Coins,
-  Layers,
   Lock,
   RefreshCw,
   Shield,
@@ -38,7 +37,6 @@ import type {
   GameIntent,
   ItemInstance,
   ItemTierId,
-  LoadoutKind,
   SaveState,
 } from '../types/schema';
 
@@ -77,75 +75,24 @@ export function LoadoutAndRepairBar({ activeChar, sendIntent }: SharedV100Props)
   const swapLocked = isMidRunGearSwapLocked(activeChar);
   const activeDomain = activeChar.loadoutConfig?.activeDomain ?? 'combat';
 
-  const loadouts: {
-    id: LoadoutKind;
-    testId: string;
-    label: string;
-    title: string;
-    icon: typeof Sword;
-  }[] = [
-    {
-      id: 'combat',
-      testId: 'loadout-combat-btn',
-      label: 'Combat Loadout',
-      title: 'Equip best 12-slot Combat gear (class/subclass/weapon synergy + set bonuses)',
-      icon: Sword,
-    },
-    {
-      id: 'lifeskill',
-      testId: 'loadout-lifeskill-btn',
-      label: 'Lifeskill Loadout',
-      title: 'Equip best 10pc Pathfinder Artisan gear + best 25-tool Tool Belt tools',
-      icon: Trees,
-    },
-    {
-      id: 'all',
-      testId: 'loadout-all-btn',
-      label: 'Auto-Equip All',
-      title: 'Apply active gear domain cleanly + equip all best 25 Tool Belt tools',
-      icon: Layers,
-    },
-  ];
-
   return (
     <div
       data-testid="loadout-and-repair-bar"
       className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-2.5"
     >
-      {/* Single Unified Loadouts Menu */}
-      <div
-        data-testid="unified-loadout-menu"
-        className="flex flex-wrap items-center gap-1.5"
-      >
-        <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-secondary)] pr-1">
-          Loadouts ({activeDomain === 'lifeskill' ? 'Lifeskill' : 'Combat'})
+      {/* Active Loadout Status Indicator */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg border border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)]">
+          {activeDomain === 'lifeskill' ? (
+            <Trees className="h-3.5 w-3.5" />
+          ) : (
+            <Sword className="h-3.5 w-3.5" />
+          )}
+          Active Loadout: {activeDomain === 'lifeskill' ? 'Lifeskill' : 'Combat'}
         </span>
-        {loadouts.map((lo) => {
-          const Icon = lo.icon;
-          const isPrimary = lo.id === 'all';
-          return (
-            <button
-              key={lo.id}
-              type="button"
-              data-testid={lo.testId}
-              disabled={swapLocked}
-              title={
-                swapLocked
-                  ? 'Gear swaps locked during Abyssal dungeon run'
-                  : lo.title
-              }
-              onClick={() => sendIntent({ type: 'AUTO_EQUIP_LOADOUT', loadout: lo.id })}
-              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                isPrimary
-                  ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] hover:opacity-90'
-                  : 'border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)] hover:bg-[var(--accent-gold)]/20'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {lo.label}
-            </button>
-          );
-        })}
+        <span className="text-[11px] text-[var(--text-secondary)]">
+          Switch between Combat &amp; Lifeskill tabs below to preview or activate
+        </span>
         {swapLocked && (
           <span className="text-[10px] font-mono-num text-amber-300 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10">
             <Lock className="h-3 w-3" />

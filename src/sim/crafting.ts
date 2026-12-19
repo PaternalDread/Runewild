@@ -16,14 +16,15 @@ import type {
 import {
   RARITY_RULES,
   computeItemRepairGoldCost,
+  getCanonicalRarityForItem,
   getSlotWeightForItem,
 } from './v100Formulas';
 import {
-  BASE_INVENTORY_SLOTS,
   addItemToContainerWithCap,
   allocateInstanceId,
   canFitAfterConsuming,
   canFitItemsInContainer,
+  getCharacterMaxInventorySlots,
   type IncomingItemSpec,
 } from './inventoryRules';
 import {
@@ -75,12 +76,162 @@ export interface RecipeBlockingStatus {
   blockingReason?: string;
 }
 
+export const CRAFTABLE_TARGET_TIERS: readonly ItemTierId[] = [
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'artifact',
+  'transcendent',
+] as const;
+
+export const TARGET_TIER_MATERIAL_MULTIPLIER: Record<ItemTierId, number> = {
+  poor: 1,
+  common: 1,
+  uncommon: 1.5,
+  rare: 2,
+  epic: 3,
+  artifact: 4,
+  transcendent: 6,
+};
+
+export interface TargetTierCraftPreview {
+  targetTier: ItemTierId;
+  eligible: boolean;
+  canCraft: boolean;
+  materialMultiplier: number;
+  effectiveInputs: { itemId: ContentId; quantity: number }[];
+  missingReason?: string;
+  fixedRarityLock?: ItemTierId;
+}
+
+export function scaleRecipeInputsForTargetTier(
+  recipe: RecipeDef,
+  targetTier?: ItemTierId
+): { itemId: ContentId; quantity: number }[] {
+  const mult = targetTier ? (TARGET_TIER_MATERIAL_MULTIPLIER[targetTier] ?? 1) : 1;
+  if (mult <= 1) {
+    return recipe.inputs.map((inp) => ({ itemId: inp.itemId, quantity: inp.quantity }));
+  }
+  return recipe.inputs.map((inp) => ({
+    itemId: inp.itemId,
+    quantity: Math.max(inp.quantity, Math.ceil(inp.quantity * mult)),
+  }));
+}
+
+export function getEligibleTargetCraftTiers(
+  recipe: RecipeDef,
+  registry: ContentRegistry = contentRegistry
+): ItemTierId[] {
+  const primaryOut = recipe.outputs[0];
+  if (!primaryOut) return ['common'];
+  const outDef = registry.items.get(primaryOut.itemId);
+  if (!outDef) return ['common'];
+
+  // Fixed-rarity unique items strictly lock to their canonical rarity
+  if (outDef.fixedRarity) {
+    return [getCanonicalRarityForItem(outDef.id, outDef.fixedRarity, outDef)];
+  }
+  const canonicalCheck = getCanonicalRarityForItem(outDef.id, 'common', outDef);
+  if (canonicalCheck !== 'common') {
+    return [canonicalCheck];
+  }
+
+  const matDef = outDef.materialId ? registry.materials.get(outDef.materialId) : undefined;
+  const materialCeilingRank = matDef
+    ? getTierRank(matDef.maxItemTierCeiling ?? 'epic', registry)
+    : getTierRank(recipe.allowsHighTierCraft ? 'transcendent' : 'epic', registry);
+  const maxAllowedRank = recipe.allowsHighTierCraft
+    ? materialCeilingRank
+    : Math.min(materialCeilingRank, getTierRank('epic', registry));
+
+  const eligible: ItemTierId[] = [];
+  for (const tier of CRAFTABLE_TARGET_TIERS) {
+    if (!RARITY_RULES[tier]?.craftable) continue;
+    const rank = getTierRank(tier, registry);
+    if (rank <= maxAllowedRank) {
+      eligible.push(tier);
+    }
+  }
+  return eligible.length > 0 ? eligible : ['common'];
+}
+
+export function computeTargetTierCraftPreview(params: {
+  recipe: RecipeDef;
+  targetTier?: ItemTierId;
+  character: CharacterState;
+  bankItems?: readonly ItemInstance[];
+  registry?: ContentRegistry;
+}): TargetTierCraftPreview {
+  const registry = params.registry ?? contentRegistry;
+  const { recipe, character, bankItems } = params;
+  const primaryOut = recipe.outputs[0];
+  const outDef = primaryOut ? registry.items.get(primaryOut.itemId) : undefined;
+  const eligibleTiers = getEligibleTargetCraftTiers(recipe, registry);
+
+  if (outDef?.fixedRarity) {
+    const lockedTier = getCanonicalRarityForItem(outDef.id, outDef.fixedRarity, outDef);
+    const effectiveInputs = recipe.inputs.map((i) => ({ ...i }));
+    const hasMats = hasCombinedInputs(character.inventory, bankItems, effectiveInputs);
+    const requestedOk = !params.targetTier || params.targetTier === lockedTier;
+    return {
+      targetTier: lockedTier,
+      eligible: requestedOk,
+      canCraft: requestedOk && hasMats,
+      materialMultiplier: 1,
+      effectiveInputs,
+      fixedRarityLock: lockedTier,
+      missingReason: !requestedOk
+        ? `Fixed rarity locked to ${lockedTier}`
+        : !hasMats
+          ? 'Missing required materials'
+          : undefined,
+    };
+  }
+
+  const resolvedTier: ItemTierId = params.targetTier ?? 'common';
+  if (resolvedTier === 'poor' || !RARITY_RULES[resolvedTier]?.craftable) {
+    return {
+      targetTier: resolvedTier,
+      eligible: false,
+      canCraft: false,
+      materialMultiplier: 1,
+      effectiveInputs: recipe.inputs.map((i) => ({ ...i })),
+      missingReason: 'Poor rarity cannot be crafted',
+    };
+  }
+
+  if (!eligibleTiers.includes(resolvedTier)) {
+    return {
+      targetTier: resolvedTier,
+      eligible: false,
+      canCraft: false,
+      materialMultiplier: TARGET_TIER_MATERIAL_MULTIPLIER[resolvedTier] ?? 1,
+      effectiveInputs: scaleRecipeInputsForTargetTier(recipe, resolvedTier),
+      missingReason: `Exceeds recipe/material rarity ceiling (${eligibleTiers[eligibleTiers.length - 1]})`,
+    };
+  }
+
+  const effectiveInputs = scaleRecipeInputsForTargetTier(recipe, params.targetTier);
+  const hasMats = hasCombinedInputs(character.inventory, bankItems, effectiveInputs);
+  return {
+    targetTier: resolvedTier,
+    eligible: true,
+    canCraft: hasMats,
+    materialMultiplier: params.targetTier ? (TARGET_TIER_MATERIAL_MULTIPLIER[resolvedTier] ?? 1) : 1,
+    effectiveInputs,
+    missingReason: hasMats ? undefined : 'Missing required materials for target rarity',
+  };
+}
+
 export function getRecipeBlockingStatus(
   recipe: RecipeDef,
   character: CharacterState,
   account: AccountState,
   registry: ContentRegistry = contentRegistry,
-  bankItems?: readonly ItemInstance[]
+  bankItems?: readonly ItemInstance[],
+  bankMaxSlots?: number,
+  targetTier?: ItemTierId
 ): RecipeBlockingStatus {
   const skillLevel = character.skills[recipe.skillId]?.level ?? 1;
   const missingLevel = skillLevel < recipe.levelReq;
@@ -96,10 +247,16 @@ export function getRecipeBlockingStatus(
   const currentToolTier = equippedTool?.toolDef.tier ?? 0;
   const missingTool = !!recipe.toolReq && currentToolTier < recipe.toolReq.minTier;
 
-  const missingInputs = !hasCombinedInputs(character.inventory, bankItems, recipe.inputs);
+  const tierPreview = targetTier
+    ? computeTargetTierCraftPreview({ recipe, targetTier, character, bankItems, registry })
+    : null;
+  const effectiveInputs = tierPreview ? tierPreview.effectiveInputs : recipe.inputs;
+  const invalidTargetTier = Boolean(tierPreview && !tierPreview.eligible);
+
+  const missingInputs = !hasCombinedInputs(character.inventory, bankItems, effectiveInputs);
 
   // Only inputs physically in carried inventory free up carried bag slots
-  const invConsumedInputs = recipe.inputs
+  const invConsumedInputs = effectiveInputs
     .map((req) => {
       let inInv = 0;
       for (let i = 0; i < character.inventory.length; i++) {
@@ -111,11 +268,15 @@ export function getRecipeBlockingStatus(
     })
     .filter((i) => i.quantity > 0);
 
-  // Atomic capacity pre-check for outputs + byproducts under the 40-slot hard cap
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  const outputTierPreview: ItemTierId = targetTier && !invalidTargetTier ? targetTier : 'common';
+
+  // Atomic capacity pre-check: succeeds if outputs fit in Carried Bag (after consuming bag inputs)
+  // OR spill cleanly into Shared Account Bank (when bankItems + bankMaxSlots are available).
   const worstCaseOutputs: IncomingItemSpec[] = [
     ...recipe.outputs.map((o) => ({
       itemId: o.itemId,
-      tier: 'common' as ItemTierId,
+      tier: outputTierPreview,
       quantity: o.maxQty,
     })),
     ...recipe.byproducts.map((b) => ({
@@ -124,13 +285,19 @@ export function getRecipeBlockingStatus(
       quantity: b.quantity,
     })),
   ];
-  const inventoryFull = !canFitAfterConsuming(
+  const fitsCarried = canFitAfterConsuming(
     character.inventory,
     invConsumedInputs,
     worstCaseOutputs,
-    BASE_INVENTORY_SLOTS,
+    maxInvSlots,
     registry
   );
+  const fitsBank =
+    !fitsCarried &&
+    bankItems !== undefined &&
+    bankMaxSlots !== undefined &&
+    canFitItemsInContainer(bankItems, worstCaseOutputs, bankMaxSlots, registry);
+  const inventoryFull = !fitsCarried && !fitsBank;
 
   const missingCurrency = !hasRecipeCurrencyCosts(recipe, account);
 
@@ -138,15 +305,22 @@ export function getRecipeBlockingStatus(
   if (missingLevel) blockingReason = `Requires ${recipe.skillId} Lv ${recipe.levelReq}`;
   else if (missingStation) blockingReason = `Requires station tier ${recipe.stationReq?.minTier}`;
   else if (missingTool) blockingReason = `Requires T${recipe.toolReq?.minTier} ${recipe.toolReq?.toolType}`;
+  else if (invalidTargetTier) blockingReason = tierPreview?.missingReason ?? 'Invalid target rarity';
   else if (missingInputs) blockingReason = 'Missing required materials';
   else if (missingCurrency) blockingReason = 'Insufficient Resonance or Relic Shards';
-  else if (inventoryFull) blockingReason = `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`;
+  else if (inventoryFull) {
+    blockingReason =
+      bankMaxSlots !== undefined
+        ? `Inventory & Shared Bank Full (${character.inventory.length}/${maxInvSlots})`
+        : `Inventory Full (${character.inventory.length}/${maxInvSlots})`;
+  }
 
   return {
     canCraft:
       !missingLevel &&
       !missingStation &&
       !missingTool &&
+      !invalidTargetTier &&
       !missingInputs &&
       !missingCurrency &&
       !inventoryFull,
@@ -228,10 +402,11 @@ export function createRecipeSnapshot(params: {
   avgInputTierRank: number;
   minInputTierRank?: number;
   maxInputTierRank?: number;
+  targetTier?: ItemTierId;
   registry?: ContentRegistry;
 }): ActionSnapshot {
   const reg = params.registry ?? contentRegistry;
-  const { recipe, character, account, avgInputTierRank, minInputTierRank, maxInputTierRank } = params;
+  const { recipe, character, account, avgInputTierRank, minInputTierRank, maxInputTierRank, targetTier } = params;
   const masteryId = recipe.masteryId ?? `mast_${recipe.id}`;
   const toolType = recipe.toolReq?.toolType ?? getDefaultToolTypeForSkill(recipe.skillId);
   const equippedTool = toolType ? findEquippedTool(character, toolType, reg) : null;
@@ -253,6 +428,7 @@ export function createRecipeSnapshot(params: {
     recipe.durationTicks,
     bonuses.speedPct + stationSpeedBonusPct
   );
+  const scaledInputs = scaleRecipeInputsForTargetTier(recipe, targetTier);
 
   return {
     actionId: recipe.id,
@@ -261,7 +437,7 @@ export function createRecipeSnapshot(params: {
     masteryId,
     levelReq: recipe.levelReq,
     durationTicks,
-    inputs: recipe.inputs.map((i) => ({ ...i })),
+    inputs: scaledInputs,
     outputs: recipe.outputs.map((o) => ({
       itemId: o.itemId,
       minQty: o.minQty,
@@ -277,6 +453,7 @@ export function createRecipeSnapshot(params: {
       : { consumeInputs: true, partialXpRatio: 0.25, toolWearMult: 1 },
     allowsHighTierCraft: recipe.allowsHighTierCraft,
     tierRollWeights: { ...recipe.tierRollWeights },
+    targetTier,
     toolType,
     minToolTierReq: recipe.toolReq?.minTier,
     toolTierSnapshot: equippedTool
@@ -766,6 +943,7 @@ export function equipToolOnDraft(params: {
     }
   }
 
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
   const existing = character.toolBelt[toolDef.toolType];
   const willFreeSlot = inst.quantity <= 1;
   if (existing && !willFreeSlot) {
@@ -784,14 +962,14 @@ export function equipToolOnDraft(params: {
           locked: existing.locked,
         },
       ],
-      BASE_INVENTORY_SLOTS,
+      maxInvSlots,
       registry
     );
     if (!canFitReturn) {
       events.push({
         type: 'INVENTORY_FULL_BLOCKED',
         action: 'EQUIP_TOOL',
-        reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+        reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
       });
       return false;
     }
@@ -817,7 +995,7 @@ export function equipToolOnDraft(params: {
         upgradeLevel: existing.upgradeLevel,
         locked: existing.locked,
       },
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account,
       idPrefix: 'inst',
       registry,
@@ -939,11 +1117,12 @@ export function salvageItemOnDraft(params: {
     tier: inst.tier,
     quantity: ret.quantity * qtyToSalvage,
   }));
-  if (!canFitItemsInContainer(simulatedInv, incomingSpecs, BASE_INVENTORY_SLOTS, registry)) {
+  const maxInvSlots = getCharacterMaxInventorySlots(character);
+  if (!canFitItemsInContainer(simulatedInv, incomingSpecs, maxInvSlots, registry)) {
     events.push({
       type: 'INVENTORY_FULL_BLOCKED',
       action: 'SALVAGE_ITEM',
-      reason: `Inventory Full (${character.inventory.length}/${BASE_INVENTORY_SLOTS})`,
+      reason: `Inventory Full (${character.inventory.length}/${maxInvSlots})`,
     });
     return false;
   }
@@ -960,7 +1139,7 @@ export function salvageItemOnDraft(params: {
     addItemToContainerWithCap({
       items: character.inventory,
       spec: { itemId: ret.itemId, tier: inst.tier, quantity: amount },
-      maxSlots: BASE_INVENTORY_SLOTS,
+      maxSlots: maxInvSlots,
       account,
       idPrefix: 'inst',
       registry,

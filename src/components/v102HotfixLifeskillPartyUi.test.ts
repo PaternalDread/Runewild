@@ -105,8 +105,7 @@ describe('Runewild v1.0.2 Hotfix 2 — Lifeskill Party Action UI Parity & Live F
         })
       );
       expect(soloHtml).not.toContain('with Party');
-      expect(soloHtml).toContain('data-testid="lifeskill-open-party-btn"');
-      expect(soloHtml).toContain('Open Party');
+      expect(soloHtml).not.toContain('data-testid="lifeskill-open-party-btn"');
 
       expect(errSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();

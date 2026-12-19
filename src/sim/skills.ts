@@ -22,9 +22,9 @@ import type {
   SkillDef,
 } from '../types/schema';
 import {
-  BASE_INVENTORY_SLOTS,
   STACKABLE_MAX_STACK,
   addItemToContainerWithCap,
+  getCharacterMaxInventorySlots,
   routeItemWithSpillover,
 } from './inventoryRules';
 import {
@@ -45,7 +45,7 @@ import {
   getDweorgMasterSmithUpgradeChance,
   type RaceClassSkillBonus,
 } from './raceClass';
-import { recordQuestProgressOnDraft } from './quests';
+import { creditPartyQuestProgressOnDraft, recordQuestProgressOnDraft } from './quests';
 import {
   CYCLE_MECHANIC_SCRATCH,
   resolveCycleMechanicsInto,
@@ -1763,6 +1763,12 @@ function resolveCycleOutputsCold(
           }
         }
       }
+      if (snapshot.recipeId && snapshot.targetTier && snapshot.targetTier !== 'poor') {
+        if (getTierRank(snapshot.targetTier, registry) <= maxAllowedRank) {
+          outputTier = snapshot.targetTier;
+          outputTierSlot = tierIdToSlotIndex(snapshot.targetTier);
+        }
+      }
     }
 
     if (state?.settings.devCheats?.forceTranscendent) {
@@ -1858,7 +1864,7 @@ function resolveCycleOutputsCold(
         }
         if (
           !fastMerged &&
-          inv.length >= BASE_INVENTORY_SLOTS &&
+          inv.length >= getCharacterMaxInventorySlots(character) &&
           !emitCycleEvents &&
           !state.settings.autoSellJunkWhenFull
         ) {
@@ -1900,16 +1906,29 @@ function resolveCycleOutputsCold(
         break;
       }
     }
-    if (hasActiveQuest) {
-      recordQuestProgressOnDraft({
-        character,
-        kind: snapshot.recipeId ? 'craft' : 'gather',
-        targetId: out.itemId,
-        amount: qty,
-        registry,
-        events,
-        emitDetailed: emitCycleEvents,
-      });
+    if (hasActiveQuest || Boolean(state?.account.partyState?.active)) {
+      if (state) {
+        creditPartyQuestProgressOnDraft({
+          state,
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: out.itemId,
+          amount: qty,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      } else {
+        recordQuestProgressOnDraft({
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: out.itemId,
+          amount: qty,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      }
     }
 
     if (snapshot.recipeId && emitCycleEvents) {
@@ -1975,7 +1994,7 @@ function resolveCycleOutputsCold(
           }
           if (
             !fastMerged &&
-            inv.length >= BASE_INVENTORY_SLOTS &&
+            inv.length >= getCharacterMaxInventorySlots(character) &&
             !emitCycleEvents &&
             !state.settings.autoSellJunkWhenFull
           ) {
@@ -2009,6 +2028,38 @@ function resolveCycleOutputsCold(
       }
     } else {
       addItemToInventory(character.inventory, byp.itemId, byp.quantity, registry);
+    }
+
+    let hasActiveQuestByp = hasActiveQuestHint === true;
+    if (hasActiveQuestHint === undefined) {
+      for (const _ in character.activeQuests) {
+        hasActiveQuestByp = true;
+        break;
+      }
+    }
+    if (hasActiveQuestByp || Boolean(state?.account.partyState?.active)) {
+      if (state) {
+        creditPartyQuestProgressOnDraft({
+          state,
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: byp.itemId,
+          amount: byp.quantity,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      } else {
+        recordQuestProgressOnDraft({
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: byp.itemId,
+          amount: byp.quantity,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      }
     }
   }
 
@@ -2080,6 +2131,37 @@ function applyMechanicSideEffectsCold(
       }
     } else {
       addItemToInventory(character.inventory, mech.bonusByproductItemId, 1, registry);
+    }
+    let hasQuestMech = Boolean(state?.account.partyState?.active);
+    if (!hasQuestMech) {
+      for (const _ in character.activeQuests) {
+        hasQuestMech = true;
+        break;
+      }
+    }
+    if (hasQuestMech) {
+      if (state) {
+        creditPartyQuestProgressOnDraft({
+          state,
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: mech.bonusByproductItemId,
+          amount: 1,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      } else {
+        recordQuestProgressOnDraft({
+          character,
+          kind: snapshot.recipeId ? 'craft' : 'gather',
+          targetId: mech.bonusByproductItemId,
+          amount: 1,
+          registry,
+          events,
+          emitDetailed: emitCycleEvents,
+        });
+      }
     }
   }
   if (mech.discoveredRecipeId) {

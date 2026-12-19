@@ -95,7 +95,7 @@ for (let i = 0; i < MAIN_ARC_TITLES.length; i++) {
     prerequisites: prevId ? [{ type: 'quest_complete', targetId: prevId, amount: 1 }] : [],
     objectives: [
       { id: `${id}_kill`, kind: 'kill', targetId: enemyId, requiredCount: 4 + (i % 5) },
-      { id: `${id}_gather`, kind: 'gather', targetId: ladder.ingotItem, requiredCount: 2 + (tier % 4) },
+      { id: `${id}_gather`, kind: 'craft', targetId: ladder.ingotItem, requiredCount: 2 + (tier % 4) },
     ],
     rewards: {
       xp: [
@@ -156,7 +156,7 @@ for (let fIdx = 0; fIdx < FACTION_META.length; fIdx++) {
         step % 3 === 1
           ? [{ id: `${id}_mat`, kind: 'gather', targetId: ladder.herbItem, requiredCount: 6 + step * 2 }]
           : step % 3 === 2
-            ? [{ id: `${id}_ing`, kind: 'gather', targetId: ladder.ingotItem, requiredCount: 3 + step }]
+            ? [{ id: `${id}_ing`, kind: 'craft', targetId: ladder.ingotItem, requiredCount: 3 + step }]
             : [{ id: `${id}_foe`, kind: 'kill', targetId: enemyId, requiredCount: 5 + step }],
       rewards: {
         xp: [{ skillId: meta.skillId, amount: Math.round(110 * Math.pow(1.24, tier - 1)) }],
@@ -212,7 +212,7 @@ for (let nIdx = 0; nIdx < ALL_NPCS.length; nIdx++) {
       objectives:
         p === 2
           ? [{ id: `${id}_obj`, kind: 'kill', targetId: enemyId, requiredCount: 4 + p * 2 }]
-          : [{ id: `${id}_obj`, kind: 'gather', targetId: ladder.plankItem, requiredCount: 4 + p * 2 }],
+          : [{ id: `${id}_obj`, kind: 'craft', targetId: ladder.plankItem, requiredCount: 4 + p * 2 }],
       rewards: {
         xp: [{ skillId: 'diplomacy', amount: Math.round(125 * Math.pow(1.24, tier - 1)) }],
         gold: computeQuestBountyGold(tier),
@@ -309,14 +309,14 @@ for (let fIdx = 0; fIdx < FACTION_META.length; fIdx++) {
     id: dMatId,
     nameKey: `quest.${dMatId}.name`,
     descriptionKey: `quest.${dMatId}.desc`,
-    questKind: 'gather',
+    questKind: 'craft',
     questline: 'faction',
     isDaily: true,
     recommendedLevel: meta.minLevel,
     giverNpcId: meta.npcId,
     factionId: meta.factionId,
     prerequisites: [],
-    objectives: [{ id: `${dMatId}_gather`, kind: 'gather', targetId: ladder.ingotItem, requiredCount: 3 }],
+    objectives: [{ id: `${dMatId}_gather`, kind: 'craft', targetId: ladder.ingotItem, requiredCount: 3 }],
     rewards: {
       xp: [{ skillId: meta.skillId, amount: Math.round(90 * Math.pow(1.22, tier - 1)) }],
       gold: computeQuestBountyGold(tier),

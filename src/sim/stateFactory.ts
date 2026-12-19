@@ -12,7 +12,7 @@ import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '1.0.2';
+export const CURRENT_CONTENT_VERSION = '1.0.3';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -64,8 +64,12 @@ export function createInitialCharacter(params: {
     slottedAbilityIds: getDefaultSlottedAbilitiesForClass(params.classId),
     combatAutoCastMode: 'manual',
     equipment: {},
+    combatEquipment: {},
+    lifeskillEquipment: {},
     toolBelt: {},
     inventory: [],
+    maxInventorySlots: 40,
+    inventoryUpgradesPurchased: 0,
     carriedGold: 50,
     currentRegionId: 'oakhaven_reach',
     activeTask: {
@@ -104,6 +108,7 @@ export function createInitialCharacter(params: {
       combatSlotItemIds: {},
       lifeskillSlotItemIds: {},
       toolSlotItemIds: {},
+      lastUpdatedTick: 0,
     },
     stats: createEmptyCharacterStats(),
   };
@@ -148,6 +153,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
       rebirthTierCounts: { tier1: 0, tier2: 0, tier3: 0 },
       paragonUnlocked: false,
       bankUpgradesPurchased: 0,
+      endgameVendorPurchasesPerRebirth: {},
       stationTiers: {},
       affixRerollCounts: {},
       heirloomSlots: [],
@@ -169,7 +175,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
         relic_shards: 0,
       },
       masteryTracks: {},
-      unlockedAutomationIds: ['auto_repeat'],
+      unlockedAutomationIds: ['auto_repeat', 'auto_equip_best_gear'],
       unlockedMilestoneIds: [],
       unlockedActionIds: [],
       unlockedClassIds: [...STARTER_CLASS_IDS],

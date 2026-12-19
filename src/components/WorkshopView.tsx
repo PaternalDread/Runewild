@@ -23,14 +23,16 @@ import { getLifeskillPartySummary } from '../sim/lifeskillParty';
 import {
   computeQualityScore,
   computeSalvageOutputs,
+  computeTargetTierCraftPreview,
   getDefaultToolTypeForSkill,
+  getEligibleTargetCraftTiers,
   getMilestoneQsBonus,
   getRecipeBlockingStatus,
   getTierRank,
   resolveSalvageXpPreview,
 } from '../sim/crafting';
 import {
-  BASE_INVENTORY_SLOTS,
+  getCharacterMaxInventorySlots,
   previewBulkSalvage,
 } from '../sim/inventoryRules';
 import { getStationSpeedBonusPct } from '../sim/itemTiers';
@@ -165,6 +167,7 @@ export function WorkshopView({
   const [skillFilter, setSkillFilter] = useState<ContentId | null>(initialSkillId ?? null);
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>('all');
   const [recipeSearch, setRecipeSearch] = useState('');
+  const [selectedTargetTiers, setSelectedTargetTiers] = useState<Record<string, ItemTierId>>({});
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
@@ -603,12 +606,27 @@ export function WorkshopView({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1">
                 {filteredRecipes.map((rec) => {
+                  const eligibleTargetTiers = getEligibleTargetCraftTiers(rec, contentRegistry);
+                  const chosenTierRaw = selectedTargetTiers[rec.id];
+                  const activeTargetTier: ItemTierId | undefined =
+                    chosenTierRaw && eligibleTargetTiers.includes(chosenTierRaw)
+                      ? chosenTierRaw
+                      : undefined;
+                  const targetPreview = computeTargetTierCraftPreview({
+                    recipe: rec,
+                    targetTier: activeTargetTier,
+                    character: activeChar,
+                    bankItems: saveState.sharedBank.items,
+                    registry: contentRegistry,
+                  });
                   const status = getRecipeBlockingStatus(
                     rec,
                     activeChar,
                     saveState.account,
                     contentRegistry,
-                    saveState.sharedBank.items
+                    saveState.sharedBank.items,
+                    saveState.sharedBank.maxSlots,
+                    activeTargetTier
                   );
                   const outDef = contentRegistry.items.get(rec.outputs[0]?.itemId ?? '');
                   const skillLv = activeChar.skills[rec.skillId]?.level ?? 1;
@@ -642,11 +660,16 @@ export function WorkshopView({
                     rec.durationTicks,
                     stationSpeedBonus
                   );
-                  const rarityPreview = previewRecipeInputRarity(
-                    rec,
-                    activeChar.inventory,
-                    saveState.sharedBank.items
-                  );
+                  const rarityPreview = activeTargetTier
+                    ? {
+                        label: `Target ${TIER_LABELS[activeTargetTier]} (${targetPreview.materialMultiplier}× mats)`,
+                        isGuaranteed: true,
+                      }
+                    : previewRecipeInputRarity(
+                        rec,
+                        activeChar.inventory,
+                        saveState.sharedBank.items
+                      );
                   const isRunning =
                     activeChar.activeTask.kind === 'craft' &&
                     activeChar.activeTask.targetId === rec.id;
@@ -697,9 +720,50 @@ export function WorkshopView({
                           </div>
                         </div>
 
+                        {/* Target Rarity Selector (v1.0.3: honors material ceiling & fixed rarity, never Poor) */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[var(--text-secondary)] font-semibold">
+                            Target Rarity:
+                          </span>
+                          {targetPreview.fixedRarityLock || eligibleTargetTiers.length <= 1 ? (
+                            <span
+                              data-testid={`workshop-fixed-tier-${rec.id}`}
+                              className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono-num text-[10px] text-[var(--accent-gold)]"
+                            >
+                              Fixed: {TIER_LABELS[targetPreview.fixedRarityLock ?? eligibleTargetTiers[0] ?? 'common']}
+                            </span>
+                          ) : (
+                            <select
+                              aria-label={`Target rarity for ${contentRegistry.strings.t(rec.nameKey)}`}
+                              data-testid={`workshop-target-tier-${rec.id}`}
+                              value={activeTargetTier ?? 'auto'}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedTargetTiers((prev) => {
+                                  const next = { ...prev };
+                                  if (val === 'auto') {
+                                    delete next[rec.id];
+                                  } else {
+                                    next[rec.id] = val as ItemTierId;
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="min-h-[28px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-semibold"
+                            >
+                              <option value="auto">Auto (From Inputs / QS)</option>
+                              {eligibleTargetTiers.map((tierId) => (
+                                <option key={tierId} value={tierId}>
+                                  {TIER_LABELS[tierId]}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
                         <div className="text-[11px] text-[var(--text-secondary)]">
                           Ingredients:{' '}
-                          {rec.inputs
+                          {targetPreview.effectiveInputs
                             .map((inp) => {
                               const def = contentRegistry.items.get(inp.itemId);
                               const inBag = inventoryCounts.get(inp.itemId) ?? 0;
@@ -726,7 +790,11 @@ export function WorkshopView({
                           data-testid={`workshop-recipe-cta-${rec.id}`}
                           disabled={!status.canCraft}
                           onClick={() =>
-                            sendIntent({ type: 'START_CRAFTING_RECIPE', recipeId: rec.id })
+                            sendIntent({
+                              type: 'START_CRAFTING_RECIPE',
+                              recipeId: rec.id,
+                              targetTier: activeTargetTier,
+                            })
                           }
                           className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
@@ -793,7 +861,7 @@ export function WorkshopView({
             const workshopBulkPreview = previewBulkSalvage({
               items: activeChar.inventory,
               source: 'inventory',
-              maxSlots: BASE_INVENTORY_SLOTS,
+              maxSlots: getCharacterMaxInventorySlots(activeChar),
               filter: workshopBulkFilter,
               computeSalvage: computeSalvageOutputs,
               computeXp: (itemDef, tier, quantity, reg) =>

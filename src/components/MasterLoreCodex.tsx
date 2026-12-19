@@ -22,6 +22,7 @@ import {
   CODEX_CATEGORIES,
   buildCodexInventoryLookup,
   buildUnifiedCodexEntries,
+  formatCodexTagLabel,
   type CodexCategoryId,
   type CodexEntrySummary,
 } from '../content/lore/codexUnified';
@@ -88,6 +89,7 @@ export function MasterLoreCodex({
   >([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTagFilter, setActiveTagFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'level_asc' | 'level_desc' | 'owned_desc'>('default');
   const [onlyDiscovered, setOnlyDiscovered] = useState(false);
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<string>('overview');
@@ -135,25 +137,49 @@ export function MasterLoreCodex({
 
   const availableTags = useMemo(() => {
     const tags = new Set<string>();
-    for (const e of categoryEntries) tags.add(e.filterTag);
-    return Array.from(tags).sort().slice(0, 12);
+    for (const e of categoryEntries) {
+      if (e.filterTag) tags.add(e.filterTag);
+    }
+    return Array.from(tags).sort((a, b) =>
+      formatCodexTagLabel(a).localeCompare(formatCodexTagLabel(b))
+    );
   }, [categoryEntries]);
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return categoryEntries.filter((e) => {
+    const list = categoryEntries.filter((e) => {
       if (onlyDiscovered && !e.discovered) return false;
       if (onlyPinned && !e.pinned) return false;
       if (activeTagFilter !== 'all' && e.filterTag !== activeTagFilter) return false;
       if (!q) return true;
+      const formattedTag = formatCodexTagLabel(e.filterTag).toLowerCase();
       return (
         e.title.toLowerCase().includes(q) ||
         e.subtitle.toLowerCase().includes(q) ||
         e.filterTag.toLowerCase().includes(q) ||
+        formattedTag.includes(q) ||
         (e.discovered && (e.loreBody?.toLowerCase().includes(q) ?? false))
       );
     });
-  }, [categoryEntries, searchQuery, activeTagFilter, onlyDiscovered, onlyPinned]);
+    if (sortBy === 'default') return list;
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortBy === 'name_asc') return a.title.localeCompare(b.title);
+      if (sortBy === 'level_asc') {
+        const diff = (a.sortLevel ?? 0) - (b.sortLevel ?? 0);
+        return diff !== 0 ? diff : a.title.localeCompare(b.title);
+      }
+      if (sortBy === 'level_desc') {
+        const diff = (b.sortLevel ?? 0) - (a.sortLevel ?? 0);
+        return diff !== 0 ? diff : a.title.localeCompare(b.title);
+      }
+      const aCount = (a.carriedCount ?? 0) + (a.bankCount ?? 0) + (a.killCount ?? 0);
+      const bCount = (b.carriedCount ?? 0) + (b.bankCount ?? 0) + (b.killCount ?? 0);
+      if (bCount !== aCount) return bCount - aCount;
+      return a.title.localeCompare(b.title);
+    });
+    return sorted;
+  }, [categoryEntries, searchQuery, activeTagFilter, onlyDiscovered, onlyPinned, sortBy]);
 
   const activeEntry =
     entryById.get(selectedEntryId) ??
@@ -380,19 +406,70 @@ export function MasterLoreCodex({
               {availableTags.length > 1 && (
                 <select
                   aria-label="Filter by domain or tier tag"
+                  data-testid="codex-tag-filter-select"
                   value={activeTagFilter}
                   onChange={(e) => setActiveTagFilter(e.target.value)}
-                  className="min-h-[28px] px-2 rounded-lg text-[11px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] capitalize"
+                  className="min-h-[28px] px-2 rounded-lg text-[11px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                 >
                   <option value="all">All Tags ({categoryEntries.length})</option>
                   {availableTags.map((tag, tagIdx) => (
                     <option key={`tag_${activeCategory}_${tag}_${tagIdx}`} value={tag}>
-                      {tag.replace(/_/g, ' ')}
+                      {formatCodexTagLabel(tag)}
                     </option>
                   ))}
                 </select>
               )}
+              <select
+                aria-label="Sort Codex entries"
+                data-testid="codex-sort-select"
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as 'default' | 'name_asc' | 'level_asc' | 'level_desc' | 'owned_desc'
+                  )
+                }
+                className="min-h-[28px] px-2 rounded-lg text-[11px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+              >
+                <option value="default">Sort: Default</option>
+                <option value="name_asc">Sort: Name (A–Z)</option>
+                <option value="level_asc">Sort: Level / Tier (Low → High)</option>
+                <option value="level_desc">Sort: Level / Tier (High → Low)</option>
+                <option value="owned_desc">Sort: Owned / Kills</option>
+              </select>
             </div>
+            {availableTags.length > 1 && (
+              <div
+                data-testid="codex-tag-pills"
+                className="flex flex-wrap gap-1 max-h-20 overflow-y-auto pt-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveTagFilter('all')}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                    activeTagFilter === 'all'
+                      ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  All
+                </button>
+                {availableTags.map((tag) => (
+                  <button
+                    key={`pill_${activeCategory}_${tag}`}
+                    type="button"
+                    data-testid={`codex-tag-pill-${tag}`}
+                    onClick={() => setActiveTagFilter(tag)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                      activeTagFilter === tag
+                        ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {formatCodexTagLabel(tag)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Scrollable Compact Entry Rows */}
@@ -480,14 +557,14 @@ export function MasterLoreCodex({
                     <h3 className="font-display text-base sm:text-lg font-bold leading-snug">
                       {activeEntry.title}
                     </h3>
-                    <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5 capitalize">
+                    <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-1.5">
                       <span>{CODEX_CATEGORIES.find((c) => c.id === activeEntry.category)?.label}</span>
                       <span aria-hidden="true">·</span>
                       <span>{activeEntry.discovered ? 'Discovered' : '??? Undiscovered'}</span>
                       {activeEntry.filterTag && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{activeEntry.filterTag.replace(/_/g, ' ')}</span>
+                          <span>{formatCodexTagLabel(activeEntry.filterTag)}</span>
                         </>
                       )}
                     </div>
