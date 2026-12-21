@@ -36,6 +36,8 @@ import {
   type RebirthTierNumber,
 } from './v100Formulas';
 import { disbandPartyOnDraft } from './party';
+import { evaluateAccountRarityGate, evaluateConsumableWtGate } from './worldTierRules';
+import { handleTalentsOnRebirthInPlace } from './talents';
 import type { SkillCategory } from '../types/schema';
 
 // ---------------------------------------------------------------------------
@@ -386,6 +388,8 @@ function resetSingleCharacterForAccountPrestige(
   char.slottedAbilityIds = getDefaultSlottedAbilitiesForClass(char.classId, registry);
   char.resources = getDefaultResourcesForClass(char.classId, registry);
   char.combatAutoCastMode = 'manual';
+  // v1.1.0 Part 4: Clear active points on Rebirth while preserving Rebirth Blueprints and enabling auto-apply
+  handleTalentsOnRebirthInPlace({ character: char, registry, events });
 
   const raceBonusHp = char.raceId === 'dweorg' ? 15 : char.raceId === 'ironbound' ? 35 : 0;
   char.maxHp = 100 + raceBonusHp;
@@ -1449,6 +1453,16 @@ export function buyEndgameVendorOfferOnDraft(params: {
   if (!offer) return false;
   const account = state.account;
   if ((account.highestWorldTierUnlocked ?? 1) < offer.minWorldTier) return false;
+  if (offer.reward.kind === 'item') {
+    const rewardDef = registry.items.get(offer.reward.itemId);
+    if (rewardDef?.kind === 'consumable') {
+      const consGate = evaluateConsumableWtGate(account, rewardDef, 'shop');
+      if (!consGate.allowed) return false;
+    } else {
+      const wtGate = evaluateAccountRarityGate(account, offer.reward.tier, 'shop', rewardDef?.kind);
+      if (!wtGate.allowed) return false;
+    }
+  }
 
   const remaining = getEndgameVendorRemainingStock(offer, account);
   if (remaining !== null && remaining <= 0) return false;

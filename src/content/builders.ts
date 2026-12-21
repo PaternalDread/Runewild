@@ -26,14 +26,14 @@ export const STANDARD_SKILL_XP_CURVE: XpCurveDef = {
   baseXp: 80,
   growthRate: 1.12,
   softCapLevel: 100,
-  softCapExponent: 2.2,
+  softCapExponent: 1.35,
 };
 
 export const STANDARD_MASTERY_XP_CURVE: XpCurveDef = {
   baseXp: 60,
-  growthRate: 1.14,
+  growthRate: 1.09,
   softCapLevel: 99,
-  softCapExponent: 2.0,
+  softCapExponent: 1.25,
 };
 
 export const MATERIAL_TIER_LEVEL_BANDS: readonly [number, number][] = [

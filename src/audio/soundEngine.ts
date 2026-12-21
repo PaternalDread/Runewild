@@ -363,6 +363,7 @@ export function playFeedbackForSimEvents(
         }
         break;
       case 'INVENTORY_FULL_BLOCKED':
+      case 'BANK_DEPOSIT_BLOCKED':
         if (!prioritySfx) {
           prioritySfx = 'blocked';
         }

@@ -1,6 +1,9 @@
 import type { RegionDef } from '../../types/schema';
+import { ENEMIES } from '../enemies';
 import { V100_ENEMY_IDS_BY_REGION } from '../enemies/v100Enemies';
 import { V100_DUNGEONS } from '../dungeons/v100Dungeons';
+
+const ENEMY_LEVEL_BY_ID = new Map<string, number>(ENEMIES.map((e) => [e.id, e.level]));
 
 const BASE_REGIONS: RegionDef[] = [
   {
@@ -353,8 +356,24 @@ export const REGIONS: RegionDef[] = BASE_REGIONS.map((region) => {
   const mergedEnemies = Array.from(new Set([...region.enemyIds, ...extraEnemies]));
   const extraDungeons = V100_DUNGEONS.filter((d) => d.regionId === region.id).map((d) => d.id);
   const mergedDungeons = Array.from(new Set([...region.dungeonIds, ...extraDungeons]));
+
+  let minLv = Infinity;
+  let maxLv = -Infinity;
+  for (const eid of mergedEnemies) {
+    const lv = ENEMY_LEVEL_BY_ID.get(eid);
+    if (typeof lv === 'number' && Number.isFinite(lv)) {
+      if (lv < minLv) minLv = lv;
+      if (lv > maxLv) maxLv = lv;
+    }
+  }
+  const alignedLevelBand: [number, number] =
+    minLv <= maxLv && Number.isFinite(minLv) && Number.isFinite(maxLv)
+      ? [minLv, maxLv]
+      : region.levelBand;
+
   return {
     ...region,
+    levelBand: alignedLevelBand,
     enemyIds: mergedEnemies,
     dungeonIds: mergedDungeons,
   };

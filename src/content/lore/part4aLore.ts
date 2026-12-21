@@ -145,7 +145,7 @@ const LORE_SPECS: LoreSpec[] = [
   {
     id: 'lore_race_gruum',
     category: 'race',
-    title: 'The Gruum: Clans of Krag’Gor Wastes',
+    title: 'The Gruum: Clans of Krag-Gor Wastes',
     tagline: 'Fierce warriors who forged honor out of scorched obsidian steppe.',
     body: 'Driven into the harsh cinder plains during the Second Age, the Gruum turned scarcity into unbreakable martial discipline. The Ashclaw Vanguard honors strength earned in trial and despises hollow bureaucracy.',
     authorNote: 'Oral Sagas of Warchief Korr.',
@@ -284,8 +284,8 @@ const LORE_SPECS: LoreSpec[] = [
     category: 'faction',
     title: 'The Ashclaw Vanguard',
     tagline: 'Cinder-hardened raiders and duelists who test Kaeldrin’s mettle.',
-    body: 'Uniting the nomadic clans of Krag’Gor Wastes, the Ashclaw Vanguard believes comfort breeds decay. Though often clashing with Ironhearth convoys, they stand fiercely beside any champion who proves victorious in open battle.',
-    authorNote: 'Battle-Banner of Krag’Gor.',
+    body: 'Uniting the nomadic clans of Krag-Gor Wastes, the Ashclaw Vanguard believes comfort breeds decay. Though often clashing with Ironhearth convoys, they stand fiercely beside any champion who proves victorious in open battle.',
+    authorNote: 'Battle-Banner of Krag-Gor.',
     relatedIds: ['lore_race_gruum', 'lore_region_krag_gor_wastes'],
   },
   {
@@ -364,9 +364,9 @@ const LORE_SPECS: LoreSpec[] = [
   {
     id: 'lore_region_krag_gor_wastes',
     category: 'region',
-    title: 'Krag’Gor Wastes: The Cinder Steppe',
+    title: 'Krag-Gor Wastes: The Cinder Steppe',
     tagline: 'Red-iron mesas, ash storms, and war-camps of the Ashclaw.',
-    body: 'Wind-scoured canyons and iron-rich dunes stretch eastward into Krag’Gor Wastes. Only hardy hunters, prospectors, and battle-tested champions survive its blistering days and freezing nights.',
+    body: 'Wind-scoured canyons and iron-rich dunes stretch eastward into Krag-Gor Wastes. Only hardy hunters, prospectors, and battle-tested champions survive its blistering days and freezing nights.',
     authorNote: 'Cartographer’s Survey of Kaeldrin, Sheet VIII.',
     relatedIds: ['lore_faction_ashclaw_vanguard', 'lore_race_gruum'],
   },

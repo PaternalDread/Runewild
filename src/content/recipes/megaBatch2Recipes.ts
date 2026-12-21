@@ -115,24 +115,7 @@ export const MEGA_BATCH_2_RECIPES: RecipeDef[] = [
     toolType: 'mortar',
     tags: ['alchemy', 'reagent'],
   }),
-  makeRecipe({
-    id: 'rec_alch_philosopher_draught',
-    skillId: 'alchemy',
-    name: 'Synthesize Aurelia Panacea',
-    levelReq: 35,
-    durationTicks: 70,
-    inputs: [
-      { itemId: 'item_arcane_solvent', quantity: 1 },
-      { itemId: 'item_mandrake_root', quantity: 1 },
-      { itemId: 'item_royal_jelly', quantity: 1 },
-    ],
-    outputs: [{ itemId: 'item_philosopher_draught', minQty: 1, maxQty: 1, chance: 1 }],
-    xp: 120,
-    stationId: 'station_alembic_still',
-    stationTier: 2,
-    toolType: 'mortar',
-    tags: ['alchemy', 'consumable'],
-  }),
+  // v1.1.0 Part 3: rec_alch_philosopher_draught retired & aliased to recipe_cons_t4_mana_potion
 
   // 3. Glassblowing (Quarrying + Spelunking -> Vials & Lenses)
   makeRecipe({
@@ -831,57 +814,7 @@ export const MEGA_BATCH_2_RECIPES: RecipeDef[] = [
   }),
 
   // Support & Combat Munition Recipes (First Aid / Medicine / Surgery / Explosives)
-  makeRecipe({
-    id: 'rec_support_linen_bandage',
-    skillId: 'first_aid',
-    name: 'Roll Sterile Linen Bandage',
-    levelReq: 1,
-    durationTicks: 30,
-    inputs: [
-      { itemId: 'item_linen_bolt', quantity: 1 },
-      { itemId: 'item_herbal_soap', quantity: 1 },
-    ],
-    outputs: [{ itemId: 'item_linen_bandage', minQty: 2, maxQty: 2, chance: 1 }],
-    xp: 28,
-    stationId: 'station_herbalist_cauldron',
-    stationTier: 1,
-    tags: ['first_aid', 'medical'],
-  }),
-  makeRecipe({
-    id: 'rec_support_antidote_tincture',
-    skillId: 'medicine',
-    name: 'Compound Venom Antidote',
-    levelReq: 1,
-    durationTicks: 40,
-    inputs: [
-      { itemId: 'item_venom_gland', quantity: 1 },
-      { itemId: 'item_mint_leaf', quantity: 2 },
-      { itemId: 'item_glass_vial', quantity: 1 },
-    ],
-    outputs: [{ itemId: 'item_antidote_tincture', minQty: 1, maxQty: 2, chance: 1 }],
-    xp: 46,
-    stationId: 'station_herbalist_cauldron',
-    stationTier: 1,
-    toolType: 'scalpel',
-    tags: ['medicine', 'toxicology'],
-  }),
-  makeRecipe({
-    id: 'rec_support_surgical_suture',
-    skillId: 'surgery',
-    name: 'Prepare Silk Surgical Kit',
-    levelReq: 1,
-    durationTicks: 50,
-    inputs: [
-      { itemId: 'item_silk_bolt', quantity: 1 },
-      { itemId: 'item_pure_spirit', quantity: 1 },
-    ],
-    outputs: [{ itemId: 'item_surgical_suture', minQty: 1, maxQty: 1, chance: 1 }],
-    xp: 68,
-    stationId: 'station_herbalist_cauldron',
-    stationTier: 2,
-    toolType: 'scalpel',
-    tags: ['surgery', 'medical'],
-  }),
+  // v1.1.0 Part 3: legacy medical consumable recipes retired & aliased to finalized 216-item roster
   makeRecipe({
     id: 'rec_combat_blast_charge',
     skillId: 'explosives',

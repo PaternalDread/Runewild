@@ -1,5 +1,11 @@
 import type { ContentBundle } from '../content/bundle';
 import type { ContentId } from '../types/schema';
+import {
+  CONSUMABLE_FAMILIES,
+  CONSUMABLE_TIER_MATRIX_EXEMPT_IDS,
+  CONSUMABLE_TIER_TO_RARITY,
+  VALID_CONSUMABLE_SKILL_CATEGORIES,
+} from '../content/items/v100Consumables';
 
 export interface ContentLintIssue {
   file: string;
@@ -145,9 +151,11 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     loreEntries: loreIds,
   };
 
-  // 2. ID Stability & Deprecated Aliases Check
-  const aliases = bundle.idManifestLock.deprecatedAliases ?? {};
-  for (const [aliasId, targetId] of Object.entries(aliases)) {
+  // 2. ID Stability, Deprecated Aliases & v1.1.0 Manifest Retirement Rules
+  const aliases: Record<string, string> = { ...(bundle.idManifestLock.deprecatedAliases ?? {}) };
+  const retiredIds = bundle.idManifestLock.retiredIds ?? {};
+
+  for (const [aliasId, targetId] of Object.entries(bundle.idManifestLock.deprecatedAliases ?? {})) {
     if (allActiveIds.has(aliasId)) {
       issues.push({
         file: 'src/content/id-manifest.lock.json',
@@ -164,17 +172,66 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     }
   }
 
+  for (const [retiredId, entry] of Object.entries(retiredIds)) {
+    const aliasTo = typeof entry?.aliasTo === 'string' ? entry.aliasTo.trim() : '';
+    const deprecatedIn = typeof entry?.deprecatedIn === 'string' ? entry.deprecatedIn.trim() : '';
+
+    if (allActiveIds.has(retiredId)) {
+      issues.push({
+        file: 'src/content/id-manifest.lock.json',
+        field: `retiredIds.${retiredId}`,
+        reason: `Retired ID "${retiredId}" collides with an active ID (ID reuse forbidden).`,
+      });
+    }
+    if (!aliasTo) {
+      issues.push({
+        file: 'src/content/id-manifest.lock.json',
+        field: `retiredIds.${retiredId}.aliasTo`,
+        reason: `Retired ID "${retiredId}" is missing required aliasTo target.`,
+      });
+    } else if (aliasTo === retiredId) {
+      issues.push({
+        file: 'src/content/id-manifest.lock.json',
+        field: `retiredIds.${retiredId}.aliasTo`,
+        reason: `Retired ID "${retiredId}" cannot aliasTo itself.`,
+      });
+    } else if (!allActiveIds.has(aliasTo)) {
+      issues.push({
+        file: 'src/content/id-manifest.lock.json',
+        field: `retiredIds.${retiredId}.aliasTo`,
+        reason: `Retired ID "${retiredId}" aliasTo target "${aliasTo}" does not resolve to an active content ID.`,
+      });
+    } else {
+      aliases[retiredId] = aliasTo;
+    }
+
+    if (!deprecatedIn) {
+      issues.push({
+        file: 'src/content/id-manifest.lock.json',
+        field: `retiredIds.${retiredId}.deprecatedIn`,
+        reason: `Retired ID "${retiredId}" is missing required deprecatedIn version stamp (e.g. "v1.1.0").`,
+      });
+    }
+  }
+
+  const legacyDeprecatedAliases = bundle.idManifestLock.deprecatedAliases ?? {};
   for (const [domain, lockedList] of Object.entries(bundle.idManifestLock.shippedIds)) {
     const activeSet = domainIdSets[domain];
     if (!activeSet) continue;
     for (const lockedId of lockedList) {
       if (!activeSet.has(lockedId)) {
-        const aliasTarget = aliases[lockedId];
-        if (!aliasTarget || !activeSet.has(aliasTarget)) {
+        const retiredEntry = retiredIds[lockedId];
+        const retiredAlias = typeof retiredEntry?.aliasTo === 'string' ? retiredEntry.aliasTo.trim() : '';
+        const retiredVersion =
+          typeof retiredEntry?.deprecatedIn === 'string' ? retiredEntry.deprecatedIn.trim() : '';
+        const hasValidRetirement = Boolean(retiredAlias && retiredVersion && activeSet.has(retiredAlias));
+        const legacyAlias = legacyDeprecatedAliases[lockedId];
+        const hasValidLegacyAlias = Boolean(!retiredEntry && legacyAlias && activeSet.has(legacyAlias));
+        if (!hasValidRetirement && !hasValidLegacyAlias) {
           issues.push({
             file: 'src/content/id-manifest.lock.json',
             field: `shippedIds.${domain}`,
-            reason: `Shipped ID "${lockedId}" was removed or renamed without a valid deprecatedAlias.`,
+            reason: `Shipped ID "${lockedId}" was removed or renamed without a valid retiredIds entry (requires both aliasTo -> active ID and deprecatedIn).`,
           });
         }
       }
@@ -674,6 +731,13 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     if (enemy.factionId && !factionIds.has(resolve(enemy.factionId))) {
       issues.push({ file, field: `enemies.${enemy.id}.factionId`, reason: `Unknown factionId "${enemy.factionId}".` });
     }
+    if (enemy.isInstancedBoss === true && enemy.isElite === true) {
+      issues.push({
+        file,
+        field: `enemies.${enemy.id}`,
+        reason: `Enemy "${enemy.id}" cannot have both isInstancedBoss=true and isElite=true (flags must be mutually exclusive).`,
+      });
+    }
     for (const eab of enemy.abilities) {
       if (!abilityIds.has(resolve(eab.abilityId))) {
         issues.push({ file, field: `enemies.${enemy.id}.abilities`, reason: `Unknown abilityId "${eab.abilityId}".` });
@@ -741,9 +805,34 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
         issues.push({ file, field: `regions.${region.id}.resourceNodeIds`, reason: `Unknown actionId "${actId}".` });
       }
     }
+    const [bandMin, bandMax] = region.levelBand;
+    if (!Number.isFinite(bandMin) || !Number.isFinite(bandMax) || bandMin < 1 || bandMin > bandMax) {
+      issues.push({
+        file,
+        field: `regions.${region.id}.levelBand`,
+        reason: `Invalid levelBand [${bandMin}, ${bandMax}]: expected 1 <= minLevel <= maxLevel.`,
+      });
+    }
+    if (region.layer === 'anchor' && region.frontierMeta) {
+      issues.push({
+        file,
+        field: `regions.${region.id}.layer`,
+        reason: `Static Anchor region "${region.id}" must not carry frontierMeta.`,
+      });
+    }
     for (const eid of region.enemyIds) {
-      if (!enemyIds.has(resolve(eid))) {
+      const resolvedEid = resolve(eid);
+      if (!enemyIds.has(resolvedEid)) {
         issues.push({ file, field: `regions.${region.id}.enemyIds`, reason: `Unknown enemyId "${eid}".` });
+      } else {
+        const enemy = bundle.enemies.find((e) => e.id === resolvedEid);
+        if (enemy && (enemy.level < bandMin || enemy.level > bandMax)) {
+          issues.push({
+            file,
+            field: `regions.${region.id}.enemyIds`,
+            reason: `Out-of-band spawn "${enemy.id}" (Lv ${enemy.level}) outside region "${region.id}" levelBand [${bandMin}, ${bandMax}].`,
+          });
+        }
       }
     }
     for (const did of region.dungeonIds) {
@@ -925,6 +1014,170 @@ export function lintContentBundle(bundle: ContentBundle): ContentLintReport {
     checkCleanDisplayName('src/content/classes/index.ts', `classes.${cls.id}.nameKey`, cls.nameKey);
     for (const sub of cls.subclasses) {
       checkCleanDisplayName('src/content/classes/index.ts', `classes.${cls.id}.subclasses.${sub.id}.nameKey`, sub.nameKey);
+    }
+  }
+
+  // 12. Consumable Tier-Matrix, Canonical Rarity & Exemption Parity (v1.1.0 Part 3)
+  const validConsumableFamilyIds = new Set<string>(CONSUMABLE_FAMILIES.map((f) => f.id));
+  const validConsumableSkillCats = new Set<string>(VALID_CONSUMABLE_SKILL_CATEGORIES);
+  const frozenExemptSet = new Set<string>(CONSUMABLE_TIER_MATRIX_EXEMPT_IDS);
+  const familyTierItems = new Map<string, string[]>();
+  const categoryTierItems = new Map<string, string[]>();
+
+  const obtainableItemIds = new Set<string>();
+  for (const rec of bundle.recipes) {
+    for (const out of rec.outputs) obtainableItemIds.add(resolve(out.itemId));
+    for (const byp of rec.byproducts) obtainableItemIds.add(resolve(byp.itemId));
+  }
+  for (const act of bundle.actions) {
+    for (const out of act.outputs) obtainableItemIds.add(resolve(out.itemId));
+  }
+  for (const lt of bundle.lootTables) {
+    for (const drop of [...lt.fixedDrops, ...lt.rollingDrops]) obtainableItemIds.add(resolve(drop.itemId));
+  }
+  for (const shop of bundle.shops ?? []) {
+    for (const entry of [...shop.baseStock, ...shop.rotatingPool]) obtainableItemIds.add(resolve(entry.itemId));
+  }
+
+  for (const item of bundle.items) {
+    if (item.kind !== 'consumable') continue;
+    const file = 'src/content/items/v100Consumables.ts';
+    if (item.exemptFromTierMatrix === true) {
+      if (!frozenExemptSet.has(item.id)) {
+        issues.push({
+          file,
+          field: `items.${item.id}.exemptFromTierMatrix`,
+          reason: `Consumable "${item.id}" sets exemptFromTierMatrix=true but is not in the frozen allowlist (${CONSUMABLE_TIER_MATRIX_EXEMPT_IDS.join(', ')}).`,
+        });
+      }
+      continue;
+    }
+
+    const famId = item.consumableFamilyId;
+    const skillCat = item.consumableSkillCategory;
+    const tierIdx = item.tierIndex;
+
+    if (!famId || !validConsumableFamilyIds.has(famId)) {
+      issues.push({
+        file,
+        field: `items.${item.id}.consumableFamilyId`,
+        reason: `Non-exempt consumable "${item.id}" must declare a valid consumableFamilyId (or be in the frozen exemptFromTierMatrix allowlist).`,
+      });
+      continue;
+    }
+    if (!skillCat || !validConsumableSkillCats.has(skillCat)) {
+      issues.push({
+        file,
+        field: `items.${item.id}.consumableSkillCategory`,
+        reason: `Consumable "${item.id}" has invalid or missing consumableSkillCategory "${String(skillCat ?? '')}".`,
+      });
+    }
+    if (typeof tierIdx !== 'number' || !Number.isInteger(tierIdx) || tierIdx < 1 || tierIdx > 12) {
+      issues.push({
+        file,
+        field: `items.${item.id}.tierIndex`,
+        reason: `Consumable "${item.id}" must declare an integer tierIndex in 1..12.`,
+      });
+      continue;
+    }
+
+    const expectedRarity = CONSUMABLE_TIER_TO_RARITY[tierIdx];
+    if (item.fixedRarity !== expectedRarity) {
+      issues.push({
+        file,
+        field: `items.${item.id}.fixedRarity`,
+        reason: `Consumable "${item.id}" (T${tierIdx}) must have canonical fixedRarity "${expectedRarity}", got "${String(item.fixedRarity ?? 'none')}".`,
+      });
+    }
+
+    if (!obtainableItemIds.has(item.id)) {
+      issues.push({
+        file,
+        field: `items.${item.id}`,
+        reason: `Orphaned consumable "${item.id}" is neither craftable nor droppable.`,
+      });
+    }
+
+    const famKey = `${famId}::${tierIdx}`;
+    const famBucket = familyTierItems.get(famKey) ?? [];
+    famBucket.push(item.id);
+    familyTierItems.set(famKey, famBucket);
+
+    if (skillCat && validConsumableSkillCats.has(skillCat)) {
+      const catKey = `${skillCat}::${tierIdx}`;
+      const catBucket = categoryTierItems.get(catKey) ?? [];
+      catBucket.push(item.id);
+      categoryTierItems.set(catKey, catBucket);
+    }
+  }
+
+  for (const fam of CONSUMABLE_FAMILIES) {
+    for (let tier = 1; tier <= 12; tier += 1) {
+      const ids = familyTierItems.get(`${fam.id}::${tier}`) ?? [];
+      if (ids.length === 0) {
+        issues.push({
+          file: 'src/content/items/v100Consumables.ts',
+          field: `consumableMatrix.family.${fam.id}.T${tier}`,
+          reason: `Empty consumable tier-matrix slot for family "${fam.id}" at tier ${tier}.`,
+        });
+      } else if (ids.length > 1) {
+        issues.push({
+          file: 'src/content/items/v100Consumables.ts',
+          field: `consumableMatrix.family.${fam.id}.T${tier}`,
+          reason: `Duplicate consumable rarity/variant entries for family "${fam.id}" at tier ${tier}: ${ids.join(', ')}.`,
+        });
+      }
+    }
+  }
+
+  for (const cat of VALID_CONSUMABLE_SKILL_CATEGORIES) {
+    for (let tier = 1; tier <= 12; tier += 1) {
+      const ids = categoryTierItems.get(`${cat}::${tier}`) ?? [];
+      if (ids.length === 0) {
+        issues.push({
+          file: 'src/content/items/v100Consumables.ts',
+          field: `consumableMatrix.skillCategory.${cat}.T${tier}`,
+          reason: `Empty consumable tier-matrix slot for skillCategory "${cat}" at tier ${tier}.`,
+        });
+      }
+    }
+  }
+
+  // v1.1.0 Part 6: Combat gear lifeskill-stat ban (lifeskill stats allowed ONLY on Pathfinder Artisan, toolBelt, consumables & Tree 3 Mastery)
+  for (const item of bundle.items) {
+    if (item.kind !== 'equipment') continue;
+    if (item.equipDomain === 'lifeskill') continue;
+    if (item.archetypeTag === 'non_combat_unified') continue;
+    if (item.setId && item.setId.startsWith('set_pathfinder')) continue;
+    const stats = item.baseStats as Record<string, unknown> | undefined;
+    if (!stats) continue;
+    for (const [statKey, val] of Object.entries(stats)) {
+      if (
+        (statKey === 'guileAndTrade' ||
+          statKey === 'loreAndExploration' ||
+          statKey === 'scienceAndMedicine' ||
+          statKey === 'gatheringSpeedPct' ||
+          statKey === 'gatherSpeedPct' ||
+          statKey === 'craftingSpeedPct' ||
+          statKey === 'multiCraftChancePct' ||
+          statKey === 'yieldPct' ||
+          statKey === 'skillingXpPct' ||
+          statKey === 'qsBonus' ||
+          statKey === 'toolSpeedPct' ||
+          statKey === 'toolFailReductionPct' ||
+          statKey === 'doubleDropPct' ||
+          statKey === 'foragingYieldPct' ||
+          statKey === 'miningYieldPct' ||
+          statKey === 'fishingSpeedPct') &&
+        typeof val === 'number' &&
+        val !== 0
+      ) {
+        issues.push({
+          file: 'src/content/items',
+          field: `items.${item.id}.baseStats.${statKey}`,
+          reason: `Combat equipment "${item.id}" contains forbidden non-zero lifeskill stat "${statKey}" (${val}).`,
+        });
+      }
     }
   }
 

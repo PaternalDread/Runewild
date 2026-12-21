@@ -35,6 +35,7 @@ import {
   computeSalvageOutputs,
   resolveSalvageXpPreview,
 } from '../sim/crafting';
+import { LEGACY_CLAMPED_BANK_DEPOSIT_REASON } from '../sim/worldTierRules';
 import {
   TOOL_BELT_SLOTS,
   checkEquipEligibility,
@@ -1603,8 +1604,14 @@ export function InventoryGearView({
                     )}
                     <button
                       type="button"
-                      disabled={bankFull}
-                      title={bankFull ? 'Shared Bank Full' : 'Deposit to Shared Bank'}
+                      disabled={bankFull || Boolean(inst.legacyClamped)}
+                      title={
+                        inst.legacyClamped
+                          ? LEGACY_CLAMPED_BANK_DEPOSIT_REASON
+                          : bankFull
+                            ? 'Shared Bank Full'
+                            : 'Deposit to Shared Bank'
+                      }
                       onClick={() =>
                         sendIntent({
                           type: 'DEPOSIT_TO_BANK',
@@ -1613,7 +1620,7 @@ export function InventoryGearView({
                       }
                       className="min-h-[30px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] disabled:opacity-45 disabled:cursor-not-allowed hover:border-[var(--accent-gold)]"
                     >
-                      To Bank
+                      {inst.legacyClamped ? 'Bank Locked' : 'To Bank'}
                     </button>
                     {salvage && salvage.returnedItems.length > 0 && (
                       <button
@@ -2377,6 +2384,14 @@ export function BankAndShopView({
                             {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
                           </span>{' '}
                           · {unitVal}g ea
+                          {inst.legacyClamped && (
+                            <span
+                              title={LEGACY_CLAMPED_BANK_DEPOSIT_REASON}
+                              className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[9px] font-semibold"
+                            >
+                              Legacy-Clamped · Withdraw Only
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -2588,6 +2603,14 @@ export function BankAndShopView({
                         </div>
                         <div className="text-[10px] font-mono-num" style={{ color: tierDef?.colorHex }}>
                           {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
+                          {inst.legacyClamped && (
+                            <span
+                              title={LEGACY_CLAMPED_BANK_DEPOSIT_REASON}
+                              className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[9px] font-semibold"
+                            >
+                              Legacy-Clamped
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -2597,6 +2620,7 @@ export function BankAndShopView({
                               type="number"
                               min={1}
                               max={inst.quantity}
+                              disabled={Boolean(inst.legacyClamped)}
                               aria-label={`Deposit quantity for ${def ? contentRegistry.strings.t(def.nameKey) : inst.itemId}`}
                               value={customItemQtys[inst.instanceId] ?? String(Math.min(inst.quantity, 10))}
                               onChange={(e) =>
@@ -2605,10 +2629,12 @@ export function BankAndShopView({
                                   [inst.instanceId]: e.target.value,
                                 }))
                               }
-                              className="w-14 min-h-[28px] px-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-mono-num"
+                              className="w-14 min-h-[28px] px-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-mono-num disabled:opacity-45"
                             />
                             <button
                               type="button"
+                              disabled={Boolean(inst.legacyClamped)}
+                              title={inst.legacyClamped ? LEGACY_CLAMPED_BANK_DEPOSIT_REASON : 'Deposit selected quantity'}
                               onClick={() =>
                                 sendIntent({
                                   type: 'DEPOSIT_TO_BANK',
@@ -2616,12 +2642,14 @@ export function BankAndShopView({
                                   quantity: getCustomQtyFor(inst.instanceId, inst.quantity),
                                 })
                               }
-                              className="min-h-[28px] px-2 rounded-md border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold"
+                              className="min-h-[28px] px-2 rounded-md border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               Put
                             </button>
                             <button
                               type="button"
+                              disabled={Boolean(inst.legacyClamped)}
+                              title={inst.legacyClamped ? LEGACY_CLAMPED_BANK_DEPOSIT_REASON : 'Deposit 1'}
                               onClick={() =>
                                 sendIntent({
                                   type: 'DEPOSIT_TO_BANK',
@@ -2629,7 +2657,7 @@ export function BankAndShopView({
                                   quantity: 1,
                                 })
                               }
-                              className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px]"
+                              className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] text-[11px] disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               +1
                             </button>
@@ -2637,15 +2665,17 @@ export function BankAndShopView({
                         )}
                         <button
                           type="button"
+                          disabled={Boolean(inst.legacyClamped)}
+                          title={inst.legacyClamped ? LEGACY_CLAMPED_BANK_DEPOSIT_REASON : 'Deposit all to Shared Bank'}
                           onClick={() =>
                             sendIntent({
                               type: 'DEPOSIT_TO_BANK',
                               instanceId: inst.instanceId,
                             })
                           }
-                          className="min-h-[28px] px-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold"
+                          className="min-h-[28px] px-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          All
+                          {inst.legacyClamped ? 'Blocked' : 'All'}
                         </button>
                       </div>
                     </div>

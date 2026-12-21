@@ -173,8 +173,10 @@ describe('Runewild v1.0.0 — Economy, Gear Math, WT1-10, 3-Tier Rebirth, Raids,
     expect(c2).toBeGreaterThan(c1);
 
     // Live REROLL_ITEM_AFFIXES intent charges gold and increments affixRerollCount
+    // (v1.1.0 gates Transcendent reforge behind account-wide WT8 unlock)
     let state = createInitialSaveState({ seed: 10002, skipFirstRunModal: true });
     const charId = state.activeCharacterId;
+    state.account.highestWorldTierUnlocked = 8;
     state.characters[charId].carriedGold = 50000;
     state = dispatchIntent(
       state,
@@ -407,12 +409,13 @@ describe('Runewild v1.0.0 — Economy, Gear Math, WT1-10, 3-Tier Rebirth, Raids,
     // Gear swap must be rejected during Abyssal run
     expect(swapAttempt.characters[charId].equipment.chest).toBeUndefined();
 
-    // Scale checks
-    expect(contentRegistry.sets.all().length).toBe(693);
-    expect(contentRegistry.enemies.all().length).toBeGreaterThanOrEqual(520);
-    expect(
-      contentRegistry.items.all().filter((i) => i.kind === 'consumable').length
-    ).toBeGreaterThanOrEqual(504);
+    // Scale checks (v1.1.0: 252 consolidated sets, 216 finalized tier-matrix consumables + 3 frozen exempt)
+    expect(contentRegistry.sets.all().length).toBe(252);
+    expect(contentRegistry.enemies.all().length).toBeGreaterThanOrEqual(180);
+    expect(contentRegistry.enemies.all().length).toBeLessThanOrEqual(200);
+    const allConsumables = contentRegistry.items.all().filter((i) => i.kind === 'consumable');
+    expect(allConsumables.filter((i) => !i.exemptFromTierMatrix).length).toBe(216);
+    expect(allConsumables.length).toBe(219);
     expect(contentRegistry.quests.all().length).toBeGreaterThanOrEqual(210);
     expect(V100_ACHIEVEMENTS.length).toBe(72);
 
@@ -498,10 +501,10 @@ describe('Runewild v1.0.0 — Economy, Gear Math, WT1-10, 3-Tier Rebirth, Raids,
     expect(lint.stats.dagEdges).toBeGreaterThan(0);
 
     // 1.0.2 version parity across package.json, APP_VERSION, CURRENT_CONTENT_VERSION, manifestLock, electron-builder, workflow
-    expect(packageJson.version).toBe('1.0.3');
-    expect(APP_VERSION).toBe('1.0.3');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.0.3');
-    expect(manifestLock.contentVersion).toBe('1.0.3');
+    expect(packageJson.version).toBe('1.1.0');
+    expect(APP_VERSION).toBe('1.1.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.0');
+    expect(manifestLock.contentVersion).toBe('1.1.0');
     expect(electronBuilderConfig.appId).toBe('com.runewild.desktop');
     expect(electronBuilderConfig.productName).toBe('Runewild');
     expect(electronBuilderConfig.nsis?.deleteAppDataOnUninstall).toBe(false);

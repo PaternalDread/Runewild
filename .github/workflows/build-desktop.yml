@@ -32,6 +32,20 @@ jobs:
       - name: Run TypeScript & Content Linter
         run: npm run lint
 
+      - name: Verify Strict 1.1.0 Version Parity & Combat Lifeskill-Stat Ban
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($pkgVer -ne "1.1.0") {
+            throw "package.json version must be 1.1.0, got '$pkgVer'"
+          }
+          $manifestVer = (Get-Content src/content/id-manifest.lock.json -Raw | ConvertFrom-Json).contentVersion
+          if ($manifestVer -ne "1.1.0") {
+            throw "id-manifest.lock.json contentVersion must be 1.1.0, got '$manifestVer'"
+          }
+          Write-Host "Strict 1.1.0 parity confirmed (package.json + id-manifest.lock.json)."
+
       - name: Run Full Test Suite
         run: npx vitest run --maxWorkers=2
 
@@ -162,22 +176,34 @@ jobs:
             throw "SHA-512 mismatch for '$resolvedPrimary'! latest.yml='$expectedSha512', actual='$actualSha512'"
           }
 
-          # 5. Verify .blockmap if generated for the installer
+          # 5. Verify .blockmap MUST exist and be non-empty (hard release gate)
           $blockmapPath = Resolve-ArtifactPath $outDir "$primaryRef.blockmap"
           if (-not $blockmapPath) {
             $blockmapPath = "$resolvedPrimary.blockmap"
           }
-          if (Test-Path $blockmapPath -PathType Leaf) {
-            $bmSize = (Get-Item $blockmapPath).Length
-            if ($bmSize -le 0) {
-              throw "Blockmap is empty: $blockmapPath"
-            }
-            Write-Host "Verified blockmap: $(Split-Path $blockmapPath -Leaf) ($bmSize bytes)"
-          } else {
-            Write-Warning "No .blockmap file generated alongside $(Split-Path $resolvedPrimary -Leaf)"
+          if (-not (Test-Path $blockmapPath -PathType Leaf)) {
+            throw "Missing required .blockmap artifact alongside $(Split-Path $resolvedPrimary -Leaf)"
+          }
+          $bmSize = (Get-Item $blockmapPath).Length
+          if ($bmSize -le 0) {
+            throw "Blockmap is empty: $blockmapPath"
+          }
+          Write-Host "Verified blockmap: $(Split-Path $blockmapPath -Leaf) ($bmSize bytes)"
+
+          # 6. Verify ALL 4 required release artifacts exist with non-zero size
+          $exeFiles = Get-ChildItem -Path $outDir -Filter "*.exe" -File | Where-Object { $_.Length -gt 0 }
+          $zipFiles = Get-ChildItem -Path $outDir -Filter "*.zip" -File | Where-Object { $_.Length -gt 0 }
+          if (-not $exeFiles -or $exeFiles.Count -eq 0) {
+            throw "Missing non-empty Windows NSIS/portable .exe artifact in $outDir"
+          }
+          if (-not $zipFiles -or $zipFiles.Count -eq 0) {
+            throw "Missing non-empty portable .zip artifact in $outDir"
+          }
+          if ((Get-Item $ymlPath).Length -le 0) {
+            throw "latest.yml is empty: $ymlPath"
           }
 
-          Write-Host "Verified latest.yml v$ymlVer -> $(Split-Path $resolvedPrimary -Leaf) (SHA-512 exact match)"
+          Write-Host "Verified ALL 4 required release artifacts (latest.yml, .exe, .blockmap, .zip) v$ymlVer -> $(Split-Path $resolvedPrimary -Leaf) (SHA-512 exact match)"
 
       - name: Upload Windows Installer, Portable, and Auto-Update Metadata Artifacts
         uses: actions/upload-artifact@v5

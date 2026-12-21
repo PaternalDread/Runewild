@@ -65,7 +65,7 @@ export const FRONTIER_SECTOR_CONFIGS: Record<FrontierSectorId, FrontierSectorCon
   east: {
     id: 'east',
     name: 'Cinder Expanse',
-    subtitle: 'Volcanic calderas, starmetal mesas, and ash-swept steppes past Pyrepeak & Krag’Gor Wastes.',
+    subtitle: 'Volcanic calderas, starmetal mesas, and ash-swept steppes past Pyrepeak & Krag-Gor Wastes.',
     landmasses: ['Ember-Scar Shelf', 'Khoros Steppe', 'Starmetal Caldera', 'Ashwind Reach'],
     originAnchorIds: ['pyrepeak', 'krag_gor_wastes', 'khaz_dweorg_hold'],
     biomes: ['volcanic_badlands', 'cinder_mesa', 'obsidian_steppe', 'magma_basin'],
@@ -239,6 +239,18 @@ export function getAllRegions(
     return a.id.localeCompare(b.id);
   });
   return [...staticList, ...frontierList];
+}
+
+/**
+ * Static Anchor Hunting Grounds only (v1.1.0 Part 5 audit):
+ * Excludes Frontier threshold (`layer === 'frontier'`) and procedurally generated Frontier zones.
+ */
+export function getStaticHuntingGroundRegions(
+  registry: ContentRegistry = contentRegistry
+): RegionDef[] {
+  return registry.regions
+    .all()
+    .filter((reg) => reg.layer === 'anchor' && !reg.frontierMeta);
 }
 
 export function getRegionDisplayName(

@@ -120,15 +120,18 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
     expect(EQUIP_SLOTS.length).toBe(12);
     expect((CANONICAL_EQUIP_SLOTS as readonly string[]).includes('tool')).toBe(false);
 
-    // 693 active sets: 92 prior combat/generic + 600 v1.0.0 subclass sets + 1 Unified Non-Combat Pathfinder (0 scrapped skill_category_hybrid sets)
+    // 252 active sets: 240 Base Class T1-T12 + 12 Pathfinder Artisan T1-T12 (0 scrapped skill_category_hybrid sets)
     const sets = contentRegistry.sets.all();
-    expect(sets.length).toBe(693);
+    expect(sets.length).toBe(252);
     expect(sets.filter((s) => s.archetypeTag === 'skill_category_hybrid').length).toBe(0);
+    const pathfinderSets = sets.filter((s) => s.archetypeTag === 'non_combat_unified');
+    expect(pathfinderSets.length).toBe(12);
+    expect(pathfinderSets.reduce((sum, s) => sum + s.pieceItemIds.length, 0)).toBe(120);
     const unified = contentRegistry.sets.get(UNIFIED_NON_COMBAT_SET_ID)!;
     expect(unified).toBeDefined();
     expect(unified.archetypeTag).toBe('non_combat_unified');
     expect(unified.appliesToAllNonCombat).toBe(true);
-    expect(unified.pieceItemIds.length).toBe(120); // 10 non-weapon slots x 12 tiers
+    expect(unified.pieceItemIds.length).toBe(10); // 10 non-weapon slots for T12
 
     // Verify exactly 126 non-combat skills exist across the 6 non-combat categories (and 24 combat skills)
     const nonCombatCategories: SkillCategory[] = [
@@ -155,12 +158,14 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
         s = dispatchIntent(s, { type: 'EQUIP_ITEM', instanceId: inst.instanceId }, contentRegistry).state;
       }
       // Also equip a 2H combat weapon to prove main_hand/off_hand stay completely free for combat weapons!
-      const twoHandSet = contentRegistry.sets.all().find((st) => st.archetypeTag === 'weapon_2h')!;
+      const twoHandItemId = `item_${s.characters[s.activeCharacterId].classId}_t6_2h`;
       s = dispatchIntent(
         s,
-        { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: twoHandSet.id, tier: 'epic', autoEquip: true },
+        { type: 'DEV_SPAWN_ITEM', itemId: twoHandItemId, tier: 'epic', quantity: 1 },
         contentRegistry
       ).state;
+      const thInst = s.characters[s.activeCharacterId].inventory.find((i) => i.itemId === twoHandItemId)!;
+      s = dispatchIntent(s, { type: 'EQUIP_ITEM', instanceId: thInst.instanceId }, contentRegistry).state;
 
       if (withTools) {
         for (const toolItemId of [
@@ -404,7 +409,7 @@ describe('Runewild v0.9.0 — Active Task Fix, 12-Slot Unified Non-Combat Gear, 
 
     // Content version bumped to latest (1.0.2)
     expect(mig.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.contentVersion).toBe('1.0.3');
+    expect(mig.contentVersion).toBe('1.1.0');
 
     // Legacy `equipment.tool` removed; T12 pickaxe placed into toolBelt.pickaxe, old copper pickaxe preserved in inventory
     expect('tool' in mCh.equipment).toBe(false);

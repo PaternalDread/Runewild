@@ -124,7 +124,11 @@ export function classifyDevItemCategory(item: ItemDef): Exclude<DevItemCategoryI
 }
 
 export function classifyDevSetCategory(setDef: EquipmentSetDef): Exclude<DevSetCategoryId, 'all'> {
-  if (setDef.archetypeTag === 'armor_4pc' || setDef.archetypeTag === 'jewelry_6pc') {
+  if (
+    setDef.archetypeTag === 'class_combat_full' ||
+    setDef.archetypeTag === 'armor_4pc' ||
+    setDef.archetypeTag === 'jewelry_6pc'
+  ) {
     return 'base_class';
   }
   if (setDef.archetypeTag === 'subclass_armor') return 'subclass';
@@ -139,6 +143,9 @@ function getSetPieceRoleLabel(setDef: EquipmentSetDef): string {
   const reqs = setDef.bonuses.map((b) => `${b.requiredPieces}pc`).join('/');
   if (setDef.archetypeTag === 'non_combat_unified') {
     return `${reqs} · All 126 Non-Combat + Tool Belt Synergy`;
+  }
+  if (setDef.archetypeTag === 'class_combat_full') {
+    return `${reqs} · Base Class Full Combat Set (13pc)`;
   }
   if (setDef.archetypeTag === 'subclass_armor') return `${reqs} · Subclass Armor Set`;
   if (setDef.archetypeTag === 'armor_4pc') return `${reqs} · Base Class Armor Set`;
@@ -415,11 +422,11 @@ export function DevToolsPanel({
           <div className="rounded-xl border border-[var(--accent-gold)]/40 bg-[var(--bg-elevated)] p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-[var(--accent-gold)]">
-                Simulation Speed Multiplier (1× – 50×)
+                Simulation Speed Multiplier (1× – 20×)
               </span>
               <div className="flex items-center gap-2 font-mono-num">
                 <strong className="text-sm text-[var(--accent-gold)]">{simSpeed}×</strong>
-                {[1, 5, 10, 20, 50].map((mult) => (
+                {[1, 2, 5, 10, 20].map((mult) => (
                   <button
                     key={mult}
                     type="button"
@@ -435,7 +442,7 @@ export function DevToolsPanel({
               type="range"
               aria-label="Simulation Speed Multiplier"
               min={1}
-              max={50}
+              max={20}
               step={1}
               value={simSpeed}
               onChange={(e) =>
@@ -659,6 +666,38 @@ export function DevToolsPanel({
                   Class Lv {lv}
                 </button>
               ))}
+            </div>
+            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+              <div className="font-semibold text-[var(--text-secondary)]">
+                Lv500 Talent Sandbox Presets
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['max_sub_a', 'Max Subclass A'],
+                    ['max_sub_b', 'Max Subclass B'],
+                    ['hybrid_80_80', 'Hybrid 80/80'],
+                    ['full_mastery', 'Full Mastery'],
+                    ['reset_all', 'Reset All'],
+                  ] as const
+                ).map(([presetId, label]) => (
+                  <button
+                    key={presetId}
+                    type="button"
+                    data-testid={`dev-talent-preset-${presetId}`}
+                    onClick={() =>
+                      sendIntent({ type: 'DEV_APPLY_TALENT_PRESET', preset: presetId })
+                    }
+                    className={`min-h-[30px] px-2.5 rounded-lg border font-semibold ${
+                      presetId === 'reset_all'
+                        ? 'border-red-500/40 bg-red-500/10 text-red-300'
+                        : 'border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap gap-2">
               <button

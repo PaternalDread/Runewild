@@ -206,6 +206,10 @@ export interface IncomingItemSpec {
   upgradeLevel?: number;
   affixes?: ItemAffixRoll[];
   affixRerollCount?: number;
+  awakened?: boolean;
+  sockets?: ItemInstance['sockets'];
+  quarantinedSockets?: ItemInstance['quarantinedSockets'];
+  legacyClamped?: boolean;
   locked?: boolean;
   isHeirloom?: boolean;
   equipDomain?: EquipDomain;
@@ -243,6 +247,14 @@ function buildTemplateInstance(
     ...(spec.affixRerollCount !== undefined && spec.affixRerollCount > 0
       ? { affixRerollCount: spec.affixRerollCount }
       : {}),
+    ...(spec.awakened ? { awakened: true } : {}),
+    ...(spec.sockets && spec.sockets.length > 0
+      ? { sockets: spec.sockets.map((s) => ({ ...s })) }
+      : {}),
+    ...(spec.quarantinedSockets && spec.quarantinedSockets.length > 0
+      ? { quarantinedSockets: spec.quarantinedSockets.map((s) => ({ ...s })) }
+      : {}),
+    ...(spec.legacyClamped ? { legacyClamped: true } : {}),
     ...(spec.locked ? { locked: true } : {}),
     ...(spec.isHeirloom ? { isHeirloom: true } : {}),
     ...(spec.equipDomain ? { equipDomain: spec.equipDomain } : {}),
@@ -587,7 +599,7 @@ export function compactStacksInPlace(
       continue;
     }
 
-    const bucketKey = `${computeItemStackKey(normalized, registry)}::${normalized.locked ? 'L' : 'U'}`;
+    const bucketKey = `${computeItemStackKey(normalized, registry)}::${normalized.locked ? 'L' : 'U'}::${normalized.legacyClamped ? 'C' : 'N'}`;
     let bucketList = openBuckets.get(bucketKey);
     if (!bucketList) {
       bucketList = [];
@@ -805,7 +817,8 @@ export function routeItemWithSpillover(params: {
   }
 
   // Step 3: Spill to Shared Bank (merge then free slots < maxSlots)
-  if (rem > 0) {
+  // v1.1.0 Part 2: legacyClamped items are strictly blocked from entering Shared Bank (spill directly to Overflow instead).
+  if (rem > 0 && !spec.legacyClamped) {
     const bankRes = addItemToContainerWithCap({
       items: state.sharedBank.items,
       spec: { ...spec, quantity: rem },
@@ -1249,3 +1262,44 @@ export function normalizeEquipSlotId(slot: string): EquipSlotId | undefined {
   if (isEquipSlotId(slot)) return slot;
   return LEGACY_EQUIP_SLOT_MAP[slot];
 }
+
+export const LIFESKILL_STAT_KEYS = Object.freeze([
+  'gatheringSpeedPct',
+  'gatheringYieldPct',
+  'craftingSpeedPct',
+  'craftingQuality',
+  'qualityScoreBonus',
+  'processingSpeedPct',
+  'yieldBonusPct',
+  'lifeskillXpPct',
+  'skillingSpeedPct',
+  'salvageYieldPct',
+  'foragingYieldPct',
+  'miningSpeedPct',
+  'farmingYieldPct',
+  'fishingSpeedPct',
+  'alchemyPotencyPct',
+  'smithingQuality',
+] as const);
+
+export function findLifeskillStatViolationsOnCombatItem(
+  item: ItemDef
+): string[] {
+  if (!item || item.kind !== 'equipment') return [];
+  const isLifeskill =
+    item.id.includes('pathfinder') ||
+    item.archetypeTag === 'non_combat_unified' ||
+    item.equipDomain === 'lifeskill';
+  if (isLifeskill) return [];
+  const stats = item.baseStats as Record<string, number | undefined> | undefined;
+  if (!stats) return [];
+  const bannedSet = new Set<string>(LIFESKILL_STAT_KEYS);
+  const violations: string[] = [];
+  for (const [key, val] of Object.entries(stats)) {
+    if (bannedSet.has(key) && typeof val === 'number' && val !== 0) {
+      violations.push(key);
+    }
+  }
+  return violations;
+}
+

@@ -59,7 +59,7 @@ describe('Runewild v0.9.1 — Display-Name Tier Cleanup, Fresh-Save Prestige Fix
     const ch = fresh.characters[charId];
 
     expect(fresh.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(fresh.contentVersion).toBe('1.0.3');
+    expect(fresh.contentVersion).toBe('1.1.0');
     expect(fresh.account.legacyPoints).toBe(0);
     expect(fresh.account.legacyUpgrades).toEqual({});
     expect(fresh.account.accountLevel).toBe(1);
@@ -126,7 +126,7 @@ describe('Runewild v0.9.1 — Display-Name Tier Cleanup, Fresh-Save Prestige Fix
 
     // Individual set piece spawn adds only that 1 item, NOT the entire set
     let soloState = createInitialSaveState({ seed: 9193, skipFirstRunModal: true });
-    const warriorSet = contentRegistry.sets.all().find((s) => s.archetypeTag === 'armor_4pc')!;
+    const warriorSet = contentRegistry.sets.all().find((s) => s.archetypeTag === 'class_combat_full')!;
     const singlePieceId = warriorSet.pieceItemIds[0]!;
     soloState = dispatchIntent(
       soloState,
@@ -156,7 +156,7 @@ describe('Runewild v0.9.1 — Display-Name Tier Cleanup, Fresh-Save Prestige Fix
     const mig = migrateSaveState(v090Save, contentRegistry);
     expect(mig.ok).toBe(true);
     expect(mig.state!.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.state!.contentVersion).toBe('1.0.3');
+    expect(mig.state!.contentVersion).toBe('1.1.0');
     expect(mig.state!.account.legacyPoints).toBe(42);
     expect(mig.state!.characters[charId].carriedGold).toBe(777);
   });

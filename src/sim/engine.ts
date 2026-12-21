@@ -17,6 +17,7 @@ import {
   fleeCombatOnDraft,
   getEffectiveCombatAutoCastMode,
   getNextCombatEventDelta,
+  redeployPartyMemberInCombatOnDraft,
   runCharacterDuelOnDraft,
   setCombatAutoCastModeOnDraft,
   setSlottedAbilityOnDraft,
@@ -25,6 +26,7 @@ import {
   startDungeonV100OnDraft,
   startInfiniteDungeonOnDraft,
   startPartyCombatOnDraft,
+  tickPartyAutoFollowRetriesOnDraft,
   triggerAbilityOnDraft,
 } from './combat';
 import {
@@ -32,8 +34,8 @@ import {
   deletePartyPresetOnDraft,
   disbandPartyOnDraft,
   formPartyOnDraft,
-  getActiveCombatPartyFollowerIds,
   leavePartyOnDraft,
+  resolveAutoFollowFollowersOnDraft,
   savePartyPresetOnDraft,
   setPartyLeaderOnDraft,
   setPartyMemberRoleOnDraft,
@@ -69,6 +71,17 @@ import {
 } from './endgame';
 import { evaluateAchievementsOnDraft } from './achievements';
 import {
+  allocateTalentPointOnDraft,
+  applyDevTalentPresetOnDraft,
+  applyTalentBlueprintOnDraft,
+  autoSaveTalentsOnCloseDraft,
+  clearTalentBlueprintOnDraft,
+  deallocateTalentPointOnDraft,
+  progressRebirthTalentBlueprintOnLevelUpInPlace,
+  resetActiveTalentsOnDraft,
+  saveTalentBlueprintOnDraft,
+} from './talents';
+import {
   autoEquipBestGearOnDraft,
   autoEquipLoadoutOnDraft,
   bulkSalvageOnDraft,
@@ -90,6 +103,7 @@ import {
   repairEquippedItemOnDraft,
   rerollItemAffixesOnDraft,
   respecClassOnDraft,
+  salvageAllLegacyGearOnDraft,
   salvageEquippedItemOnDraft,
   selectSubclassOnDraft,
   setActiveLoadoutOnDraft,
@@ -410,6 +424,10 @@ function tryStartNextQueueEntry(
     }
 
     if (head.kind === 'craft') {
+      const resolvedTargetId = registry.resolveId(head.targetId);
+      if (resolvedTargetId !== head.targetId) {
+        head.targetId = resolvedTargetId;
+      }
       const recipeDef = registry.recipes.get(head.targetId);
       if (!recipeDef) {
         char.actionQueue.shift();
@@ -429,6 +447,28 @@ function tryStartNextQueueEntry(
         draft.sharedBank.maxSlots
       );
       if (!blocking.canCraft) {
+        if (blocking.missingWorldTier) {
+          // Part 3 rule: Hold WT-gated craft entries in queue (never drop or consume inputs/catalysts)
+          head.held = true;
+          head.heldReason = blocking.wtLockBadge ?? `Requires WT ${blocking.requiredWorldTier ?? 5}`;
+          char.activeTask = {
+            kind: 'idle',
+            progressTicks: 0,
+            durationTicks: 0,
+            cyclesCompleted: 0,
+          };
+          return false;
+        }
+        if (head.held) {
+          head.heldReason = blocking.missingInputs ? 'Missing Catalyst' : (blocking.blockingReason ?? head.heldReason);
+          char.activeTask = {
+            kind: 'idle',
+            progressTicks: 0,
+            durationTicks: 0,
+            cyclesCompleted: 0,
+          };
+          return false;
+        }
         char.actionQueue.shift();
         events.push({
           type: 'QUEUE_ADVANCED',
@@ -436,6 +476,10 @@ function tryStartNextQueueEntry(
           reason: 'resource_exhausted',
         });
         continue;
+      }
+      if (head.held) {
+        delete head.held;
+        delete head.heldReason;
       }
       const consumed = consumeCombinedInputsWithMeta(
         char.inventory,
@@ -1714,6 +1758,17 @@ export function advanceState(
   draft.totalTicks += ticks;
   draft.rngState = rng;
 
+  // Next-tick single Auto-Follow retry for temporary zone-transition locks (O(1) skip when none pending)
+  if (
+    ticks > 0 &&
+    draft.account.partyState?.active &&
+    draft.account.partyState.members.some(
+      (m) => m.pendingAutoFollowRetry || (m.zoneTransitionLockTicks ?? 0) > 0
+    )
+  ) {
+    tickPartyAutoFollowRetriesOnDraft(draft, registry, events);
+  }
+
   // Record played ticks once per advanceState call (O(1) overhead)
   ensureAccountStats(draft.account).totalTicksPlayed += ticks;
   const activeForStats = draft.characters[draft.activeCharacterId];
@@ -2655,7 +2710,13 @@ export function dispatchIntent(
 
     case 'START_COMBAT': {
       stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
-      const followerIds = getActiveCombatPartyFollowerIds(draft, char.id);
+      const followRes = resolveAutoFollowFollowersOnDraft({
+        state: draft,
+        leaderId: char.id,
+        activityKind: 'hunting',
+        registry,
+      });
+      const followerIds = followRes.eligibleFollowerIds;
       const ok =
         followerIds.length > 0
           ? startPartyCombatOnDraft({
@@ -2683,7 +2744,15 @@ export function dispatchIntent(
 
     case 'START_DUNGEON': {
       stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
-      const followerIds = getActiveCombatPartyFollowerIds(draft, char.id);
+      const dungDef = registry.dungeons.get(intent.dungeonId);
+      const followRes = resolveAutoFollowFollowersOnDraft({
+        state: draft,
+        leaderId: char.id,
+        activityKind: dungDef?.isRaid ? 'raid' : 'dungeon',
+        dungeonId: intent.dungeonId,
+        registry,
+      });
+      const followerIds = followRes.eligibleFollowerIds;
       const ok =
         followerIds.length > 0
           ? startDungeonV100OnDraft({
@@ -2951,8 +3020,14 @@ export function dispatchIntent(
 
     case 'START_INFINITE_DUNGEON': {
       stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
-      const followerIds =
-        intent.partyMemberIds ?? getActiveCombatPartyFollowerIds(draft, char.id);
+      const followRes = resolveAutoFollowFollowersOnDraft({
+        state: draft,
+        leaderId: char.id,
+        activityKind: 'infinite',
+        explicitMemberIds: intent.partyMemberIds,
+        registry,
+      });
+      const followerIds = followRes.eligibleFollowerIds;
       const ok = startInfiniteDungeonOnDraft({
         state: draft,
         character: char,
@@ -3238,7 +3313,11 @@ export function dispatchIntent(
       const targetClassId = intent.classId ?? char.classId;
       if (!registry.classes.get(targetClassId)) return { state, events: [] };
       const targetLv = Math.max(1, Math.min(MAX_LEVEL, Math.floor(intent.level)));
+      const prevLv = char.classLevels[targetClassId]?.level ?? 1;
       char.classLevels[targetClassId] = { level: targetLv, xp: 0 };
+      if (targetClassId === char.classId && targetLv > prevLv) {
+        progressRebirthTalentBlueprintOnLevelUpInPlace({ character: char, registry, events });
+      }
       syncCharacterMaxHp(char, registry);
       char.hp = char.maxHp;
       events.push({
@@ -3659,7 +3738,7 @@ export function dispatchIntent(
     }
 
     case 'SET_SIM_SPEED': {
-      const clamped = Math.max(1, Math.min(50, Math.round(intent.multiplier)));
+      const clamped = Math.max(1, Math.min(20, Math.round(intent.multiplier)));
       draft.settings.simSpeedMultiplier = clamped;
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -3905,8 +3984,16 @@ export function dispatchIntent(
 
     case 'START_DUNGEON_V100': {
       stopMirroredLifeskillFollowersOnDraft({ state: draft, leaderId: char.id });
-      const activePartyIds =
-        intent.partyMemberIds ?? getActiveCombatPartyFollowerIds(draft, char.id);
+      const dungDef = registry.dungeons.get(intent.dungeonId);
+      const followRes = resolveAutoFollowFollowersOnDraft({
+        state: draft,
+        leaderId: char.id,
+        activityKind: dungDef?.isRaid ? 'raid' : 'dungeon',
+        dungeonId: intent.dungeonId,
+        explicitMemberIds: intent.partyMemberIds,
+        registry,
+      });
+      const activePartyIds = followRes.eligibleFollowerIds;
       const ok = startDungeonV100OnDraft({
         state: draft,
         character: char,
@@ -3916,8 +4003,51 @@ export function dispatchIntent(
         registry,
         events,
       });
-      if (!ok) return { state, events: [] };
+      if (!ok) {
+        // Preserve any Raid Readiness / Auto-Follow Activity Feed entries when raid entry is hard-blocked
+        if (
+          draft.account.pendingActivityFeedEntries &&
+          draft.account.pendingActivityFeedEntries.length >
+            (state.account.pendingActivityFeedEntries?.length ?? 0)
+        ) {
+          return {
+            state: {
+              ...state,
+              account: {
+                ...state.account,
+                pendingActivityFeedEntries: [...draft.account.pendingActivityFeedEntries],
+              },
+            },
+            events: [],
+          };
+        }
+        return { state, events: [] };
+      }
       syncPartyMemberStatesInPlace(draft);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'REDEPLOY_PARTY_MEMBER': {
+      const ok = redeployPartyMemberInCombatOnDraft({
+        state: draft,
+        characterId: intent.characterId,
+        registry,
+        events,
+      });
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SALVAGE_ALL_LEGACY_GEAR': {
+      const res = salvageAllLegacyGearOnDraft({
+        state: draft,
+        character: char,
+        registry,
+        events,
+      });
+      if (res.salvagedCount === 0) return { state, events: [] };
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
@@ -3970,6 +4100,112 @@ export function dispatchIntent(
         registry,
       });
       if (res.blockedByRollback) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'ALLOCATE_TALENT_POINT': {
+      const res = allocateTalentPointOnDraft({
+        character: char,
+        nodeId: intent.nodeId,
+        ranks: intent.ranks,
+        loadout: intent.loadout,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      syncCharacterMaxHp(char, registry);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEALLOCATE_TALENT_POINT': {
+      const res = deallocateTalentPointOnDraft({
+        character: char,
+        nodeId: intent.nodeId,
+        loadout: intent.loadout,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      syncCharacterMaxHp(char, registry);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'RESET_TALENTS': {
+      resetActiveTalentsOnDraft({
+        character: char,
+        loadout: intent.loadout,
+        pool: intent.pool,
+        registry,
+        events,
+      });
+      syncCharacterMaxHp(char, registry);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SAVE_TALENT_BLUEPRINT': {
+      const res = saveTalentBlueprintOnDraft({
+        character: char,
+        loadout: intent.loadout,
+        confirmOverwrite: intent.confirmOverwrite,
+        label: intent.label,
+        currentTick: draft.totalTicks,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'CLEAR_TALENT_BLUEPRINT': {
+      const res = clearTalentBlueprintOnDraft({
+        character: char,
+        loadout: intent.loadout,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'APPLY_TALENT_BLUEPRINT': {
+      const res = applyTalentBlueprintOnDraft({
+        character: char,
+        loadout: intent.loadout,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      syncCharacterMaxHp(char, registry);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'AUTO_SAVE_TALENTS_ON_CLOSE': {
+      autoSaveTalentsOnCloseDraft({
+        character: char,
+        loadout: intent.loadout,
+        currentTick: draft.totalTicks,
+        events,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEV_APPLY_TALENT_PRESET': {
+      const res = applyDevTalentPresetOnDraft({
+        character: char,
+        preset: intent.preset,
+        loadout: intent.loadout,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      syncCharacterMaxHp(char, registry);
+      char.hp = char.maxHp;
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }

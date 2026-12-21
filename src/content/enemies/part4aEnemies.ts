@@ -99,6 +99,8 @@ function mkEnemy(
     nameKey: `enemy.${id.replace(/^enemy_/, '')}.name`,
     imageKey: id,
     tier,
+    isInstancedBoss: tier === 'boss' || tier === 'world_boss',
+    isElite: tier === 'elite',
     combatStyle: style,
     level,
     maxHp,
@@ -138,6 +140,8 @@ function mkBoss(
 ): BossDef {
   return {
     ...mkEnemy(id, level, 'boss', style, maxHp, 'lt_anchor_boss', factionId, baseAbility, 18),
+    isInstancedBoss: true,
+    isElite: false,
     nameKey: `enemy.${id.replace(/^boss_/, '')}.name`,
     bossStyle: 'phase_based',
     statCheckReq: {

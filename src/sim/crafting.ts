@@ -48,6 +48,7 @@ import {
 import { recordSalvageStatInPlace } from './stats';
 import { applyXpGainInPlace, getEffectiveMasteryLevel } from './xp';
 import { grantAccountXpOnDraft, hasRecipeCurrencyCosts } from './endgame';
+import { evaluateAccountRarityGate, evaluateConsumableWtGate } from './worldTierRules';
 
 export {
   computeQualityScore,
@@ -72,6 +73,9 @@ export interface RecipeBlockingStatus {
   currentToolTier: number;
   missingInputs: boolean;
   missingCurrency?: boolean;
+  missingWorldTier?: boolean;
+  requiredWorldTier?: number;
+  wtLockBadge?: string;
   inventoryFull: boolean;
   blockingReason?: string;
 }
@@ -103,6 +107,8 @@ export interface TargetTierCraftPreview {
   effectiveInputs: { itemId: ContentId; quantity: number }[];
   missingReason?: string;
   fixedRarityLock?: ItemTierId;
+  requiredWorldTier?: number;
+  wtLockBadge?: string;
 }
 
 export function scaleRecipeInputsForTargetTier(
@@ -121,7 +127,8 @@ export function scaleRecipeInputsForTargetTier(
 
 export function getEligibleTargetCraftTiers(
   recipe: RecipeDef,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  account?: AccountState
 ): ItemTierId[] {
   const primaryOut = recipe.outputs[0];
   if (!primaryOut) return ['common'];
@@ -150,6 +157,9 @@ export function getEligibleTargetCraftTiers(
     if (!RARITY_RULES[tier]?.craftable) continue;
     const rank = getTierRank(tier, registry);
     if (rank <= maxAllowedRank) {
+      if (account && !evaluateAccountRarityGate(account, tier, 'craft', outDef.kind).allowed) {
+        continue;
+      }
       eligible.push(tier);
     }
   }
@@ -160,11 +170,12 @@ export function computeTargetTierCraftPreview(params: {
   recipe: RecipeDef;
   targetTier?: ItemTierId;
   character: CharacterState;
+  account?: AccountState;
   bankItems?: readonly ItemInstance[];
   registry?: ContentRegistry;
 }): TargetTierCraftPreview {
   const registry = params.registry ?? contentRegistry;
-  const { recipe, character, bankItems } = params;
+  const { recipe, character, account, bankItems } = params;
   const primaryOut = recipe.outputs[0];
   const outDef = primaryOut ? registry.items.get(primaryOut.itemId) : undefined;
   const eligibleTiers = getEligibleTargetCraftTiers(recipe, registry);
@@ -174,18 +185,47 @@ export function computeTargetTierCraftPreview(params: {
     const effectiveInputs = recipe.inputs.map((i) => ({ ...i }));
     const hasMats = hasCombinedInputs(character.inventory, bankItems, effectiveInputs);
     const requestedOk = !params.targetTier || params.targetTier === lockedTier;
+    if (outDef.kind === 'consumable') {
+      const consGate = account
+        ? evaluateConsumableWtGate(account, outDef, 'craft')
+        : { allowed: true as const, requiredWT: 1, unlockedWT: 1, badgeLabel: undefined, tooltipReason: undefined };
+      return {
+        targetTier: lockedTier,
+        eligible: requestedOk && consGate.allowed,
+        canCraft: requestedOk && consGate.allowed && hasMats,
+        materialMultiplier: 1,
+        effectiveInputs,
+        fixedRarityLock: lockedTier,
+        requiredWorldTier: consGate.requiredWT > 1 ? consGate.requiredWT : undefined,
+        wtLockBadge: !consGate.allowed ? consGate.badgeLabel : undefined,
+        missingReason: !requestedOk
+          ? `Fixed rarity locked to ${lockedTier}`
+          : !consGate.allowed
+            ? consGate.tooltipReason
+            : !hasMats
+              ? 'Missing required materials'
+              : undefined,
+      };
+    }
+    const wtGate = account
+      ? evaluateAccountRarityGate(account, lockedTier, 'craft', outDef.kind)
+      : { allowed: true as const, requiredWT: 1, tooltipReason: undefined };
     return {
       targetTier: lockedTier,
-      eligible: requestedOk,
-      canCraft: requestedOk && hasMats,
+      eligible: requestedOk && wtGate.allowed,
+      canCraft: requestedOk && wtGate.allowed && hasMats,
       materialMultiplier: 1,
       effectiveInputs,
       fixedRarityLock: lockedTier,
+      requiredWorldTier: wtGate.requiredWT > 1 ? wtGate.requiredWT : undefined,
+      wtLockBadge: !wtGate.allowed ? `Requires WT ${wtGate.requiredWT}` : undefined,
       missingReason: !requestedOk
         ? `Fixed rarity locked to ${lockedTier}`
-        : !hasMats
-          ? 'Missing required materials'
-          : undefined,
+        : !wtGate.allowed
+          ? wtGate.tooltipReason
+          : !hasMats
+            ? 'Missing required materials'
+            : undefined,
     };
   }
 
@@ -199,6 +239,22 @@ export function computeTargetTierCraftPreview(params: {
       effectiveInputs: recipe.inputs.map((i) => ({ ...i })),
       missingReason: 'Poor rarity cannot be crafted',
     };
+  }
+
+  if (account) {
+    const wtGate = evaluateAccountRarityGate(account, resolvedTier, 'craft', outDef?.kind);
+    if (!wtGate.allowed) {
+      return {
+        targetTier: resolvedTier,
+        eligible: false,
+        canCraft: false,
+        materialMultiplier: TARGET_TIER_MATERIAL_MULTIPLIER[resolvedTier] ?? 1,
+        effectiveInputs: scaleRecipeInputsForTargetTier(recipe, resolvedTier),
+        requiredWorldTier: wtGate.requiredWT,
+        wtLockBadge: `Requires WT ${wtGate.requiredWT}`,
+        missingReason: wtGate.tooltipReason,
+      };
+    }
   }
 
   if (!eligibleTiers.includes(resolvedTier)) {
@@ -247,11 +303,41 @@ export function getRecipeBlockingStatus(
   const currentToolTier = equippedTool?.toolDef.tier ?? 0;
   const missingTool = !!recipe.toolReq && currentToolTier < recipe.toolReq.minTier;
 
+  const primaryOutDef = recipe.outputs[0]
+    ? registry.items.get(recipe.outputs[0].itemId)
+    : undefined;
+  const consumableWtGate =
+    primaryOutDef?.kind === 'consumable'
+      ? evaluateConsumableWtGate(account, primaryOutDef, 'craft')
+      : null;
+  const effectiveRarityForGate: ItemTierId | undefined =
+    targetTier ??
+    (primaryOutDef?.fixedRarity
+      ? getCanonicalRarityForItem(primaryOutDef.id, primaryOutDef.fixedRarity, primaryOutDef)
+      : undefined);
+  const rarityWtGate =
+    effectiveRarityForGate && primaryOutDef?.kind !== 'consumable'
+      ? evaluateAccountRarityGate(account, effectiveRarityForGate, 'craft', primaryOutDef?.kind)
+      : null;
+
+  const missingConsumableWt = Boolean(consumableWtGate && !consumableWtGate.allowed);
+  const missingRarityWt = Boolean(rarityWtGate && !rarityWtGate.allowed);
+  const missingWorldTier = missingConsumableWt || missingRarityWt;
+  const requiredWorldTierNum = Math.max(
+    consumableWtGate?.requiredWT ?? 1,
+    rarityWtGate?.requiredWT ?? 1
+  );
+  const resolvedWtLockBadge = missingWorldTier
+    ? (missingRarityWt
+        ? `Requires WT ${rarityWtGate?.requiredWT ?? requiredWorldTierNum}`
+        : consumableWtGate?.badgeLabel ?? `Requires WT ${requiredWorldTierNum}`)
+    : undefined;
+
   const tierPreview = targetTier
-    ? computeTargetTierCraftPreview({ recipe, targetTier, character, bankItems, registry })
+    ? computeTargetTierCraftPreview({ recipe, targetTier, character, account, bankItems, registry })
     : null;
   const effectiveInputs = tierPreview ? tierPreview.effectiveInputs : recipe.inputs;
-  const invalidTargetTier = Boolean(tierPreview && !tierPreview.eligible);
+  const invalidTargetTier = Boolean(tierPreview && !tierPreview.eligible && !missingRarityWt);
 
   const missingInputs = !hasCombinedInputs(character.inventory, bankItems, effectiveInputs);
 
@@ -302,7 +388,12 @@ export function getRecipeBlockingStatus(
   const missingCurrency = !hasRecipeCurrencyCosts(recipe, account);
 
   let blockingReason: string | undefined;
-  if (missingLevel) blockingReason = `Requires ${recipe.skillId} Lv ${recipe.levelReq}`;
+  if (missingWorldTier) {
+    blockingReason =
+      (missingRarityWt ? rarityWtGate?.tooltipReason : consumableWtGate?.tooltipReason) ??
+      resolvedWtLockBadge ??
+      `Requires WT ${requiredWorldTierNum}`;
+  } else if (missingLevel) blockingReason = `Requires ${recipe.skillId} Lv ${recipe.levelReq}`;
   else if (missingStation) blockingReason = `Requires station tier ${recipe.stationReq?.minTier}`;
   else if (missingTool) blockingReason = `Requires T${recipe.toolReq?.minTier} ${recipe.toolReq?.toolType}`;
   else if (invalidTargetTier) blockingReason = tierPreview?.missingReason ?? 'Invalid target rarity';
@@ -317,6 +408,7 @@ export function getRecipeBlockingStatus(
 
   return {
     canCraft:
+      !missingWorldTier &&
       !missingLevel &&
       !missingStation &&
       !missingTool &&
@@ -336,6 +428,9 @@ export function getRecipeBlockingStatus(
     currentToolTier,
     missingInputs,
     missingCurrency,
+    missingWorldTier,
+    requiredWorldTier: requiredWorldTierNum > 1 ? requiredWorldTierNum : undefined,
+    wtLockBadge: resolvedWtLockBadge,
     inventoryFull,
     blockingReason,
   };

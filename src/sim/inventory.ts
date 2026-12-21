@@ -34,7 +34,19 @@ import {
   getDungeonDifficultyDef,
   getFixedPriceForItem,
 } from './v100Formulas';
+import {
+  LEGACY_CLAMPED_BANK_DEPOSIT_REASON,
+  T12_AWAKENING_STAT_MULT,
+  evaluateAccountRarityGate,
+  evaluateConsumableWtGate,
+  type AccountRarityGateResult,
+} from './worldTierRules';
 import { syncLegacyPassiveSlotsInPlace } from './passives';
+import { appendActivityFeedEntry } from './party';
+import {
+  computeTalentCombatBonuses,
+  reconcileTalentsOnSubclassSwapInPlace,
+} from './talents';
 import {
   AUTO_EQUIP_AUTOMATION_ID,
   AUTO_EQUIP_UNLOCK_REQUIREMENTS,
@@ -389,7 +401,14 @@ export function computeCharacterDerivedStats(
     }
     equippedCount += 1;
     const durMult = isBroken ? 0.01 : 1;
-    const statMult = (registry.itemTiers.get(inst.tier)?.statMult ?? 1) * durMult;
+    // v1.1.0: T12 Awakening (1.5x) applies strictly AFTER finalRarity clamp (transcendent + T12 only)
+    const awakeningMult =
+      inst.awakened === true &&
+      inst.tier === 'transcendent' &&
+      getItemTierIndex(itemDef, registry) >= 12
+        ? T12_AWAKENING_STAT_MULT
+        : 1.0;
+    const statMult = (registry.itemTiers.get(inst.tier)?.statMult ?? 1) * awakeningMult * durMult;
     bonusAttack += Math.round((itemDef.baseStats.attack ?? 0) * statMult);
     bonusStrength += Math.round((itemDef.baseStats.strength ?? 0) * statMult);
     bonusDefense += Math.round((itemDef.baseStats.defense ?? 0) * statMult);
@@ -420,15 +439,21 @@ export function computeCharacterDerivedStats(
     character.toolBelt
   );
   const setCs = activeSetBonuses.combatStats;
+  const talBonus = computeTalentCombatBonuses(character, registry);
 
   const maxHp =
-    100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp + setCs.maxHp;
-  const attack = attackLv + bonusAttack + rcBonus.attack + setCs.attack;
-  const strength = strengthLv + bonusStrength + rcBonus.strength + setCs.strength;
-  const defense = defenseLv + bonusDefense + rcBonus.defense + setCs.defense;
-  const armor = bonusArmor + rcBonus.armor + setCs.armor;
-  const magicPower = bonusMagic + rcBonus.magicPower + setCs.magicPower;
-  const luck = bonusLuck + rcBonus.luck + setCs.luck;
+    100 +
+    Math.max(0, constitutionLv - 1) * 5 +
+    bonusMaxHp +
+    rcBonus.maxHp +
+    setCs.maxHp +
+    talBonus.maxHp;
+  const attack = attackLv + bonusAttack + rcBonus.attack + setCs.attack + talBonus.attack;
+  const strength = strengthLv + bonusStrength + rcBonus.strength + setCs.strength + talBonus.strength;
+  const defense = defenseLv + bonusDefense + rcBonus.defense + setCs.defense + talBonus.defense;
+  const armor = bonusArmor + rcBonus.armor + setCs.armor + talBonus.armor;
+  const magicPower = bonusMagic + rcBonus.magicPower + setCs.magicPower + talBonus.magicPower;
+  const luck = bonusLuck + rcBonus.luck + setCs.luck + talBonus.luck;
 
   const toolBeltSummary: DerivedCharacterStats['toolBeltSummary'] = {};
   for (const toolType of TOOL_BELT_SLOTS) {
@@ -1325,6 +1350,19 @@ export function depositToBankOnDraft(params: {
   if (idx < 0) return false;
 
   const inst = character.inventory[idx];
+  // v1.1.0 Part 2: legacyClamped items cannot be deposited into Shared Bank (withdrawal to Carried Bag is allowed).
+  if (inst.legacyClamped) {
+    events.push({
+      type: 'BANK_DEPOSIT_BLOCKED',
+      action: 'DEPOSIT_TO_BANK',
+      instanceId: inst.instanceId,
+      itemId: inst.itemId,
+      reason: LEGACY_CLAMPED_BANK_DEPOSIT_REASON,
+      code: 'legacy_clamped',
+    });
+    return false;
+  }
+
   const moveQty = Math.max(1, Math.min(inst.quantity, Math.floor(params.quantity ?? inst.quantity)));
 
   const spec: IncomingItemSpec = {
@@ -1336,7 +1374,15 @@ export function depositToBankOnDraft(params: {
     enchantmentIds: inst.enchantmentIds,
     uniqueEffectId: inst.uniqueEffectId,
     upgradeLevel: inst.upgradeLevel,
+    affixes: inst.affixes,
+    affixRerollCount: inst.affixRerollCount,
+    awakened: inst.awakened,
+    sockets: inst.sockets,
+    quarantinedSockets: inst.quarantinedSockets,
+    legacyClamped: inst.legacyClamped,
     locked: inst.locked,
+    isHeirloom: inst.isHeirloom,
+    equipDomain: inst.equipDomain,
   };
 
   if (!canFitItemsInContainer(state.sharedBank.items, [spec], state.sharedBank.maxSlots, registry)) {
@@ -1397,7 +1443,15 @@ export function withdrawFromBankOnDraft(params: {
     enchantmentIds: inst.enchantmentIds,
     uniqueEffectId: inst.uniqueEffectId,
     upgradeLevel: inst.upgradeLevel,
+    affixes: inst.affixes,
+    affixRerollCount: inst.affixRerollCount,
+    awakened: inst.awakened,
+    sockets: inst.sockets,
+    quarantinedSockets: inst.quarantinedSockets,
+    legacyClamped: inst.legacyClamped,
     locked: inst.locked,
+    isHeirloom: inst.isHeirloom,
+    equipDomain: inst.equipDomain,
   };
 
   const maxInvSlots = getCharacterMaxInventorySlots(character);
@@ -1545,6 +1599,23 @@ export function shopBuyOnDraft(params: {
     !itemDef?.fixedRarity
   ) {
     return false;
+  }
+
+  // v1.1.0: Account-wide WT gates on shops:
+  // - Consumables use Utility/Scroll WT gating (Combat/Lifeskill/Salvage exempt).
+  // - Non-consumables use WT5 (Artifact) & WT8 (Transcendent) rarity gating.
+  if (!ignoreReqs) {
+    if (itemDef?.kind === 'consumable') {
+      const consGate = evaluateConsumableWtGate(state.account, itemDef, 'shop');
+      if (!consGate.allowed) {
+        return false;
+      }
+    } else {
+      const wtGate = evaluateAccountRarityGate(state.account, canonicalTier, 'shop', itemDef?.kind);
+      if (!wtGate.allowed) {
+        return false;
+      }
+    }
   }
 
   const unitPrice = computeShopBuyPrice(shop, stockEntry, registry, character);
@@ -2059,6 +2130,9 @@ export function selectSubclassOnDraft(params: {
     }
   }
 
+  // v1.1.0 Part 4: Free subclass swap preserves spent talent points (compatible stay; incompatible preserved in generic pool)
+  reconcileTalentsOnSubclassSwapInPlace({ character, registry, events });
+
   syncCharacterMaxHp(character, registry);
 
   events.push({
@@ -2135,6 +2209,17 @@ export function claimOverflowItemOnDraft(params: {
   if (idx < 0) return false;
 
   const inst = state.overflowStash[idx];
+  if (destination === 'bank' && inst.legacyClamped) {
+    events.push({
+      type: 'BANK_DEPOSIT_BLOCKED',
+      action: 'CLAIM_OVERFLOW_ITEM',
+      instanceId: inst.instanceId,
+      itemId: inst.itemId,
+      reason: LEGACY_CLAMPED_BANK_DEPOSIT_REASON,
+      code: 'legacy_clamped',
+    });
+    return false;
+  }
   const claimQty =
     params.quantity !== undefined && params.quantity > 0
       ? Math.min(inst.quantity, Math.floor(params.quantity))
@@ -2155,7 +2240,15 @@ export function claimOverflowItemOnDraft(params: {
       enchantmentIds: inst.enchantmentIds,
       uniqueEffectId: inst.uniqueEffectId,
       upgradeLevel: inst.upgradeLevel,
+      affixes: inst.affixes,
+      affixRerollCount: inst.affixRerollCount,
+      awakened: inst.awakened,
+      sockets: inst.sockets,
+      quarantinedSockets: inst.quarantinedSockets,
+      legacyClamped: inst.legacyClamped,
       locked: inst.locked,
+      isHeirloom: inst.isHeirloom,
+      equipDomain: inst.equipDomain,
     },
     maxSlots,
     account: state.account,
@@ -2206,7 +2299,15 @@ export function claimAllOverflowOnDraft(params: {
       enchantmentIds: inst.enchantmentIds,
       uniqueEffectId: inst.uniqueEffectId,
       upgradeLevel: inst.upgradeLevel,
+      affixes: inst.affixes,
+      affixRerollCount: inst.affixRerollCount,
+      awakened: inst.awakened,
+      sockets: inst.sockets,
+      quarantinedSockets: inst.quarantinedSockets,
+      legacyClamped: inst.legacyClamped,
       locked: inst.locked,
+      isHeirloom: inst.isHeirloom,
+      equipDomain: inst.equipDomain,
     };
     const bagTry = addItemToContainerWithCap({
       items: character.inventory,
@@ -2219,7 +2320,8 @@ export function claimAllOverflowOnDraft(params: {
     movedTotal += bagTry.addedQty;
     let rem = bagTry.remainderQty;
 
-    if (rem > 0) {
+    // v1.1.0 Part 2: never deposit legacyClamped items into Shared Bank
+    if (rem > 0 && !inst.legacyClamped) {
       const bankTry = addItemToContainerWithCap({
         items: state.sharedBank.items,
         spec: { ...spec, quantity: rem },
@@ -2474,6 +2576,8 @@ export function autoEquipBestGearOnDraft(params: {
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
         if (inst.locked) continue;
+        // v1.1.0 Part 6: Exclude legacyClamped items from Auto-Equip pools
+        if (inst.legacyClamped === true) continue;
         const def = registry.items.get(inst.itemId);
         if (!def || !itemMatchesEquipSlot(def, slot)) continue;
         // Never auto-equip broken (0-durability) gear over functional gear
@@ -2911,6 +3015,14 @@ export function rerollItemAffixesOnDraft(params: {
   const rule = RARITY_RULES[target.tier];
   if (!rule || rule.affixCount <= 0) return false;
 
+  // v1.1.0: Account-wide WT5 (Artifact) & WT8 (Transcendent) reforge gate
+  if (!state.settings.devCheats?.ignoreRequirements) {
+    const wtGate = evaluateAccountRarityGate(state.account, target.tier, 'reforge', itemDef.kind);
+    if (!wtGate.allowed) {
+      return false;
+    }
+  }
+
   const tier = getItemTierIndex(itemDef, registry);
   const rerollCount = target.affixRerollCount ?? character.affixRerollCounts?.[target.instanceId] ?? 0;
   const cost = computeAffixRerollCost(tier, rerollCount);
@@ -2936,6 +3048,36 @@ export function rerollItemAffixesOnDraft(params: {
     rerollCount: target.affixRerollCount,
   });
   return true;
+}
+
+/**
+ * Pure v1.1.0 gamble gate check:
+ * - When an explicit consumable ItemDef is supplied, enforces Part 3 Utility/Scroll WT gating
+ *   (Combat/Lifeskill/Salvage exempt; Dungeon Key Catalyst & XP/Mastery Scroll gated by tier WT).
+ * - Otherwise enforces Part 1 WT5 Artifact / WT8 Transcendent account unlock uniformly.
+ */
+export function evaluateGambleRarityAttempt(
+  account: AccountState,
+  targetRarity: ItemTierId,
+  itemKind?: ItemDef['kind'] | 'artisan_gear',
+  itemDef?: ItemDef
+): AccountRarityGateResult {
+  if (itemDef && itemDef.kind === 'consumable') {
+    const consGate = evaluateConsumableWtGate(account, itemDef, 'gamble');
+    return {
+      allowed: consGate.allowed,
+      targetRarity,
+      requiredWT: consGate.requiredWT,
+      unlockedWT: consGate.unlockedWT,
+      code: !consGate.allowed
+        ? consGate.requiredWT >= 8
+          ? 'WT8_REQUIRED'
+          : 'WT5_REQUIRED'
+        : undefined,
+      tooltipReason: consGate.tooltipReason,
+    };
+  }
+  return evaluateAccountRarityGate(account, targetRarity, 'gamble', itemKind);
 }
 
 function isNonCombatArtisanItem(itemDef: ItemDef, registry: ContentRegistry): boolean {
@@ -3001,26 +3143,40 @@ function scoreItemForLoadout(
   character: CharacterState,
   registry: ContentRegistry
 ): number {
+  if (inst.legacyClamped === true) return -1;
   if (!matchesLoadoutDomain(def, domain, registry)) return -1;
 
+  const setDef = def.setId ? registry.sets.get(def.setId) : undefined;
+  const isPathfinderOrArtisanSet =
+    def.id.includes('pathfinder') ||
+    def.archetypeTag === 'non_combat_unified' ||
+    Boolean(setDef && setDef.id.includes('pathfinder'));
+  const isCombatSet = Boolean(setDef && !isPathfinderOrArtisanSet);
+
   if (domain === 'combat') {
+    // Combat domain NEVER pulls Artisan/Lifeskill set gear
+    if (isPathfinderOrArtisanSet) return -1;
     let score = scoreEquipmentForCharacter(inst, def, character, registry);
     if (inst.affixes) {
       for (const af of inst.affixes) score += af.value * 1.2;
     }
+    // Prefer active subclass gear first, fall back cleanly to matching Base Class set gear
     if (character.subclassId && def.tags.includes(character.subclassId)) {
       score += 40;
+    } else if (setDef?.classId && setDef.classId === character.classId) {
+      score += 25;
     }
     return score;
   }
 
-  // Lifeskill domain: strictly Pathfinder Artisan / non-combat gear
+  // Lifeskill/Artisan domain: strictly block Combat-set items
+  if (isCombatSet) return -1;
   const tier = getItemTierIndex(def, registry);
   const rank = getTierRank(inst.tier, registry);
   let score = 500 + tier * 60 + rank * 35;
   if (preferenceHint === 'gathering' && def.skillCategoryTag === 'gathering') score += 120;
   if (preferenceHint === 'crafting' && def.skillCategoryTag === 'processing') score += 120;
-  if (def.archetypeTag === 'non_combat_unified') score += 150;
+  if (def.archetypeTag === 'non_combat_unified' || isPathfinderOrArtisanSet) score += 150;
   if (inst.affixes) {
     for (const af of inst.affixes) score += af.value * 0.8;
   }
@@ -3039,6 +3195,10 @@ function toSpilloverSpec(inst: ItemInstance): IncomingItemSpec {
     upgradeLevel: inst.upgradeLevel,
     affixes: inst.affixes,
     affixRerollCount: inst.affixRerollCount,
+    awakened: inst.awakened,
+    sockets: inst.sockets,
+    quarantinedSockets: inst.quarantinedSockets,
+    legacyClamped: inst.legacyClamped,
     locked: inst.locked,
     isHeirloom: inst.isHeirloom,
     equipDomain: inst.equipDomain,
@@ -3056,11 +3216,16 @@ function planDomainSlotMap(
   let matchCount = 0;
 
   for (const slot of EQUIP_SLOTS) {
+    // v1.1.0 Part 6: Artisan/Lifeskill loadout NEVER touches main_hand or off_hand
+    if (domain === 'lifeskill' && (slot === 'main_hand' || slot === 'off_hand')) {
+      slotMap[slot] = character.equipment[slot]?.itemId ?? null;
+      continue;
+    }
     let bestScore = -1;
     let bestItemId: string | null = null;
 
     const consider = (inst: ItemInstance | null | undefined) => {
-      if (!inst || inst.locked) return;
+      if (!inst || inst.locked || inst.legacyClamped === true) return;
       const def = registry.items.get(inst.itemId);
       if (!def || !itemMatchesEquipSlot(def, slot)) return;
       if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) return;
@@ -3098,6 +3263,8 @@ function equipGearDomainInPlace(params: {
   const slotsChanged: string[] = [];
 
   for (const slot of EQUIP_SLOTS) {
+    // v1.1.0 Part 6: Artisan/Lifeskill domain strictly skips main_hand and off_hand
+    if (domain === 'lifeskill' && (slot === 'main_hand' || slot === 'off_hand')) continue;
     if (slot === 'off_hand' && targetEquipmentMap.main_hand) {
       const mhDef = registry.items.get(targetEquipmentMap.main_hand.itemId);
       if (mhDef?.isTwoHanded) continue;
@@ -3128,7 +3295,7 @@ function equipGearDomainInPlace(params: {
     const scanList = (list: ItemInstance[], source: 'inventory' | 'bank') => {
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
-        if (inst.locked) continue;
+        if (inst.locked || inst.legacyClamped === true) continue;
         const def = registry.items.get(inst.itemId);
         if (!def || !itemMatchesEquipSlot(def, slot)) continue;
         if (def.baseDurability > 0 && (inst.durability ?? def.baseDurability) <= 0) continue;
@@ -3264,7 +3431,7 @@ function equipToolBeltInPlace(params: {
     const scanTools = (list: ItemInstance[], source: 'inventory' | 'bank') => {
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
-        if (inst.locked) continue;
+        if (inst.locked || inst.legacyClamped === true) continue;
         const itemDef = registry.items.get(inst.itemId);
         if (!itemDef || itemDef.kind !== 'tool') continue;
         if (getItemEquipDomain(itemDef, registry) !== 'lifeskill') continue;
@@ -3546,6 +3713,25 @@ export function autoEquipLoadoutOnDraft(params: {
       combatUpdated > 0
         ? `Combat Loadout: ${combatUpdated} slot(s) updated${suffix}`
         : `Combat Loadout: already optimal (0 changes)${suffix}`;
+    if (character.subclassId) {
+      const combatMap = activeDomain === 'combat' ? character.equipment : character.combatEquipment;
+      let hasSubclassPiece = false;
+      let hasBaseClassPiece = false;
+      for (const inst of Object.values(combatMap ?? {})) {
+        if (!inst) continue;
+        const d = registry.items.get(inst.itemId);
+        if (!d) continue;
+        if (d.tags.includes(character.subclassId)) hasSubclassPiece = true;
+        const sd = d.setId ? registry.sets.get(d.setId) : undefined;
+        if (sd?.classId === character.classId) hasBaseClassPiece = true;
+      }
+      if (!hasSubclassPiece && hasBaseClassPiece) {
+        appendActivityFeedEntry(
+          state.account,
+          `No subclass-specific gear found for ${character.subclassId}; using matching Base Class (${character.classId}) set gear.`
+        );
+      }
+    }
   } else {
     summary =
       lifeskillGearUpdated > 0 || toolsUpdated > 0
@@ -3577,3 +3763,179 @@ export function autoEquipLoadoutOnDraft(params: {
     summary,
   };
 }
+
+// ============================================================================
+// v1.1.0 PART 6: MISC / LEGACY GEAR DRY-RUN SALVAGE PREVIEW & EXECUTOR
+// Strictly read-only preview; skips equipped, Heirloom Vault, locked, and quest items.
+// ============================================================================
+
+export interface LegacyGearSalvagePreview {
+  eligibleCount: number;
+  eligibleInstanceIds: string[];
+  estimatedGold: number;
+  estimatedMaterials: { itemId: ContentId; quantity: number }[];
+  skippedLocked: number;
+  skippedHeirloom: number;
+  skippedQuest: number;
+}
+
+function getActiveEquippedInstanceIds(character: CharacterState): Set<string> {
+  const ids = new Set<string>();
+  const addMap = (m: Record<string, ItemInstance | null | undefined> | undefined) => {
+    if (!m) return;
+    for (const inst of Object.values(m)) {
+      if (inst?.instanceId) ids.add(inst.instanceId);
+    }
+  };
+  addMap(character.equipment);
+  addMap(character.combatEquipment);
+  addMap(character.lifeskillEquipment);
+  addMap(character.toolBelt);
+  return ids;
+}
+
+function isLegacySalvageQuestItem(def: ItemDef | undefined): boolean {
+  if (!def) return false;
+  if (def.kind === 'quest') return true;
+  return def.tags.includes('quest') || def.tags.includes('quest_item');
+}
+
+function estimateLegacySalvageGoldForItem(
+  inst: ItemInstance,
+  def: ItemDef,
+  registry: ContentRegistry
+): number {
+  const tierIdx = getItemTierIndex(def, registry);
+  const rank = getTierRank(inst.tier, registry);
+  const qty = Math.max(1, Math.floor(inst.quantity));
+  const unitGold = Math.max(5, Math.round(15 * Math.pow(1.28, tierIdx - 1) * (1 + rank * 0.15)));
+  return unitGold * qty;
+}
+
+export function previewLegacyGearSalvage(
+  state: SaveState,
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): LegacyGearSalvagePreview {
+  const equippedIds = getActiveEquippedInstanceIds(character);
+  const heirloomIds = new Set<string>(
+    (state.account.heirloomVault?.items ?? []).map((h) => h.instanceId)
+  );
+  const eligibleInstanceIds: string[] = [];
+  const matTotals = new Map<ContentId, number>();
+  let estimatedGold = 0;
+  let skippedLocked = 0;
+  let skippedHeirloom = 0;
+  let skippedQuest = 0;
+
+  for (const inst of character.inventory) {
+    if (inst.legacyClamped !== true) continue;
+    if (equippedIds.has(inst.instanceId)) continue;
+    if (inst.isHeirloom || heirloomIds.has(inst.instanceId)) {
+      skippedHeirloom += 1;
+      continue;
+    }
+    if (inst.locked) {
+      skippedLocked += 1;
+      continue;
+    }
+    const def = registry.items.get(inst.itemId);
+    if (!def || isLegacySalvageQuestItem(def)) {
+      skippedQuest += 1;
+      continue;
+    }
+
+    eligibleInstanceIds.push(inst.instanceId);
+    estimatedGold += estimateLegacySalvageGoldForItem(inst, def, registry);
+
+    const salvOut = computeSalvageOutputs(def, inst.tier, registry);
+    const qty = Math.max(1, Math.floor(inst.quantity));
+    if (salvOut.returnedItems.length > 0) {
+      for (const r of salvOut.returnedItems) {
+        matTotals.set(r.itemId, (matTotals.get(r.itemId) ?? 0) + r.quantity * qty);
+      }
+    } else {
+      const tierIdx = getItemTierIndex(def, registry);
+      const fallbackMatId = `item_ingot_t${Math.max(1, Math.min(12, tierIdx))}`;
+      if (registry.items.get(fallbackMatId)) {
+        matTotals.set(fallbackMatId, (matTotals.get(fallbackMatId) ?? 0) + qty);
+      }
+    }
+  }
+
+  const estimatedMaterials = Array.from(matTotals.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([itemId, quantity]) => ({ itemId, quantity }));
+
+  return {
+    eligibleCount: eligibleInstanceIds.length,
+    eligibleInstanceIds,
+    estimatedGold,
+    estimatedMaterials,
+    skippedLocked,
+    skippedHeirloom,
+    skippedQuest,
+  };
+}
+
+export function salvageAllLegacyGearOnDraft(params: {
+  state: SaveState;
+  character: CharacterState;
+  registry: ContentRegistry;
+  events: SimEvent[];
+}): { salvagedCount: number; goldGranted: number; materialsGranted: { itemId: ContentId; quantity: number }[] } {
+  const { state, character, registry, events } = params;
+  const preview = previewLegacyGearSalvage(state, character, registry);
+  if (preview.eligibleCount === 0) {
+    return { salvagedCount: 0, goldGranted: 0, materialsGranted: [] };
+  }
+
+  const removeSet = new Set<string>(preview.eligibleInstanceIds);
+  const removedItems: ItemInstance[] = [];
+  character.inventory = character.inventory.filter((inst) => {
+    if (removeSet.has(inst.instanceId)) {
+      removedItems.push(inst);
+      return false;
+    }
+    return true;
+  });
+
+  character.carriedGold = Math.max(0, Math.floor((character.carriedGold ?? 0) + preview.estimatedGold));
+  events.push({
+    type: 'BULK_SALVAGED',
+    source: 'inventory',
+    itemCount: removedItems.length,
+    stackCount: removedItems.length,
+    xpGained: 0,
+    returnedCount: preview.estimatedMaterials.reduce((s, m) => s + m.quantity, 0),
+  });
+
+  for (const mat of preview.estimatedMaterials) {
+    const def = registry.items.get(mat.itemId);
+    const tier: ItemTierId = getCanonicalRarityForItem(mat.itemId, 'common', def);
+    routeItemWithSpillover({
+      state,
+      character,
+      spec: {
+        itemId: mat.itemId,
+        tier,
+        quantity: mat.quantity,
+      },
+      source: 'salvage',
+      registry,
+      events,
+    });
+  }
+
+  appendActivityFeedEntry(
+    state.account,
+    `Salvaged ${removedItems.length} legacy item(s) for ${preview.estimatedGold.toLocaleString()}g and ${preview.estimatedMaterials.reduce((s, m) => s + m.quantity, 0)} material(s).`
+  );
+
+  return {
+    salvagedCount: removedItems.length,
+    goldGranted: preview.estimatedGold,
+    materialsGranted: preview.estimatedMaterials,
+  };
+}
+

@@ -16,12 +16,53 @@ import type {
 } from '../../types/schema';
 import { T12_LADDER_TABLES } from '../ladders/t12Ladders';
 import { computeBaseActiveGold, getMaterialTierForLevel } from '../../sim/v100Formulas';
+import { computeEnemyCurveAnchor } from '../../sim/enemyCurve';
 
 export const V100_ENEMY_STRINGS: StringTable = {};
 export const V100_ENEMIES: EnemyDef[] = [];
 export const V100_ENEMY_LOOT_TABLES: LootTableDef[] = [];
 export const V100_ENEMY_IDS_BY_REGION: Record<ContentId, ContentId[]> = {};
+/** Deterministic alias map for all 351 retired filler enemy IDs folded into regional/WT archetypes (v1.1.0 Part 6). */
+export const V100_RETIRED_ENEMY_ALIASES: Record<ContentId, ContentId> = {};
 
+// Keep 13 canonical archetypes per region (13 * 13 = 169 + 20 non-v100 = 189 total hostile archetypes):
+// - pIdx 0: all 5 species (regional common archetypes covering melee/ranged/magic/guardian/beast)
+// - pIdx 3: species 0, 2, 4 (mid/veteran variants)
+// - pIdx 6: species 1, 3 (regional elite variants)
+// - pIdx 7: species 2 (elite), 3 (boss), 4 (world_boss)
+const KEPT_PREFIX_SPECIES: Readonly<Record<number, readonly number[]>> = {
+  0: [0, 1, 2, 3, 4],
+  3: [0, 2, 4],
+  6: [1, 3],
+  7: [2, 3, 4],
+};
+
+// Build deterministic per-region alias map first so every retired enemy maps to the closest kept
+// same-region archetype matching rank/species/level band.
+function getNearestKeptArchetype(
+  regionSlug: string,
+  pIdx: number,
+  sIdx: number
+): string {
+  const sameSpeciesKeptP = Object.entries(KEPT_PREFIX_SPECIES)
+    .filter(([, speciesList]) => speciesList.includes(sIdx))
+    .map(([pk]) => Number(pk));
+  let bestP = sameSpeciesKeptP[0] ?? 0;
+  let bestDist = Infinity;
+  for (const kp of sameSpeciesKeptP) {
+    const dist = Math.abs(kp - pIdx);
+    if (dist < bestDist || (dist === bestDist && kp > bestP)) {
+      bestDist = dist;
+      bestP = kp;
+    }
+  }
+  const speciesNames = ['s0', 's1', 's2', 's3', 's4'];
+  void speciesNames;
+  return `${regionSlug}_${bestP}_${sIdx}`;
+}
+void getNearestKeptArchetype;
+
+// Re-export remaining template generator using the culled 169 canonical archetypes
 interface BiomeTemplate {
   regionId: ContentId;
   factionId: ContentId;
@@ -293,7 +334,6 @@ const AFFIX_NAMES = [
 for (let tier = 1; tier <= 12; tier++) {
   const ladder = T12_LADDER_TABLES[tier - 1] ?? T12_LADDER_TABLES[0];
   const baseActive = computeBaseActiveGold(tier);
-  // Assuming ~40-60 active kills/hr, per-kill raw gold anchors around BaseActiveGold / 50
   const goldMin = Math.max(2, Math.round((baseActive / 60) * 0.8));
   const goldMax = Math.max(goldMin + 2, Math.round((baseActive / 45) * 1.15));
   const minRarity: ItemTierId = tier <= 2 ? 'poor' : tier <= 4 ? 'common' : tier <= 7 ? 'uncommon' : tier <= 10 ? 'rare' : 'epic';
@@ -315,15 +355,18 @@ for (let tier = 1; tier <= 12; tier++) {
   });
 }
 
-// Generate 13 regions x 8 prefixes x 5 species = 520 unique enemies spanning Lv 1..500!
+// Generate 13 regions × 13 canonical archetypes = 169 enemies (+ 20 non-v100 = 189 total!).
+// Populate V100_RETIRED_ENEMY_ALIASES for all 351 retired filler IDs deterministically.
 for (let bIdx = 0; bIdx < BIOME_TEMPLATES.length; bIdx++) {
   const biome = BIOME_TEMPLATES[bIdx];
+  const regionSlug = biome.regionId.slice(0, 6);
   const regionList: ContentId[] = [];
-  const totalInBiome = biome.prefixes.length * biome.species.length; // 40 per region
+  const totalInBiome = biome.prefixes.length * biome.species.length; // 40 original slots
   let seq = 0;
 
   for (let pIdx = 0; pIdx < biome.prefixes.length; pIdx++) {
     const prefix = biome.prefixes[pIdx];
+    const keptSpecies = KEPT_PREFIX_SPECIES[pIdx] ?? [];
     for (let sIdx = 0; sIdx < biome.species.length; sIdx++) {
       const sp = biome.species[sIdx];
       const frac = totalInBiome > 1 ? seq / (totalInBiome - 1) : 0;
@@ -331,6 +374,27 @@ for (let bIdx = 0; bIdx < BIOME_TEMPLATES.length; bIdx++) {
         1,
         Math.min(500, Math.round(biome.minLevel + frac * (biome.maxLevel - biome.minLevel)))
       );
+      const id = `enemy_v1_${regionSlug}_${pIdx}_${sp.slug}`;
+      seq += 1;
+
+      if (!keptSpecies.includes(sIdx)) {
+        // Fold retired filler mob into nearest kept same-region, same-species archetype
+        const sameSpeciesKeptP = Object.entries(KEPT_PREFIX_SPECIES)
+          .filter(([, sl]) => sl.includes(sIdx))
+          .map(([pk]) => Number(pk));
+        let bestP = sameSpeciesKeptP[0] ?? 0;
+        let bestDist = Infinity;
+        for (const kp of sameSpeciesKeptP) {
+          const dist = Math.abs(kp - pIdx);
+          if (dist < bestDist || (dist === bestDist && kp > bestP)) {
+            bestDist = dist;
+            bestP = kp;
+          }
+        }
+        V100_RETIRED_ENEMY_ALIASES[id] = `enemy_v1_${regionSlug}_${bestP}_${sp.slug}`;
+        continue;
+      }
+
       const tier = getMaterialTierForLevel(level);
       const isWorldBoss = pIdx === biome.prefixes.length - 1 && sIdx === biome.species.length - 1;
       const isBoss = !isWorldBoss && pIdx === biome.prefixes.length - 1 && sIdx >= 3;
@@ -343,16 +407,21 @@ for (let bIdx = 0; bIdx < BIOME_TEMPLATES.length; bIdx++) {
             ? 'elite'
             : 'common';
 
-      const id = `enemy_v1_${biome.regionId.slice(0, 6)}_${pIdx}_${sp.slug}`;
       const nameKey = `enemy.${id}.name`;
       V100_ENEMY_STRINGS[nameKey] = composeCleanEnemyName(prefix, sp.name, enemyTier);
 
+      // Re-anchor HP / damage / armor via v1.1.0 Part 6 enemy curve formula
+      const curveWT = Math.max(1, Math.min(10, Math.ceil((tier / 12) * 10)));
+      const anchor = computeEnemyCurveAnchor({
+        level,
+        tier,
+        activeWT: curveWT,
+        mode: 'hunting_grounds',
+        rank: enemyTier,
+      });
+
       const rankHpMult = isWorldBoss ? 4.2 : isBoss ? 2.6 : isElite ? 1.55 : 1.0;
-      const rankDmgMult = isWorldBoss ? 1.8 : isBoss ? 1.4 : isElite ? 1.2 : 1.0;
-      const baseHp = Math.round((45 + level * 14 + Math.pow(level, 1.48) * 1.1) * rankHpMult);
-      const baseAtk = Math.round((6 + level * 1.65 + Math.pow(level, 1.15) * 0.45) * rankDmgMult);
       const baseDef = Math.round((4 + level * 1.35) * (sp.archetype === 'guardian' ? 1.3 : 1.0));
-      const baseArmor = Math.round((3 + level * 1.2) * (sp.archetype === 'guardian' ? 1.35 : 1.0));
       const xpReward = Math.round((16 + level * 8 + Math.pow(level, 1.35) * 0.7) * rankHpMult);
 
       const affixCount = isWorldBoss ? 3 : isBoss ? 2 : isElite ? 1 : 0;
@@ -366,16 +435,18 @@ for (let bIdx = 0; bIdx < BIOME_TEMPLATES.length; bIdx++) {
         nameKey,
         imageKey: isWorldBoss || isBoss ? 'boss_slagheart_forgemaster' : biome.imageKey,
         tier: enemyTier,
+        isInstancedBoss: isWorldBoss || isBoss,
+        isElite,
         combatStyle: sp.style,
         level,
-        maxHp: baseHp,
+        maxHp: anchor.hpAnchor,
         attackIntervalTicks: sp.interval, // strictly % 6 === 0 (>= 6)
         stats: {
-          attack: baseAtk,
-          strength: Math.round(baseAtk * 0.95),
+          attack: anchor.damageAnchor,
+          strength: Math.round(anchor.damageAnchor * 0.95),
           defense: baseDef,
-          armor: baseArmor,
-          magicPower: sp.style === 'magic' ? Math.round(baseAtk * 1.1) : 0,
+          armor: Math.round(anchor.armorAnchor * (sp.archetype === 'guardian' ? 1.3 : 1.0)),
+          magicPower: sp.style === 'magic' ? Math.round(anchor.damageAnchor * 1.1) : 0,
           accuracy: 78 + Math.min(18, Math.floor(level / 25)),
           evasion: sp.archetype === 'skirmisher' ? 12 + Math.min(18, Math.floor(level / 25)) : 4,
           critChancePct: isWorldBoss ? 18 : isBoss ? 14 : isElite ? 10 : 6,
@@ -398,8 +469,11 @@ for (let bIdx = 0; bIdx < BIOME_TEMPLATES.length; bIdx++) {
       });
 
       regionList.push(id);
-      seq += 1;
     }
   }
   V100_ENEMY_IDS_BY_REGION[biome.regionId] = regionList;
+}
+
+export function resolveEnemyAlias(id: ContentId): ContentId {
+  return V100_RETIRED_ENEMY_ALIASES[id] ?? id;
 }

@@ -109,7 +109,7 @@ export interface WorldTierDef {
 export const WORLD_TIERS: readonly WorldTierDef[] = [
   {
     tier: 1,
-    name: 'WT 1 — Settled Kaeldrin',
+    name: 'WT 1 — Novice',
     unlockRequirementLabel: '0 Prestiges · Default starting tier (Gear Power 0)',
     minAccountLevel: 1,
     minPrestigeCount: 0,
@@ -126,7 +126,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 2,
-    name: 'WT 2 — Ironcrag Escalation',
+    name: 'WT 2 — Adept',
     unlockRequirementLabel: '0 Prestiges + ANY: Account Lv 5 · Inf. Floor 3 · Gear Power 60 · Sunken Smeltery',
     minAccountLevel: 5,
     minPrestigeCount: 0,
@@ -143,7 +143,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 3,
-    name: 'WT 3 — Fractured Ley-Storm',
+    name: 'WT 3 — Veteran',
     unlockRequirementLabel: '0 Prestiges + ANY: Account Lv 12 · Inf. Floor 8 · Frontier Ring 1 · Gear Power 150',
     minAccountLevel: 12,
     minPrestigeCount: 0,
@@ -162,7 +162,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 4,
-    name: 'WT 4 — Abyssal Sundering',
+    name: 'WT 4 — Heroic',
     unlockRequirementLabel: '1 Prestige + ANY: Account Lv 22 · Inf. Floor 15 · Avg Skill Lv 50 · Gear Power 280',
     minAccountLevel: 22,
     minPrestigeCount: 1,
@@ -180,7 +180,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 5,
-    name: 'WT 5 — Transcendent Frontier',
+    name: 'WT 5 — Mythic',
     unlockRequirementLabel: '1 Prestige + Gear Power 450 + ANY: Account Lv 35 · Inf. Floor 25 · Avg Skill Lv 85',
     minAccountLevel: 35,
     minPrestigeCount: 1,
@@ -198,7 +198,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 6,
-    name: 'WT 6 — Cataclysmic Rift',
+    name: 'WT 6 — Torment',
     unlockRequirementLabel:
       'ALL: 1 Prestige · Account Lv 45 · Gear Power 700 · Inf. Floor 30 · Slagheart Cleared',
     minAccountLevel: 45,
@@ -218,7 +218,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 7,
-    name: 'WT 7 — Astral Crucible',
+    name: 'WT 7 — Cataclysm',
     unlockRequirementLabel:
       'ALL: 2 Prestiges · Account Lv 55 · Gear Power 1050 · Inf. Floor 45 · Slagheart & Broodmother',
     minAccountLevel: 55,
@@ -238,7 +238,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 8,
-    name: 'WT 8 — Sovereign Abyss',
+    name: 'WT 8 — Astral',
     unlockRequirementLabel:
       'ALL: 3 Prestiges · Account Lv 70 · Gear Power 1500 · Inf. Floor 65 · Frontier Ring 6',
     minAccountLevel: 70,
@@ -258,7 +258,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 9,
-    name: 'WT 9 — Primordial Collapse',
+    name: 'WT 9 — Sovereign',
     unlockRequirementLabel:
       'ALL: 4 Prestiges · Account Lv 85 · Gear Power 2100 · Inf. Floor 90 · Void Archon Cleared',
     minAccountLevel: 85,
@@ -278,7 +278,7 @@ export const WORLD_TIERS: readonly WorldTierDef[] = [
   },
   {
     tier: 10,
-    name: 'WT 10 — Eternal Runewild',
+    name: 'WT 10 — Abyssal',
     unlockRequirementLabel:
       'ALL: 5 Prestiges · Account Lv 100 · Gear Power 2900 · Inf. Floor 120 · Frontier Ring 10 · Pinnacle Bosses',
     minAccountLevel: 100,
@@ -332,7 +332,7 @@ export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
     description: 'Recovered Seventh-Seal ward amplifying endgame crafting and gear.',
     currencyId: 'relic_shards',
     cost: 30,
-    minWorldTier: 1,
+    minWorldTier: 5,
     reward: { kind: 'item', itemId: 'item_relic_sigil', tier: 'artifact', quantity: 1 },
   },
   {
@@ -341,7 +341,7 @@ export const ENDGAME_VENDOR_OFFERS: readonly EndgameVendorOfferDef[] = [
     description: 'Artifact-tier weapon forged for high World Tiers and deep Infinite floors.',
     currencyId: 'relic_shards',
     cost: 90,
-    minWorldTier: 2,
+    minWorldTier: 5,
     reward: { kind: 'item', itemId: 'item_transcendent_edge', tier: 'artifact', quantity: 1 },
   },
   {

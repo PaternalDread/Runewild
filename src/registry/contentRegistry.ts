@@ -272,7 +272,12 @@ export interface ContentRegistry {
 }
 
 export function createContentRegistry(bundle: ContentBundle): ContentRegistry {
-  const aliases = bundle.idManifestLock.deprecatedAliases ?? {};
+  const aliases: Record<string, string> = { ...(bundle.idManifestLock.deprecatedAliases ?? {}) };
+  for (const [retiredId, entry] of Object.entries(bundle.idManifestLock.retiredIds ?? {})) {
+    if (entry && typeof entry.aliasTo === 'string' && entry.aliasTo.trim().length > 0) {
+      aliases[retiredId] = entry.aliasTo;
+    }
+  }
   const hasAliases = Object.keys(aliases).length > 0;
   const resolveId = hasAliases
     ? (id: ContentId): ContentId => {

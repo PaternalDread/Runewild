@@ -67,7 +67,7 @@ describe('Runewild v0.9.1 UI — Fresh-Save Prestige Preview Separation & Revamp
       categorizedSetCount += 1;
     }
     expect(categorizedSetCount).toBe(allSets.length);
-    expect(allSets.length).toBe(693);
+    expect(allSets.length).toBe(252);
 
     const state = createInitialSaveState({ seed: 9199, skipFirstRunModal: true });
     const activeChar = state.characters[state.activeCharacterId];
@@ -104,11 +104,8 @@ describe('Runewild v0.9.1 UI — Fresh-Save Prestige Preview Separation & Revamp
     // Equipment Set Spawner checks (piece grid + individual piece Spawn + Spawn Full Set)
     expect(html).toContain(`Spawn Equipment Set or Individual Pieces (${allSets.length} Sets)`);
     expect(html).toContain(`All Sets (${allSets.length})`);
-    expect(html).toContain('Base Class (');
-    expect(html).toContain('Subclass (');
-    expect(html).toContain('Weapon Archetype (');
-    expect(html).toContain('Pathfinder Artisan (1)');
-    expect(html).toContain('Generic Filler (');
+    expect(html).toContain('Base Class (240)');
+    expect(html).toContain('Pathfinder Artisan (12)');
     expect(html).toContain('data-testid="dev-set-piece-grid"');
     expect(html).toContain('data-testid="dev-spawn-full-set-btn"');
     expect(html).toContain('Spawn Full Set');

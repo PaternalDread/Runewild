@@ -104,16 +104,7 @@ const ARTISAN_AND_REAGENT_ITEMS: ItemDef[] = [
     baseValue: 54,
     tags: ['alchemy', 'reagent', 'refined'],
   }),
-  makeStackItem({
-    id: 'item_philosopher_draught',
-    name: 'Aurelia Panacea',
-    desc: 'Golden alchemical draught restoring 220 HP with a short recovery cooldown.',
-    imageKey: 'item_alchemy_vial',
-    kind: 'consumable',
-    baseValue: 185,
-    consumeEffect: { healHp: 220, cooldownTicks: 20 },
-    tags: ['alchemy', 'consumable', 'potion'],
-  }),
+  // v1.1.0 Part 3: item_philosopher_draught retired & aliased to item_cons_t4_mana_potion
 
   // Glassblowing, Pottery & Masonry
   makeStackItem({
@@ -421,38 +412,7 @@ const ARTISAN_AND_REAGENT_ITEMS: ItemDef[] = [
     baseValue: 55,
     tags: ['siege_weapons', 'ammo', 'component'],
   }),
-  makeStackItem({
-    id: 'item_linen_bandage',
-    name: 'Sterile Linen Bandage',
-    desc: 'Clean herb-treated dressing restoring 55 HP quickly in the field.',
-    imageKey: 'item_medical',
-    kind: 'consumable',
-    materialId: 'mat_linen',
-    baseValue: 28,
-    consumeEffect: { healHp: 55, cooldownTicks: 20 },
-    tags: ['first_aid', 'medical', 'consumable'],
-  }),
-  makeStackItem({
-    id: 'item_antidote_tincture',
-    name: 'Venom Antidote Tincture',
-    desc: 'Neutralizing herbal tonic restoring 90 HP and calming toxic afflictions.',
-    imageKey: 'item_medical',
-    kind: 'consumable',
-    baseValue: 64,
-    consumeEffect: { healHp: 90, cooldownTicks: 20 },
-    tags: ['medicine', 'toxicology', 'consumable'],
-  }),
-  makeStackItem({
-    id: 'item_surgical_suture',
-    name: 'Silk Surgical Field Kit',
-    desc: 'Sterilized silk sutures and balm restoring 175 HP after severe trauma.',
-    imageKey: 'item_medical',
-    kind: 'consumable',
-    materialId: 'mat_silk',
-    baseValue: 135,
-    consumeEffect: { healHp: 175, cooldownTicks: 20 },
-    tags: ['surgery', 'medical', 'consumable'],
-  }),
+  // v1.1.0 Part 3: legacy medical consumables retired & aliased to finalized 216-item roster
   makeStackItem({
     id: 'item_expedition_chart',
     name: 'Surveyed Frontier Chart',

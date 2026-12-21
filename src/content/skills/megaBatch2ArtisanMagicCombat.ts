@@ -19,21 +19,21 @@ const STANDARD_CURVE: XpCurveDef = {
   baseXp: 65,
   growthRate: 1.12,
   softCapLevel: 100,
-  softCapExponent: 1.5,
+  softCapExponent: 1.35,
 };
 
 const COMBAT_CURVE: XpCurveDef = {
   baseXp: 75,
   growthRate: 1.125,
   softCapLevel: 100,
-  softCapExponent: 1.5,
+  softCapExponent: 1.35,
 };
 
 const MAGIC_CURVE: XpCurveDef = {
   baseXp: 70,
   growthRate: 1.125,
   softCapLevel: 100,
-  softCapExponent: 1.5,
+  softCapExponent: 1.35,
 };
 
 interface CompactSkillSpec {
@@ -289,7 +289,7 @@ const ARTISAN_SPECS: readonly CompactSkillSpec[] = [
         { itemId: 'item_arcane_solvent', quantity: 1 },
         { itemId: 'item_mandrake_root', quantity: 1 },
       ],
-      outputs: [{ itemId: 'item_philosopher_draught', minQty: 1, maxQty: 1, chance: 1 }],
+      outputs: [{ itemId: 'item_cons_t4_mana_potion', minQty: 1, maxQty: 1, chance: 1 }],
       toolMinTier: 1,
     },
     passiveName: 'Simmering Retort Rack',

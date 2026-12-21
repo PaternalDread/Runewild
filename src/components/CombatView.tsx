@@ -36,9 +36,9 @@ import {
   sortEnemiesForRegion,
 } from '../sim/combat';
 import {
-  getAllRegions,
   getRegionById,
   getRegionDisplayName,
+  getStaticHuntingGroundRegions,
 } from '../sim/frontier';
 import { MAX_PARTY_SIZE } from '../sim/party';
 import { getRaceClassSynergy } from '../sim/raceClass';
@@ -119,17 +119,23 @@ export function CombatView({
   onOpenInCodex,
   onOpenWorkshopPassives,
 }: CombatViewProps) {
-  const allRegions = useMemo(
-    () => getAllRegions(saveState.world, contentRegistry),
-    [saveState.world]
+  const huntingGroundRegions = useMemo(
+    () => getStaticHuntingGroundRegions(contentRegistry),
+    []
   );
   const combatMode: CombatModeTab = isolatedMode ?? initialMode ?? 'hunting';
-  const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(
-    initialRegionId || activeChar.currentRegionId || allRegions[0]?.id || 'oakhaven_reach'
-  );
+  const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(() => {
+    const preferred = initialRegionId || activeChar.currentRegionId;
+    if (preferred && huntingGroundRegions.some((r) => r.id === preferred)) {
+      return preferred;
+    }
+    return huntingGroundRegions[0]?.id || 'oakhaven_reach';
+  });
   useEffect(() => {
-    if (initialRegionId) setSelectedRegionId(initialRegionId);
-  }, [initialRegionId]);
+    if (initialRegionId && huntingGroundRegions.some((r) => r.id === initialRegionId)) {
+      setSelectedRegionId(initialRegionId);
+    }
+  }, [initialRegionId, huntingGroundRegions]);
   const ignoreReqs = Boolean(saveState.settings.devCheats?.ignoreRequirements);
   const autoCastMode = getEffectiveCombatAutoCastMode(saveState, activeChar);
   const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
@@ -145,7 +151,9 @@ export function CombatView({
   }, [activeParty, activeChar.id]);
 
   const selectedRegion =
-    getRegionById(selectedRegionId, saveState.world, contentRegistry) ?? allRegions[0];
+    huntingGroundRegions.find((r) => r.id === selectedRegionId) ??
+    getRegionById(selectedRegionId, saveState.world, contentRegistry) ??
+    huntingGroundRegions[0];
 
   const playerStats = useMemo(
     () => computeCombatDerivedStats(activeChar, contentRegistry),
@@ -997,22 +1005,23 @@ export function CombatView({
               <Compass className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
               <div>
                 <h2 className="font-display text-base font-bold">
-                  Hunting Grounds
+                  Hunting Grounds ({huntingGroundRegions.length} Anchor Zones)
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Select a region to hunt enemies and farm drops, XP, and bestiary progress.
+                  Select an Anchor Hunting Ground to hunt enemies and farm drops, XP, and bestiary progress. Frontier expeditions are accessed via World Map &amp; Infinite Frontier.
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              {allRegions.map((reg) => {
+            <div className="flex flex-wrap gap-1.5" data-testid="hunting-grounds-region-list">
+              {huntingGroundRegions.map((reg) => {
                 const active = reg.id === selectedRegion?.id;
                 const isSafe = reg.safetyProfile === 'safe';
                 return (
                   <button
                     key={reg.id}
                     type="button"
+                    data-testid={`hunting-region-btn-${reg.id}`}
                     onClick={() => setSelectedRegionId(reg.id)}
                     className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                       active
@@ -1026,7 +1035,6 @@ export function CombatView({
                       <Flame className="h-3.5 w-3.5 text-amber-400" />
                     )}
                     {getRegionDisplayName(reg, contentRegistry)}
-                    {reg.frontierMeta ? ' ★' : ''}
                   </button>
                 );
               })}

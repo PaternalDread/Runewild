@@ -1,13 +1,17 @@
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
+import { V110_PART3_NEAREST_FALLBACK_CONSUMABLE_IDS } from '../content/items/v100Consumables';
 import type { CharacterState, ItemInstance, SaveState } from '../types/schema';
+import { getRecipeBlockingStatus } from './crafting';
 import { getItemEquipDomain } from './inventory';
 import {
   AUTO_EQUIP_AUTOMATION_ID,
   BASE_INVENTORY_SLOTS,
   MAX_INVENTORY_SLOTS,
   addItemToContainerWithCap,
+  allocateInstanceId,
   compactStacksInPlace,
   getCharacterMaxInventorySlots,
+  getExpectedMaxDurability,
 } from './inventoryRules';
 import { isCombatPartyMode, syncPartyMemberStatesInPlace } from './party';
 import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
@@ -23,6 +27,17 @@ import {
   computeHeirloomSlotCapacity,
   getCanonicalRarityForItem,
 } from './v100Formulas';
+import {
+  isConsumableExceedingAccountWtGate,
+  isItemExceedingAccountWtClamp,
+  remapLegacyWtNameInString,
+  sanitizeClampedItemInstanceInPlace,
+} from './worldTierRules';
+import { sanitizeCharacterTalentsInPlace } from './talents';
+import { resolveEnemyAlias } from '../content/enemies/v100Enemies';
+import { applyRetroactiveClassTrialGrantsInPlace } from './quests';
+
+export const SAVE_MIGRATION_TARGET_VERSION = CURRENT_CONTENT_VERSION;
 
 export interface MigrationResult {
   ok: boolean;
@@ -89,9 +104,63 @@ function dedupeCombatLogInline(
  * or matching Tool Belt tool) while preserving tier, upgradeLevel, enchantments, locked flag,
  * quantity, and durability ratio.
  */
+const LEGACY_CONSUMABLE_NAME_RX =
+  /(?:potion|elixir|tonic|flask|scroll|catalyst|salve|draught|brew|ale|mead|stew|feast|loaf|tart|ration|bandage|tincture|suture|vial|cordial|pie|cake|broth|fillet|chowder|roast|biscuit|brioche|cider)/i;
+
+function resolveUnmappedFallbackItemId(
+  oldItemId: string,
+  registry: ContentRegistry
+): { itemId: string; isNearestConsumableFallback: boolean } {
+  const tierMatch = oldItemId.match(/(?:^|_)t?(\d{1,2})(?:_|$)/i);
+  const tier = tierMatch ? Math.max(1, Math.min(12, Number(tierMatch[1]) || 1)) : 1;
+  if (LEGACY_CONSUMABLE_NAME_RX.test(oldItemId)) {
+    const consCandidate = `item_cons_t${tier}_healing_potion`;
+    if (registry.items.get(consCandidate)) {
+      return { itemId: consCandidate, isNearestConsumableFallback: true };
+    }
+  }
+  const suffixMap: readonly [RegExp, string][] = [
+    [/(?:^|_)(?:helm|head|cowl)(?:_|$)/i, 'helm'],
+    [/(?:^|_)(?:chest|cuirass|vest|tunic|robe|mail|plate)(?:_|$)/i, 'chest'],
+    [/(?:^|_)(?:legs|greaves|trousers)(?:_|$)/i, 'legs'],
+    [/(?:^|_)(?:feet|boots|sabatons|slippers)(?:_|$)/i, 'feet'],
+    [/(?:^|_)(?:ring2|band)(?:_|$)/i, 'ring2'],
+    [/(?:^|_)(?:ring1|ring|signet)(?:_|$)/i, 'ring1'],
+    [/(?:^|_)(?:ear2|stud)(?:_|$)/i, 'ear2'],
+    [/(?:^|_)(?:ear1|ear|earring)(?:_|$)/i, 'ear1'],
+    [/(?:^|_)(?:neck|necklace|pendant|medallion)(?:_|$)/i, 'neck'],
+    [/(?:^|_)(?:belt|sash|cord|sigil)(?:_|$)/i, 'belt'],
+  ];
+  for (const [rx, suf] of suffixMap) {
+    if (rx.test(oldItemId)) {
+      const candidate = `item_pathfinder_t${tier}_${suf}`;
+      if (registry.items.get(candidate)) {
+        return { itemId: candidate, isNearestConsumableFallback: false };
+      }
+    }
+  }
+  const fallback = `item_pathfinder_t${tier}_helm`;
+  return {
+    itemId: registry.items.get(fallback) ? fallback : oldItemId,
+    isNearestConsumableFallback: false,
+  };
+}
+
 function resolveItemInstanceInPlace(inst: ItemInstance, registry: ContentRegistry): void {
   if (!inst || typeof inst.itemId !== 'string') return;
-  const resolvedId = registry.resolveId(inst.itemId);
+  const originalItemId = inst.itemId;
+  let resolvedId = registry.resolveId(originalItemId);
+  let nearestConsumableFallback = V110_PART3_NEAREST_FALLBACK_CONSUMABLE_IDS.has(originalItemId);
+  if (!registry.items.get(resolvedId)) {
+    const fb = resolveUnmappedFallbackItemId(originalItemId, registry);
+    resolvedId = fb.itemId;
+    if (fb.isNearestConsumableFallback) {
+      nearestConsumableFallback = true;
+    }
+  }
+  if (nearestConsumableFallback) {
+    inst.legacyClamped = true;
+  }
   if (resolvedId !== inst.itemId) {
     const oldMax = inst.maxDurability ?? 0;
     const durRatio =
@@ -100,9 +169,18 @@ function resolveItemInstanceInPlace(inst: ItemInstance, registry: ContentRegistr
         : 1;
     inst.itemId = resolvedId;
     const newDef = registry.items.get(resolvedId);
-    if (newDef?.baseDurability) {
-      inst.maxDurability = newDef.baseDurability;
-      inst.durability = Math.round(newDef.baseDurability * durRatio);
+    if (newDef) {
+      const expectedMax = getExpectedMaxDurability(newDef, inst.tier ?? 'common', registry);
+      if (expectedMax && expectedMax > 0) {
+        inst.maxDurability = expectedMax;
+        inst.durability = Math.round(expectedMax * durRatio);
+      } else if (newDef.baseDurability > 0) {
+        inst.maxDurability = newDef.baseDurability;
+        inst.durability = Math.round(newDef.baseDurability * durRatio);
+      }
+      if (newDef.kind === 'equipment') {
+        inst.equipDomain = getItemEquipDomain(newDef);
+      }
     }
   }
   const def = registry.items.get(inst.itemId);
@@ -509,12 +587,568 @@ export function normalizeV100SaveInPlace(
   return state;
 }
 
+export interface V110MigrationSubStep {
+  readonly id: string;
+  readonly part: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly apply: (state: SaveState, registry: ContentRegistry) => void;
+}
+
+function getMigrationItemTier(inst: ItemInstance, registry: ContentRegistry): number {
+  const def = registry.items.get(inst.itemId);
+  const mat = def?.materialId ? registry.materials.get(def.materialId) : undefined;
+  return Math.max(1, Math.min(12, mat?.tierIndex ?? def?.tierIndex ?? 1));
+}
+
+function forEachItemInstanceInSave(
+  state: SaveState,
+  visitor: (inst: ItemInstance) => void
+): void {
+  const seen = new Set<ItemInstance>();
+  const visit = (inst: ItemInstance | null | undefined) => {
+    if (!inst || seen.has(inst)) return;
+    seen.add(inst);
+    visitor(inst);
+  };
+
+  for (const inst of state.sharedBank.items) visit(inst);
+  for (const inst of state.overflowStash) visit(inst);
+  for (const inst of state.account.heirloomVault?.items ?? []) visit(inst);
+  for (const inst of state.account.heirloomSlots ?? []) visit(inst);
+
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    for (const inst of ch.inventory) visit(inst);
+    for (const inst of Object.values(ch.equipment ?? {})) visit(inst);
+    for (const inst of Object.values(ch.combatEquipment ?? {})) visit(inst);
+    for (const inst of Object.values(ch.lifeskillEquipment ?? {})) visit(inst);
+    for (const inst of Object.values(ch.toolBelt ?? {})) visit(inst);
+  }
+}
+
+/**
+ * Modular, idempotent v1.1.0 migration sub-steps.
+ * Part 1 registers WT name remapping, WT unlock bounds, orphaned socket quarantine, and version lock.
+ * Later v1.1.0 parts (2..6) can append pure idempotent sub-steps here cleanly.
+ */
+export const V110_PART1_MIGRATION_STEPS: readonly V110MigrationSubStep[] = Object.freeze([
+  {
+    id: 'v110_part1_wt_name_remap',
+    part: 1,
+    apply: (state) => {
+      if (state.account.profile?.title) {
+        state.account.profile.title = remapLegacyWtNameInString(state.account.profile.title);
+      }
+      if (Array.isArray(state.account.partyPresets)) {
+        for (const preset of state.account.partyPresets) {
+          if (preset && typeof preset.name === 'string') {
+            preset.name = remapLegacyWtNameInString(preset.name);
+          }
+        }
+      }
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        if (ch.activeTask?.label) {
+          ch.activeTask.label = remapLegacyWtNameInString(ch.activeTask.label);
+        }
+        if (ch.combatState?.summaryLog) {
+          for (const entry of ch.combatState.summaryLog) {
+            if (entry && typeof entry.summary === 'string') {
+              entry.summary = remapLegacyWtNameInString(entry.summary);
+            }
+          }
+        }
+      }
+    },
+  },
+  {
+    id: 'v110_part1_wt_unlock_bounds',
+    part: 1,
+    apply: (state) => {
+      const acct = state.account;
+      const activeWT = Number.isFinite(acct.activeWorldTier)
+        ? Math.max(1, Math.min(10, Math.floor(acct.activeWorldTier)))
+        : 1;
+      const highestWT = Number.isFinite(acct.highestWorldTierUnlocked)
+        ? Math.max(activeWT, Math.min(10, Math.floor(acct.highestWorldTierUnlocked)))
+        : activeWT;
+      acct.activeWorldTier = activeWT;
+      acct.highestWorldTierUnlocked = highestWT;
+      if (acct.stats) {
+        acct.stats.highestWorldTierCleared = Math.max(
+          highestWT,
+          Number.isFinite(acct.stats.highestWorldTierCleared)
+            ? Math.floor(acct.stats.highestWorldTierCleared)
+            : 1
+        );
+      }
+    },
+  },
+  {
+    id: 'v110_part1_sanitize_orphaned_sockets',
+    part: 1,
+    apply: (state, registry) => {
+      forEachItemInstanceInSave(state, (inst) => {
+        sanitizeClampedItemInstanceInPlace(inst, {
+          itemTier: getMigrationItemTier(inst, registry),
+          quarantineRemovedSockets: true,
+        });
+      });
+    },
+  },
+  {
+    id: 'v110_part1_stamp_and_numeric_guards',
+    part: 1,
+    apply: (state) => {
+      state.contentVersion = SAVE_MIGRATION_TARGET_VERSION;
+      state.totalTicks = Number.isFinite(state.totalTicks) ? Math.max(0, Math.floor(state.totalTicks)) : 0;
+      const acct = state.account;
+      acct.accountLevel = Number.isFinite(acct.accountLevel) ? Math.max(1, Math.floor(acct.accountLevel)) : 1;
+      acct.accountXp = Number.isFinite(acct.accountXp) ? Math.max(0, Math.floor(acct.accountXp)) : 0;
+      acct.legacyPoints = Number.isFinite(acct.legacyPoints) ? Math.max(0, Math.floor(acct.legacyPoints)) : 0;
+      acct.deepestInfiniteDungeonFloor = Number.isFinite(acct.deepestInfiniteDungeonFloor)
+        ? Math.max(0, Math.floor(acct.deepestInfiniteDungeonFloor))
+        : 0;
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        ch.maxHp = Number.isFinite(ch.maxHp) ? Math.max(1, Math.floor(ch.maxHp)) : 100;
+        ch.hp = Number.isFinite(ch.hp) ? Math.max(0, Math.min(ch.maxHp, Math.floor(ch.hp))) : ch.maxHp;
+        ch.carriedGold = Number.isFinite(ch.carriedGold) ? Math.max(0, Math.floor(ch.carriedGold)) : 0;
+        for (const sk of Object.values(ch.skills)) {
+          if (!sk) continue;
+          sk.level = Number.isFinite(sk.level) ? Math.max(1, Math.min(500, Math.floor(sk.level))) : 1;
+          sk.xp = Number.isFinite(sk.xp) ? Math.max(0, sk.xp) : 0;
+        }
+      }
+    },
+  },
+]);
+
+export const V110_PART2_MIGRATION_STEPS: readonly V110MigrationSubStep[] = Object.freeze([
+  {
+    id: 'v110_part2_remap_retired_gear_and_ids',
+    part: 2,
+    apply: (state, registry) => {
+      // Non-destructive item ID remap across Inventory, 12-slot Equipment, Combat/Lifeskill Loadouts,
+      // Tool Belt, Shared Account Bank, Overflow Stash, and Heirloom Vault.
+      forEachItemInstanceInSave(state, (inst) => {
+        resolveItemInstanceInPlace(inst, registry);
+      });
+
+      // Remap retired recipe IDs in account discovery list
+      if (Array.isArray(state.account.discoveredRecipeIds)) {
+        state.account.discoveredRecipeIds = Array.from(
+          new Set(state.account.discoveredRecipeIds.map((rid) => registry.resolveId(rid)))
+        );
+      }
+
+      // Remap retired mastery IDs on account.masteryTracks cleanly (preserving highest level & summing XP)
+      if (state.account.masteryTracks) {
+        const remappedTracks: typeof state.account.masteryTracks = {};
+        for (const [mId, progress] of Object.entries(state.account.masteryTracks)) {
+          if (!progress) continue;
+          const targetId = registry.resolveId(mId);
+          const safeLevel = Number.isFinite(progress.level) ? Math.max(0, Math.floor(progress.level)) : 0;
+          const safeXp = Number.isFinite(progress.xp) ? Math.max(0, progress.xp) : 0;
+          const prev = remappedTracks[targetId];
+          if (!prev) {
+            remappedTracks[targetId] = { level: safeLevel, xp: safeXp };
+          } else {
+            remappedTracks[targetId] = {
+              level: Math.max(prev.level, safeLevel),
+              xp: prev.xp + safeXp,
+            };
+          }
+        }
+        state.account.masteryTracks = remappedTracks;
+      }
+
+      // Remap active task references per character cleanly
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        if (ch.activeTask?.targetId) {
+          ch.activeTask.targetId = registry.resolveId(ch.activeTask.targetId);
+        }
+        if (ch.activeTask?.actionSnapshot?.recipeId) {
+          ch.activeTask.actionSnapshot.recipeId = registry.resolveId(
+            ch.activeTask.actionSnapshot.recipeId
+          );
+        }
+        if (ch.activeTask?.actionSnapshot?.masteryId) {
+          ch.activeTask.actionSnapshot.masteryId = registry.resolveId(
+            ch.activeTask.actionSnapshot.masteryId
+          );
+        }
+      }
+    },
+  },
+  {
+    id: 'v110_part2_flag_legacy_clamped_items',
+    part: 2,
+    apply: (state, registry) => {
+      forEachItemInstanceInSave(state, (inst) => {
+        const def = registry.items.get(inst.itemId);
+        if (!def || (def.kind !== 'equipment' && def.kind !== 'tool')) return;
+        const itemTier = getMigrationItemTier(inst, registry);
+        const exceeds = isItemExceedingAccountWtClamp({
+          inst,
+          account: state.account,
+          itemTier,
+        });
+        if (exceeds) {
+          inst.legacyClamped = true;
+        }
+      });
+    },
+  },
+]);
+
+export const V110_PART3_MIGRATION_STEPS: readonly V110MigrationSubStep[] = Object.freeze([
+  {
+    id: 'v110_part3_crafting_queue_migration',
+    part: 3,
+    apply: (state, registry) => {
+      if (state.account.consumableMigrationApplied) {
+        return;
+      }
+
+      let finishedActiveCrafts = 0;
+      let recheckedQueuedCrafts = 0;
+      let heldQueuedCrafts = 0;
+      let resumedQueuedCrafts = 0;
+
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+
+        const queue = Array.isArray(ch.actionQueue) ? ch.actionQueue : [];
+        const hasQueuedConsumableOrRetiredCraft = queue.some((entry) => {
+          if (entry.kind !== 'craft') return false;
+          const resolvedId = registry.resolveId(entry.targetId);
+          if (resolvedId !== entry.targetId) return true;
+          const rec = registry.recipes.get(resolvedId);
+          const outDef = rec?.outputs[0] ? registry.items.get(rec.outputs[0].itemId) : undefined;
+          return outDef?.kind === 'consumable';
+        });
+
+        // 1. If an active craft batch is already funded for a retired consumable recipe
+        //    (or a consumable recipe while migrating queued consumable crafts),
+        //    finish the funded batch cleanly and output the aliased new consumable.
+        if (ch.activeTask?.kind === 'craft' && ch.activeTask.targetId) {
+          const origTargetId = ch.activeTask.targetId;
+          const resolvedRecipeId = registry.resolveId(origTargetId);
+          const resolvedRecipe = registry.recipes.get(resolvedRecipeId);
+          const outSpec = resolvedRecipe?.outputs[0];
+          const outDef = outSpec ? registry.items.get(outSpec.itemId) : undefined;
+          const isRetiredConsumableRecipe =
+            origTargetId !== resolvedRecipeId && outDef?.kind === 'consumable';
+          const isConsumableActiveWithQueue =
+            outDef?.kind === 'consumable' && hasQueuedConsumableOrRetiredCraft;
+
+          if (
+            (isRetiredConsumableRecipe || isConsumableActiveWithQueue) &&
+            ch.activeTask.inputsConsumedForCycle === true &&
+            resolvedRecipe &&
+            outSpec &&
+            outDef
+          ) {
+            const outTier = getCanonicalRarityForItem(outDef.id, outDef.fixedRarity ?? 'common', outDef);
+            const outQty = Math.max(1, outSpec.minQty);
+            const isOverWt = isConsumableExceedingAccountWtGate(state.account, outDef);
+            const maxInvSlots = getCharacterMaxInventorySlots(ch);
+            const invRes = addItemToContainerWithCap({
+              items: ch.inventory,
+              spec: {
+                itemId: outDef.id,
+                tier: outTier,
+                quantity: outQty,
+              },
+              maxSlots: maxInvSlots,
+              account: state.account,
+              idPrefix: 'inst',
+              registry,
+            });
+            if (isOverWt && invRes.addedQty > 0) {
+              for (const inst of ch.inventory) {
+                if (inst.itemId === outDef.id && inst.tier === outTier) {
+                  inst.legacyClamped = true;
+                }
+              }
+            }
+            if (invRes.remainderQty > 0) {
+              // Legacy-clamped items cannot be deposited into Shared Bank -> route spillover to Overflow Stash
+              const destList = isOverWt ? state.overflowStash : state.sharedBank.items;
+              const destCap = isOverWt ? undefined : state.sharedBank.maxSlots;
+              const destPrefix = isOverWt ? 'ovf' : 'bank';
+              const spillRes = addItemToContainerWithCap({
+                items: destList,
+                spec: {
+                  itemId: outDef.id,
+                  tier: outTier,
+                  quantity: invRes.remainderQty,
+                },
+                maxSlots: destCap,
+                account: state.account,
+                idPrefix: destPrefix,
+                registry,
+              });
+              if (isOverWt) {
+                for (const inst of destList) {
+                  if (inst.itemId === outDef.id && inst.tier === outTier) {
+                    inst.legacyClamped = true;
+                  }
+                }
+              }
+              if (spillRes.remainderQty > 0) {
+                const instId = allocateInstanceId(
+                  state.account,
+                  `ovf_${outDef.id}_${outTier}`,
+                  state.overflowStash
+                );
+                state.overflowStash.push({
+                  instanceId: instId,
+                  itemId: outDef.id,
+                  tier: outTier,
+                  quantity: spillRes.remainderQty,
+                  ...(isOverWt ? { legacyClamped: true } : {}),
+                });
+              }
+            }
+
+            finishedActiveCrafts += 1;
+            ch.activeTask = {
+              kind: 'idle',
+              progressTicks: 0,
+              durationTicks: 0,
+              cyclesCompleted: (ch.activeTask.cyclesCompleted ?? 0) + 1,
+            };
+          }
+        }
+
+        // 2. Re-check all subsequent queued craft entries against WT/catalyst/input gates
+        //    on their aliased targets; hold failing entries in place (never drop/delete).
+        for (let i = 0; i < queue.length; i++) {
+          const entry = queue[i];
+          if (!entry || entry.kind !== 'craft') continue;
+          const origTargetId = entry.targetId;
+          const resolvedRecipeId = registry.resolveId(origTargetId);
+          entry.targetId = resolvedRecipeId;
+          if (entry.stopCondition?.type === 'target_item_qty') {
+            entry.stopCondition.itemId = registry.resolveId(entry.stopCondition.itemId);
+          }
+
+          const recipeDef = registry.recipes.get(resolvedRecipeId);
+          const outDef = recipeDef?.outputs[0]
+            ? registry.items.get(recipeDef.outputs[0].itemId)
+            : undefined;
+          const isConsumableEntry =
+            origTargetId !== resolvedRecipeId || outDef?.kind === 'consumable';
+          if (!isConsumableEntry) continue;
+
+          recheckedQueuedCrafts += 1;
+          if (!recipeDef) {
+            entry.held = true;
+            entry.heldReason = 'Recipe Retired';
+            heldQueuedCrafts += 1;
+            continue;
+          }
+
+          const blocking = getRecipeBlockingStatus(
+            recipeDef,
+            ch,
+            state.account,
+            registry,
+            state.sharedBank.items,
+            state.sharedBank.maxSlots
+          );
+          if (blocking.missingWorldTier) {
+            entry.held = true;
+            entry.heldReason =
+              blocking.wtLockBadge ?? `Requires WT ${blocking.requiredWorldTier ?? 5}`;
+            heldQueuedCrafts += 1;
+          } else if (
+            blocking.missingInputs ||
+            blocking.missingCurrency ||
+            blocking.missingLevel ||
+            blocking.missingStation ||
+            blocking.missingTool
+          ) {
+            entry.held = true;
+            entry.heldReason = blocking.missingInputs
+              ? 'Missing Catalyst'
+              : (blocking.blockingReason ?? 'Requirements Not Met');
+            heldQueuedCrafts += 1;
+          } else {
+            delete entry.held;
+            delete entry.heldReason;
+            resumedQueuedCrafts += 1;
+          }
+        }
+      }
+
+      if (finishedActiveCrafts > 0 || recheckedQueuedCrafts > 0) {
+        const summaryLine = `Consumable migration: finished ${finishedActiveCrafts} active craft, re-checked ${recheckedQueuedCrafts} queued crafts (${heldQueuedCrafts} held, ${resumedQueuedCrafts} resumed)`;
+        state.account.consumableMigrationSummary = summaryLine;
+        const feed = Array.isArray(state.account.pendingActivityFeedEntries)
+          ? state.account.pendingActivityFeedEntries
+          : [];
+        if (!feed.includes(summaryLine)) {
+          feed.push(summaryLine);
+        }
+        state.account.pendingActivityFeedEntries = feed;
+        state.account.consumableMigrationApplied = true;
+      }
+    },
+  },
+  {
+    id: 'v110_part3_consumable_remap_and_wt_clamp',
+    part: 3,
+    apply: (state, registry) => {
+      // Ensure every consumable across all 6 containers has canonical rarity and flags
+      // legacyClamped=true if exceeding its Utility/Scroll WT gate.
+      forEachItemInstanceInSave(state, (inst) => {
+        resolveItemInstanceInPlace(inst, registry);
+        const def = registry.items.get(inst.itemId);
+        if (!def || def.kind !== 'consumable') return;
+        inst.tier = getCanonicalRarityForItem(inst.itemId, inst.tier ?? 'common', def);
+        if (isConsumableExceedingAccountWtGate(state.account, def)) {
+          inst.legacyClamped = true;
+        }
+      });
+
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        if (Array.isArray(ch.activeConsumables)) {
+          for (const buff of ch.activeConsumables) {
+            if (buff?.itemId) {
+              buff.itemId = registry.resolveId(buff.itemId);
+            }
+          }
+        }
+        compactStacksInPlace(ch.inventory, registry, state.account, 'inst');
+      }
+      compactStacksInPlace(state.sharedBank.items, registry, state.account, 'bank');
+      compactStacksInPlace(state.overflowStash, registry, state.account, 'ovf');
+    },
+  },
+]);
+
+export const V110_PART4_MIGRATION_STEPS: readonly V110MigrationSubStep[] = Object.freeze([
+  {
+    id: 'v110_part4_talents_init_and_sanitize',
+    part: 4,
+    apply: (state, registry) => {
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        sanitizeCharacterTalentsInPlace(ch, registry);
+      }
+    },
+  },
+]);
+
+export const V110_PART6_MIGRATION_STEPS: readonly V110MigrationSubStep[] = Object.freeze([
+  {
+    id: 'v110_part6_remap_retired_enemies',
+    part: 6,
+    apply: (state, registry) => {
+      const resolveEnemyId = (id: string): string => {
+        const viaRegistry = registry.resolveId(id);
+        if (viaRegistry !== id) return viaRegistry;
+        return resolveEnemyAlias(id);
+      };
+
+      const codex = state.account.codex;
+      if (codex) {
+        if (codex.killCounts) {
+          const merged: Record<string, number> = {};
+          for (const [enemyId, rawCount] of Object.entries(codex.killCounts)) {
+            const count = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
+            const targetId = resolveEnemyId(enemyId);
+            merged[targetId] = (merged[targetId] ?? 0) + count;
+          }
+          codex.killCounts = merged;
+        }
+        if (Array.isArray(codex.discoveredIds)) {
+          codex.discoveredIds = Array.from(new Set(codex.discoveredIds.map(resolveEnemyId)));
+        }
+        if (Array.isArray(codex.unreadIds)) {
+          codex.unreadIds = Array.from(new Set(codex.unreadIds.map(resolveEnemyId)));
+        }
+        if (Array.isArray(codex.pinnedIds)) {
+          codex.pinnedIds = Array.from(new Set(codex.pinnedIds.map(resolveEnemyId)));
+        }
+      }
+
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        if (ch.combatState?.enemyId) {
+          ch.combatState.enemyId = resolveEnemyId(ch.combatState.enemyId);
+        }
+        if (ch.activeTask?.kind === 'combat' && ch.activeTask.targetId) {
+          ch.activeTask.targetId = resolveEnemyId(ch.activeTask.targetId);
+        }
+      }
+    },
+  },
+  {
+    id: 'v110_part6_retroactive_class_trials',
+    part: 6,
+    apply: (state) => {
+      for (const ch of Object.values(state.characters)) {
+        if (!ch) continue;
+        applyRetroactiveClassTrialGrantsInPlace(ch);
+      }
+    },
+  },
+  {
+    id: 'v110_part6_final_110_stamp',
+    part: 6,
+    apply: (state) => {
+      state.contentVersion = CURRENT_CONTENT_VERSION;
+      state.migrationSchemaVersion = CURRENT_CONTENT_VERSION;
+    },
+  },
+]);
+
+export function runV110MigrationPipelineInPlace(
+  state: SaveState,
+  registry: ContentRegistry = contentRegistry,
+  extraSteps: readonly V110MigrationSubStep[] = []
+): SaveState {
+  // Part 1 WT remap & unlock bounds first so Parts 2 & 3 see canonical highestWorldTierUnlocked
+  V110_PART1_MIGRATION_STEPS[0].apply(state, registry);
+  V110_PART1_MIGRATION_STEPS[1].apply(state, registry);
+  // Part 3 crafting queue migration runs BEFORE Part 2 rewrites activeTask.targetId
+  V110_PART3_MIGRATION_STEPS[0].apply(state, registry);
+  // Part 2 non-destructive retired gear remap & legacyClamped flagging
+  for (let i = 0; i < V110_PART2_MIGRATION_STEPS.length; i++) {
+    V110_PART2_MIGRATION_STEPS[i].apply(state, registry);
+  }
+  // Part 3 consumable canonical rarity, WT-gate legacyClamped tagging, and stack compaction
+  V110_PART3_MIGRATION_STEPS[1].apply(state, registry);
+  // Part 4 Lv500 3-Tree Talents backfill & sanitization (idempotent, preserves Rebirth Blueprints)
+  for (let i = 0; i < V110_PART4_MIGRATION_STEPS.length; i++) {
+    V110_PART4_MIGRATION_STEPS[i].apply(state, registry);
+  }
+  // Part 1 orphaned socket sanitization (now operating on remapped active item definitions) & version/numeric guards
+  for (let i = 2; i < V110_PART1_MIGRATION_STEPS.length; i++) {
+    V110_PART1_MIGRATION_STEPS[i].apply(state, registry);
+  }
+  // Part 6 final enemy remap, retroactive Class Trials, and migrationSchemaVersion === '1.1.0' stamp
+  for (let i = 0; i < V110_PART6_MIGRATION_STEPS.length; i++) {
+    V110_PART6_MIGRATION_STEPS[i].apply(state, registry);
+  }
+  for (let i = 0; i < extraSteps.length; i++) {
+    extraSteps[i].apply(state, registry);
+  }
+  return state;
+}
+
 export function migrate_v0_9_2_to_v1_0_0(
   raw: Record<string, unknown>,
   registry: ContentRegistry = contentRegistry
 ): SaveState {
   const base = migrateV1ToV2(raw, registry);
-  return normalizeV100SaveInPlace(base, registry);
+  normalizeV100SaveInPlace(base, registry);
+  return runV110MigrationPipelineInPlace(base, registry);
 }
 
 export function migrate_v1_0_x_to_v1_0_2(
@@ -522,7 +1156,8 @@ export function migrate_v1_0_x_to_v1_0_2(
   registry: ContentRegistry = contentRegistry
 ): SaveState {
   const base = migrateV1ToV2(raw, registry);
-  return normalizeV100SaveInPlace(base, registry);
+  normalizeV100SaveInPlace(base, registry);
+  return runV110MigrationPipelineInPlace(base, registry);
 }
 
 export function migrate_v1_0_2_to_v1_0_3(
@@ -530,7 +1165,17 @@ export function migrate_v1_0_2_to_v1_0_3(
   registry: ContentRegistry = contentRegistry
 ): SaveState {
   const base = migrateV1ToV2(raw, registry);
-  return normalizeV100SaveInPlace(base, registry);
+  normalizeV100SaveInPlace(base, registry);
+  return runV110MigrationPipelineInPlace(base, registry);
+}
+
+export function migrate_v1_0_3_to_v1_1_0(
+  raw: Record<string, unknown>,
+  registry: ContentRegistry = contentRegistry
+): SaveState {
+  const base = migrateV1ToV2(raw, registry);
+  normalizeV100SaveInPlace(base, registry);
+  return runV110MigrationPipelineInPlace(base, registry);
 }
 
 export function migrateV1ToV2(
@@ -909,10 +1554,18 @@ export function migrateV1ToV2(
       }
     }
 
-    if (ch.activeTask?.targetId) {
-      ch.activeTask.targetId = registry.resolveId(ch.activeTask.targetId);
+    const rawTargetId = ch.activeTask?.targetId;
+    const isPendingConsumableCraftMigration =
+      !clone.account.consumableMigrationApplied &&
+      ch.activeTask?.kind === 'craft' &&
+      ch.activeTask.inputsConsumedForCycle === true &&
+      typeof rawTargetId === 'string' &&
+      rawTargetId.length > 0 &&
+      registry.resolveId(rawTargetId) !== rawTargetId;
+    if (typeof rawTargetId === 'string' && rawTargetId.length > 0 && !isPendingConsumableCraftMigration) {
+      ch.activeTask.targetId = registry.resolveId(rawTargetId);
     }
-    if (ch.activeTask?.actionSnapshot?.recipeId) {
+    if (ch.activeTask?.actionSnapshot?.recipeId && !isPendingConsumableCraftMigration) {
       ch.activeTask.actionSnapshot.recipeId = registry.resolveId(
         ch.activeTask.actionSnapshot.recipeId
       );
@@ -984,12 +1637,12 @@ export function migrateSaveState(
 
   let current = obj;
   if (version === 1) {
-    const upgraded = migrate_v0_9_2_to_v1_0_0(current, registry);
+    const upgraded = migrate_v1_0_3_to_v1_1_0(current, registry);
     return { ok: true, state: upgraded, migratedFromVersion: 1 };
   }
 
-  // v2 -> v1.0.0 lossless migration & normalization pass
-  const normalized = migrate_v0_9_2_to_v1_0_0(current, registry);
+  // v2 -> v1.1.0 lossless migration & normalization pass
+  const normalized = migrate_v1_0_3_to_v1_1_0(current, registry);
   return { ok: true, state: normalized, migratedFromVersion: version };
 }
 

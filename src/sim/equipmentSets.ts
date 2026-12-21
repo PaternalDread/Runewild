@@ -42,6 +42,9 @@ export interface ActiveSetEntry {
   setDef: EquipmentSetDef;
   equippedPieces: number;
   totalPieces: number;
+  armorJewelryPieces: number;
+  weaponPairPieces: number;
+  twoHandMasteryActive: boolean;
   matchingToolEquipped: boolean;
   effectivePieces: number;
   toolBeltSynergyCount: number;
@@ -252,8 +255,12 @@ export function calculateActiveSetBonuses(
     return summary;
   }
 
-  // Track equipped non-broken item counts & scaling metadata per setId
+  // Track equipped non-broken item counts & scaling metadata per setId dynamically (zero hardcoded set IDs)
   const countBySet = new Map<ContentId, number>();
+  const armorJewelryCountBySet = new Map<ContentId, number>();
+  const twoHandEquippedBySet = new Set<ContentId>();
+  const weaponMainCountBySet = new Set<ContentId>();
+  const weaponOffCountBySet = new Set<ContentId>();
   const tierScaleSumBySet = new Map<ContentId, number>();
   const rarityScaleSumBySet = new Map<ContentId, number>();
 
@@ -278,10 +285,25 @@ export function calculateActiveSetBonuses(
     }
 
     countBySet.set(setDef.id, (countBySet.get(setDef.id) ?? 0) + 1);
+
+    if (slot === 'main_hand') {
+      if (itemDef.isTwoHanded) {
+        twoHandEquippedBySet.add(setDef.id);
+      } else {
+        weaponMainCountBySet.add(setDef.id);
+      }
+    } else if (slot === 'off_hand') {
+      weaponOffCountBySet.add(setDef.id);
+    } else {
+      armorJewelryCountBySet.set(setDef.id, (armorJewelryCountBySet.get(setDef.id) ?? 0) + 1);
+    }
+
     if (setDef.archetypeTag === 'non_combat_unified') {
-      const matTier = itemDef.materialId
-        ? (registry.materials.get(itemDef.materialId)?.tierIndex ?? itemDef.progressionBand ?? 1)
-        : (itemDef.progressionBand ?? 1);
+      const matTier = itemDef.tierIndex
+        ? itemDef.tierIndex
+        : itemDef.materialId
+          ? (registry.materials.get(itemDef.materialId)?.tierIndex ?? itemDef.progressionBand ?? 1)
+          : (itemDef.progressionBand ?? 1);
       // T1 = 1.0 -> T12 = 2.65 linear-smooth progression
       const matScale = 1 + ((Math.min(12, Math.max(1, matTier)) - 1) / 11) * 1.65;
       const rarScale = RARITY_SCALE_BY_TIER[inst.tier] ?? 1.0;
@@ -303,6 +325,11 @@ export function calculateActiveSetBonuses(
     if (!setDef || setDef.isGenericFiller) continue;
 
     const equippedPieces = countBySet.get(setId) ?? 0;
+    const armorJewelryPieces = armorJewelryCountBySet.get(setId) ?? 0;
+    const twoHandMasteryActive = twoHandEquippedBySet.has(setId);
+    const weaponPairPieces =
+      (weaponMainCountBySet.has(setId) ? 1 : 0) + (weaponOffCountBySet.has(setId) ? 1 : 0);
+
     const isUnifiedNonCombat =
       setDef.archetypeTag === 'non_combat_unified' || Boolean(setDef.appliesToAllNonCombat);
 
@@ -332,13 +359,24 @@ export function calculateActiveSetBonuses(
       ? Math.round(avgMatScale * avgRarScale * 1000) / 1000
       : 1;
 
-    const effectivePieces = equippedPieces;
+    const effectivePieces =
+      setDef.archetypeTag === 'class_combat_full' ? armorJewelryPieces : equippedPieces;
     const activeBonuses: EquipmentSetBonusDef[] = [];
     let nextThreshold: number | undefined;
 
     for (let b = 0; b < setDef.bonuses.length; b++) {
       const bonus = setDef.bonuses[b];
-      const meetsCount = effectivePieces >= bonus.requiredPieces;
+      let meetsCount: boolean;
+      if (bonus.bonusSlotScope === 'weapon_2h') {
+        meetsCount = twoHandMasteryActive && 1 >= bonus.requiredPieces;
+      } else if (bonus.bonusSlotScope === 'weapon_pair') {
+        meetsCount = weaponPairPieces >= bonus.requiredPieces;
+      } else if (bonus.bonusSlotScope === 'armor_jewelry') {
+        meetsCount = armorJewelryPieces >= bonus.requiredPieces;
+      } else {
+        meetsCount = equippedPieces >= bonus.requiredPieces;
+      }
+
       const needsTool = Boolean(bonus.requiresMatchingTool || bonus.requiresToolBeltSynergy);
       const meetsTool = !needsTool || matchingToolEquipped;
       if (meetsCount && meetsTool) {
@@ -413,8 +451,14 @@ export function calculateActiveSetBonuses(
           }
         }
 
-        if (bonus.subclassAbilityBoost) {
-          const sb = bonus.subclassAbilityBoost;
+        const boosts =
+          bonus.subclassAbilityBoosts && bonus.subclassAbilityBoosts.length > 0
+            ? bonus.subclassAbilityBoosts
+            : bonus.subclassAbilityBoost
+              ? [bonus.subclassAbilityBoost]
+              : [];
+        for (let bi = 0; bi < boosts.length; bi++) {
+          const sb = boosts[bi];
           const prev = (summary.subclassAbilityBoosts[sb.subclassId] ??= {
             damageMultPct: 0,
             cooldownReductionPct: 0,
@@ -424,7 +468,11 @@ export function calculateActiveSetBonuses(
           prev.cooldownReductionPct += sb.cooldownReductionPct ?? 0;
           prev.healMultPct += sb.healMultPct ?? 0;
         }
-      } else if (nextThreshold === undefined || bonus.requiredPieces < nextThreshold) {
+      } else if (
+        bonus.bonusSlotScope !== 'weapon_2h' &&
+        bonus.bonusSlotScope !== 'weapon_pair' &&
+        (nextThreshold === undefined || bonus.requiredPieces < nextThreshold)
+      ) {
         nextThreshold = bonus.requiredPieces;
       }
     }
@@ -433,7 +481,14 @@ export function calculateActiveSetBonuses(
       setId,
       setDef,
       equippedPieces,
-      totalPieces: isUnifiedNonCombat ? 10 : setDef.pieceItemIds.length,
+      totalPieces: isUnifiedNonCombat
+        ? 10
+        : setDef.archetypeTag === 'class_combat_full'
+          ? 12
+          : setDef.pieceItemIds.length,
+      armorJewelryPieces,
+      weaponPairPieces,
+      twoHandMasteryActive,
       matchingToolEquipped,
       effectivePieces,
       toolBeltSynergyCount: isUnifiedNonCombat ? toolBeltInfo.count : 0,

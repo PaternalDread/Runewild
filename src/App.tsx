@@ -80,7 +80,7 @@ import {
 import type { CodexNavigationTarget } from './components/MasterLoreCodex';
 import type { CodexCategoryId } from './content/lore/codexUnified';
 import { getRegionById, getRegionDisplayName } from './sim/frontier';
-import { getTrackedQuestSummary } from './sim/quests';
+import { getTrackedQuestSummary, resolveQuestObjectiveRoute } from './sim/quests';
 import { createInitialSaveState } from './sim/stateFactory';
 import { formatCompactNumber, formatExactNumber } from './utils/formatters';
 import type {
@@ -477,11 +477,21 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const [isRunning, setIsRunning] = useState<boolean>(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [eventLog, setEventLog] = useState<SimEvent[]>([]);
-  const [notifications, setNotifications] = useState<SidebarNotificationItem[]>(() =>
-    initialBootRef.current!.bootNotice
-      ? [{ id: 'boot_0', text: initialBootRef.current!.bootNotice, tone: 'info' }]
-      : []
-  );
+  const [notifications, setNotifications] = useState<SidebarNotificationItem[]>(() => {
+    const initial: SidebarNotificationItem[] = [];
+    if (initialBootRef.current!.bootNotice) {
+      initial.push({ id: 'boot_0', text: initialBootRef.current!.bootNotice, tone: 'info' });
+    }
+    const migrationFeed = initialBootRef.current!.saveState.account.pendingActivityFeedEntries ?? [];
+    for (let i = 0; i < migrationFeed.length; i++) {
+      initial.push({
+        id: `mig_${i}`,
+        text: migrationFeed[i],
+        tone: 'info',
+      });
+    }
+    return initial;
+  });
   const notifSeqRef = useRef<number>(1);
   const [mobileDockOpen, setMobileDockOpen] = useState<boolean>(false);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
@@ -650,7 +660,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
       setEventLog((prev) => [...events.slice().reverse(), ...prev].slice(0, 60));
 
       for (const ev of events) {
-        if (ev.type === 'INVENTORY_FULL_BLOCKED') {
+        if (ev.type === 'INVENTORY_FULL_BLOCKED' || ev.type === 'BANK_DEPOSIT_BLOCKED') {
           pushNotification(ev.reason, 'warn');
         } else if (ev.type === 'TASK_PAUSED' && ev.reason !== 'PAUSED_IN_PARTY') {
           const pausedChar = saveStateRef.current.characters[ev.characterId];
@@ -1041,12 +1051,11 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
       const obj = quest?.objectives.find((o) => o.id === objectiveId);
       if (!quest || !obj) return;
 
-      if (obj.kind === 'gather') {
-        const act = contentRegistry.actions
-          .all()
-          .find((a) => a.outputs.some((out) => out.itemId === obj.targetId));
-        if (act) {
-          navigateToSkill(act.skillId);
+      const route = resolveQuestObjectiveRoute(quest, obj, contentRegistry);
+
+      if (route.tab === 'skills') {
+        if (route.skillId) {
+          navigateToSkill(route.skillId);
           return;
         }
         setOverflowRoute(null);
@@ -1055,14 +1064,9 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return;
       }
 
-      if (obj.kind === 'craft') {
-        const rec =
-          contentRegistry.recipes.get(obj.targetId) ??
-          contentRegistry.recipes
-            .all()
-            .find((r) => r.outputs.some((out) => out.itemId === obj.targetId));
-        if (rec?.stationReq?.stationId) {
-          setPreferredStationId(rec.stationReq.stationId);
+      if (route.tab === 'workshop') {
+        if (route.stationId) {
+          setPreferredStationId(route.stationId);
         }
         setOverflowRoute(null);
         setPreferredWorkshopSubTab('craft');
@@ -1070,37 +1074,26 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return;
       }
 
-      if (obj.kind === 'kill') {
-        const reg = contentRegistry.regions
-          .all()
-          .find((r) => r.enemyIds.includes(obj.targetId));
-        if (reg) {
-          setPreferredCombatRegionId(reg.id);
+      if (route.tab === 'combat') {
+        if (route.regionId) {
+          setPreferredCombatRegionId(route.regionId);
         }
+        setPreferredCombatMode(route.combatMode ?? 'hunting');
         setOverflowRoute(null);
-        setPreferredCombatMode('hunting');
         setActiveTab('combat');
         return;
       }
 
-      if (obj.kind === 'explore') {
-        const dungeon = contentRegistry.dungeons.get(obj.targetId);
-        if (dungeon) {
-          setPreferredCombatRegionId(dungeon.regionId);
-          setPreferredCombatMode(dungeon.isRaid ? 'raids' : 'dungeons');
-          setOverflowRoute(null);
-          setActiveTab('combat');
-          return;
+      if (route.tab === 'map') {
+        if (route.regionId) {
+          setPreferredCombatRegionId(route.regionId);
         }
-        const reg = contentRegistry.regions.get(obj.targetId);
-        if (reg) {
-          setOverflowRoute('map');
-          return;
-        }
+        setOverflowRoute('map');
+        return;
       }
 
-      if (quest.giverNpcId) {
-        sendIntent({ type: 'START_DIALOGUE', npcId: quest.giverNpcId });
+      if (route.npcId ?? quest.giverNpcId) {
+        sendIntent({ type: 'START_DIALOGUE', npcId: route.npcId ?? quest.giverNpcId });
       }
     },
     [navigateToSkill, sendIntent]

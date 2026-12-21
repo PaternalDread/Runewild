@@ -4,12 +4,17 @@ import {
   Anvil,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
   Hammer,
+  Pin,
+  PinOff,
   Recycle,
   Search,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { ActionQueueDrawer } from './ActionQueueDrawer';
 import { AssetCrest } from './AssetCrest';
@@ -31,6 +36,7 @@ import {
   getTierRank,
   resolveSalvageXpPreview,
 } from '../sim/crafting';
+import { previewLegacyGearSalvage } from '../sim/inventory';
 import {
   getCharacterMaxInventorySlots,
   previewBulkSalvage,
@@ -63,6 +69,31 @@ interface WorkshopViewProps {
 }
 
 type RecipeKindFilter = 'all' | 'refined' | 'equipment' | 'tool' | 'consumable';
+type RecipeSortMode = 'level_asc' | 'level_desc' | 'name_asc' | 'xp_desc';
+type WtFilterMode = 'all' | 'unlocked' | 'wt5' | 'wt8';
+
+interface LevelBandDef {
+  id: string;
+  label: string;
+  min: number;
+  max: number;
+}
+
+export const WORKSHOP_LEVEL_BANDS: readonly LevelBandDef[] = Object.freeze([
+  { id: '1_20', label: 'Lv 1–20', min: 1, max: 20 },
+  { id: '21_40', label: 'Lv 21–40', min: 21, max: 40 },
+  { id: '41_60', label: 'Lv 41–60', min: 41, max: 60 },
+  { id: '61_80', label: 'Lv 61–80', min: 61, max: 80 },
+  { id: '81_100', label: 'Lv 81–100', min: 81, max: 100 },
+  { id: '101_150', label: 'Lv 101–150', min: 101, max: 150 },
+  { id: '151_200', label: 'Lv 151–200', min: 151, max: 200 },
+  { id: '201_250', label: 'Lv 201–250', min: 201, max: 250 },
+  { id: '251_300', label: 'Lv 251–300', min: 251, max: 300 },
+  { id: '301_350', label: 'Lv 301–350', min: 301, max: 350 },
+  { id: '351_400', label: 'Lv 351–400', min: 351, max: 400 },
+  { id: '401_450', label: 'Lv 401–450', min: 401, max: 450 },
+  { id: '451_500', label: 'Lv 451–500', min: 451, max: 500 },
+]);
 
 const TIER_LABELS: Record<ItemTierId, string> = {
   poor: 'Poor',
@@ -137,6 +168,14 @@ function matchesRecipeKindFilter(recipe: RecipeDef, filter: RecipeKindFilter): b
   return outDef.kind === filter;
 }
 
+function findBandForLevel(level: number): LevelBandDef {
+  const safeLv = Math.max(1, Math.min(500, Math.floor(level || 1)));
+  return (
+    WORKSHOP_LEVEL_BANDS.find((b) => safeLv >= b.min && safeLv <= b.max) ??
+    WORKSHOP_LEVEL_BANDS[0]
+  );
+}
+
 export function WorkshopView({
   saveState,
   activeChar,
@@ -167,7 +206,15 @@ export function WorkshopView({
   const [skillFilter, setSkillFilter] = useState<ContentId | null>(initialSkillId ?? null);
   const [recipeKindFilter, setRecipeKindFilter] = useState<RecipeKindFilter>('all');
   const [recipeSearch, setRecipeSearch] = useState('');
+  const [onlyCraftable, setOnlyCraftable] = useState(false);
+  const [onlyPinned, setOnlyPinned] = useState(false);
+  const [wtFilter, setWtFilter] = useState<WtFilterMode>('all');
+  const [levelBandFilter, setLevelBandFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<RecipeSortMode>('level_asc');
+  const [selectedRecipeId, setSelectedRecipeId] = useState<ContentId | null>(null);
   const [selectedTargetTiers, setSelectedTargetTiers] = useState<Record<string, ItemTierId>>({});
+  const [collapsedBands, setCollapsedBands] = useState<Record<string, boolean>>({});
+  const [legacySalvageModalOpen, setLegacySalvageModalOpen] = useState(false);
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
@@ -188,6 +235,11 @@ export function WorkshopView({
     [allRecipes, processingSkillIdSet]
   );
 
+  const pinnedIds = useMemo(
+    () => new Set(saveState.account.codex?.pinnedIds ?? []),
+    [saveState.account.codex?.pinnedIds]
+  );
+
   const inventoryCounts = useMemo(() => {
     const map = new Map<ContentId, number>();
     for (const inst of activeChar.inventory) {
@@ -204,17 +256,68 @@ export function WorkshopView({
     return map;
   }, [saveState.sharedBank.items]);
 
+  const legacySalvagePreview = useMemo(
+    () => previewLegacyGearSalvage(saveState, activeChar, contentRegistry),
+    [saveState, activeChar]
+  );
+
+  const recipeStatusMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getRecipeBlockingStatus>>();
+    for (const rec of workshopRecipes) {
+      const chosenTierRaw = selectedTargetTiers[rec.id];
+      const eligible = getEligibleTargetCraftTiers(rec, contentRegistry);
+      const activeTargetTier =
+        chosenTierRaw && eligible.includes(chosenTierRaw) ? chosenTierRaw : undefined;
+      map.set(
+        rec.id,
+        getRecipeBlockingStatus(
+          rec,
+          activeChar,
+          saveState.account,
+          contentRegistry,
+          saveState.sharedBank.items,
+          saveState.sharedBank.maxSlots,
+          activeTargetTier
+        )
+      );
+    }
+    return map;
+  }, [workshopRecipes, activeChar, saveState.account, saveState.sharedBank, selectedTargetTiers]);
+
+  const craftableCount = useMemo(() => {
+    let c = 0;
+    for (const st of recipeStatusMap.values()) {
+      if (st.canCraft) c += 1;
+    }
+    return c;
+  }, [recipeStatusMap]);
+
+  const pinnedWorkshopCount = useMemo(
+    () => workshopRecipes.filter((r) => pinnedIds.has(r.id)).length,
+    [workshopRecipes, pinnedIds]
+  );
+
   const selectedStationDef =
     selectedStationId === 'all' ? undefined : contentRegistry.stations.get(selectedStationId);
 
   const filteredRecipes = useMemo(() => {
     const q = recipeSearch.trim().toLowerCase();
-    return workshopRecipes.filter((r) => {
-      if (selectedStationId !== 'all') {
-        if (r.stationReq?.stationId !== selectedStationId) return false;
+    const list = workshopRecipes.filter((r) => {
+      if (selectedStationId !== 'all' && r.stationReq?.stationId !== selectedStationId) {
+        return false;
       }
       if (skillFilter && r.skillId !== skillFilter) return false;
       if (!matchesRecipeKindFilter(r, recipeKindFilter)) return false;
+      if (onlyPinned && !pinnedIds.has(r.id)) return false;
+      const st = recipeStatusMap.get(r.id);
+      if (onlyCraftable && !st?.canCraft) return false;
+      if (wtFilter === 'unlocked' && st?.missingWorldTier) return false;
+      if (wtFilter === 'wt5' && (st?.requiredWorldTier ?? 0) < 5) return false;
+      if (wtFilter === 'wt8' && (st?.requiredWorldTier ?? 0) < 8) return false;
+      if (levelBandFilter !== 'all') {
+        const band = findBandForLevel(r.levelReq);
+        if (band.id !== levelBandFilter) return false;
+      }
       if (!q) return true;
       const name = contentRegistry.strings.t(r.nameKey).toLowerCase();
       return (
@@ -223,7 +326,56 @@ export function WorkshopView({
         r.id.toLowerCase().includes(q)
       );
     });
-  }, [workshopRecipes, selectedStationId, skillFilter, recipeKindFilter, recipeSearch]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortBy === 'name_asc') {
+        return contentRegistry.strings
+          .t(a.nameKey)
+          .localeCompare(contentRegistry.strings.t(b.nameKey));
+      }
+      if (sortBy === 'level_desc') {
+        return b.levelReq - a.levelReq || a.id.localeCompare(b.id);
+      }
+      if (sortBy === 'xp_desc') {
+        return b.xp - a.xp || a.levelReq - b.levelReq;
+      }
+      return a.levelReq - b.levelReq || a.id.localeCompare(b.id);
+    });
+    return sorted;
+  }, [
+    workshopRecipes,
+    selectedStationId,
+    skillFilter,
+    recipeKindFilter,
+    onlyPinned,
+    pinnedIds,
+    onlyCraftable,
+    wtFilter,
+    levelBandFilter,
+    recipeSearch,
+    recipeStatusMap,
+    sortBy,
+  ]);
+
+  const groupedRecipesByBand = useMemo(() => {
+    const groups = new Map<string, { band: LevelBandDef; recipes: RecipeDef[] }>();
+    for (const band of WORKSHOP_LEVEL_BANDS) {
+      groups.set(band.id, { band, recipes: [] });
+    }
+    for (const rec of filteredRecipes) {
+      const band = findBandForLevel(rec.levelReq);
+      groups.get(band.id)!.recipes.push(rec);
+    }
+    return Array.from(groups.values()).filter((g) => g.recipes.length > 0);
+  }, [filteredRecipes]);
+
+  const activeSelectedRecipe = useMemo(() => {
+    if (selectedRecipeId) {
+      const match = filteredRecipes.find((r) => r.id === selectedRecipeId);
+      if (match) return match;
+    }
+    return filteredRecipes[0] ?? null;
+  }, [filteredRecipes, selectedRecipeId]);
 
   const queueUnlocked = saveState.account.unlockedAutomationIds.includes('action_queue');
   const lsParty = useMemo(
@@ -249,15 +401,322 @@ export function WorkshopView({
     [activeChar.inventory]
   );
 
+  // Exact required left-rail order:
+  // 1. Processing Skills, 2. Stations & Recipes, 3. Passives, 4. Crafting DAG
+  const navItems: readonly { id: WorkshopSubTab; label: string; count: string; icon: typeof Hammer }[] = [
+    {
+      id: 'skills',
+      label: 'Processing Skills',
+      count: String(processingSkills.length),
+      icon: Anvil,
+    },
+    {
+      id: 'craft',
+      label: 'Stations & Recipes',
+      count: String(workshopRecipes.length),
+      icon: Hammer,
+    },
+    {
+      id: 'passives',
+      label: 'Passives',
+      count: `${activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/${activeChar.unlockedPassiveSlotCount}`,
+      icon: Sparkles,
+    },
+    {
+      id: 'dag',
+      label: 'Crafting DAG',
+      count: 'Live',
+      icon: GitBranch,
+    },
+  ];
+
+  const toggleBand = (bandId: string) => {
+    setCollapsedBands((prev) => ({ ...prev, [bandId]: !prev[bandId] }));
+  };
+
+  const togglePin = (recipeId: ContentId) => {
+    sendIntent({ type: 'CODEX_TOGGLE_PIN', entryId: recipeId });
+  };
+
+  const renderInspectorPane = (rec: RecipeDef | null) => {
+    if (!rec) {
+      return (
+        <div
+          data-testid="workshop-inspector-empty"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 text-center text-xs text-[var(--text-secondary)]"
+        >
+          Select a recipe from the list to inspect material costs, Quality Score, and World Tier
+          requirements.
+        </div>
+      );
+    }
+
+    const eligibleTargetTiers = getEligibleTargetCraftTiers(rec, contentRegistry);
+    const chosenTierRaw = selectedTargetTiers[rec.id];
+    const activeTargetTier: ItemTierId | undefined =
+      chosenTierRaw && eligibleTargetTiers.includes(chosenTierRaw) ? chosenTierRaw : undefined;
+    const targetPreview = computeTargetTierCraftPreview({
+      recipe: rec,
+      targetTier: activeTargetTier,
+      character: activeChar,
+      account: saveState.account,
+      bankItems: saveState.sharedBank.items,
+      registry: contentRegistry,
+    });
+    const status =
+      recipeStatusMap.get(rec.id) ??
+      getRecipeBlockingStatus(
+        rec,
+        activeChar,
+        saveState.account,
+        contentRegistry,
+        saveState.sharedBank.items,
+        saveState.sharedBank.maxSlots,
+        activeTargetTier
+      );
+    const outDef = contentRegistry.items.get(rec.outputs[0]?.itemId ?? '');
+    const skillLv = activeChar.skills[rec.skillId]?.level ?? 1;
+    const masteryId = rec.masteryId ?? `mast_${rec.id}`;
+    const mastery = saveState.account.masteryTracks[masteryId] ?? { level: 0, xp: 0 };
+    const effMastery = getEffectiveMasteryLevel(mastery.level, skillLv);
+    const stationTier = rec.stationReq
+      ? saveState.account.workshopStations[rec.stationReq.stationId] ?? 0
+      : 0;
+    const toolType = rec.toolReq?.toolType ?? getDefaultToolTypeForSkill(rec.skillId);
+    const toolInst = toolType ? activeChar.toolBelt[toolType] : undefined;
+    const toolDef = toolInst
+      ? contentRegistry.tools.all().find((t) => t.itemId === toolInst.itemId)
+      : undefined;
+    const toolBroken = !!toolInst && (toolInst.durability ?? 0) <= 0;
+    const qsPreview = computeQualityScore({
+      skillLevel: skillLv,
+      levelReq: rec.levelReq,
+      effectiveMasteryLevel: effMastery,
+      toolTier: (toolDef?.tier ?? 0) * (toolBroken ? 0.01 : 1),
+      stationTier,
+      milestoneQsBonus: getMilestoneQsBonus(saveState.account, contentRegistry),
+    });
+    const matDef = outDef?.materialId ? contentRegistry.materials.get(outDef.materialId) : undefined;
+    const stationSpeedBonus = rec.stationReq
+      ? getStationSpeedBonusPct(rec.stationReq.stationId, stationTier, contentRegistry)
+      : 0;
+    const effectiveCraftTicks = computeEffectiveDurationTicks(rec.durationTicks, stationSpeedBonus);
+    const rarityPreview = activeTargetTier
+      ? {
+          label: `Target ${TIER_LABELS[activeTargetTier]} (${targetPreview.materialMultiplier}× mats)`,
+          isGuaranteed: true,
+        }
+      : previewRecipeInputRarity(rec, activeChar.inventory, saveState.sharedBank.items);
+    const isRunning =
+      activeChar.activeTask.kind === 'craft' && activeChar.activeTask.targetId === rec.id;
+    const isPinned = pinnedIds.has(rec.id);
+
+    return (
+      <aside
+        data-testid="workshop-inspector-pane"
+        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-4 h-fit"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <AssetCrest
+              imageKey={outDef?.imageKey ?? 'item_ingot'}
+              alt={contentRegistry.strings.t(rec.nameKey)}
+              sizeClass="w-12 h-12 shrink-0"
+            />
+            <div className="min-w-0">
+              <h3 className="font-display text-base font-bold text-[var(--text-primary)] leading-snug">
+                {contentRegistry.strings.t(rec.nameKey)}
+              </h3>
+              <div className="text-xs text-[var(--text-secondary)] font-mono-num mt-0.5">
+                {rec.skillId} Lv {rec.levelReq} · {formatTicksDuration(effectiveCraftTicks)} · +
+                {rec.xp} XP
+              </div>
+              <div className="text-[11px] font-mono-num text-[var(--accent-gold)] mt-0.5">
+                QS {qsPreview.toFixed(2)}
+                {matDef ? ` · Cap ${matDef.maxItemTierCeiling}` : ''} · M{effMastery}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid={`workshop-pin-btn-${rec.id}`}
+            aria-label={isPinned ? 'Unpin recipe' : 'Pin recipe'}
+            onClick={() => togglePin(rec.id)}
+            className="min-h-[36px] min-w-[36px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent-gold)] hover:border-[var(--accent-gold)] shrink-0"
+          >
+            {isPinned ? <PinOff className="h-4 w-4 text-[var(--accent-gold)]" /> : <Pin className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <div className="border-t border-[var(--border-hairline)] pt-3 space-y-2">
+          <div className="text-xs font-semibold text-[var(--text-primary)]">Materials &amp; Costs</div>
+          <div className="space-y-1.5 text-xs">
+            {targetPreview.effectiveInputs.map((inp) => {
+              const def = contentRegistry.items.get(inp.itemId);
+              const inBag = inventoryCounts.get(inp.itemId) ?? 0;
+              const inBank = bankCounts.get(inp.itemId) ?? 0;
+              const total = inBag + inBank;
+              const enough = total >= inp.quantity;
+              return (
+                <div key={inp.itemId} className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[var(--text-secondary)]">
+                    {def ? contentRegistry.strings.t(def.nameKey) : inp.itemId}
+                  </span>
+                  <span
+                    className={`font-mono-num shrink-0 ${enough ? 'text-[var(--text-primary)]' : 'text-amber-300'}`}
+                  >
+                    {inp.quantity}× ({formatCompactNumber(total)}
+                    {inBank > 0 ? ` · ${formatCompactNumber(inBank)} Bank` : ''})
+                  </span>
+                </div>
+              );
+            })}
+            {rec.currencyCosts &&
+              Object.entries(rec.currencyCosts)
+                .filter(([, amt]) => (amt ?? 0) > 0)
+                .map(([currencyId, amount]) => {
+                  const owned =
+                    saveState.account.currencies[
+                      currencyId as keyof typeof saveState.account.currencies
+                    ] ?? 0;
+                  const label =
+                    currencyId === 'resonance'
+                      ? 'Resonance'
+                      : currencyId === 'relic_shards'
+                        ? 'Relic Shards'
+                        : currencyId;
+                  return (
+                    <div key={currencyId} className="flex items-center justify-between gap-2 text-cyan-300">
+                      <span>{label}</span>
+                      <span className="font-mono-num">
+                        {Number(amount).toLocaleString()} ({owned.toLocaleString()})
+                      </span>
+                    </div>
+                  );
+                })}
+          </div>
+          {rarityPreview && (
+            <div className="text-xs text-[var(--text-secondary)] pt-1">
+              Output Rarity:{' '}
+              <span className={rarityPreview.isGuaranteed ? 'text-emerald-300' : 'text-sky-300'}>
+                {rarityPreview.label}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {!status.canCraft && status.blockingReason && (
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              {status.missingWorldTier && status.wtLockBadge && (
+                <div className="font-bold">{status.wtLockBadge}</div>
+              )}
+              <div>{status.blockingReason}</div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            disabled={!status.canCraft}
+            title={status.missingWorldTier ? status.blockingReason : undefined}
+            onClick={() =>
+              sendIntent({
+                type: 'START_CRAFTING_RECIPE',
+                recipeId: rec.id,
+                targetTier: activeTargetTier,
+              })
+            }
+            className="flex-1 min-h-[42px] px-4 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Hammer className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isRunning
+                ? usePartyCraftCta
+                  ? `Crafting (${lsParty.totalActiveCount})`
+                  : 'Crafting'
+                : status.canCraft
+                  ? usePartyCraftCta
+                    ? `Craft with Party (${lsParty.totalActiveCount})`
+                    : 'Craft'
+                  : status.missingWorldTier && status.wtLockBadge
+                    ? status.wtLockBadge
+                    : 'Blocked'}
+            </span>
+          </button>
+
+          {queueUnlocked && (
+            <button
+              type="button"
+              disabled={
+                status.missingWorldTier ||
+                status.missingLevel ||
+                status.missingStation ||
+                status.missingTool
+              }
+              title={status.missingWorldTier ? status.blockingReason : undefined}
+              onClick={() =>
+                sendIntent({
+                  type: 'ENQUEUE_ACTION',
+                  kind: 'craft',
+                  targetId: rec.id,
+                  stopCondition: { type: 'resource_exhausted' },
+                })
+              }
+              className="min-h-[42px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-45"
+            >
+              + Queue
+            </button>
+          )}
+
+          {onOpenInCodex && (
+            <button
+              type="button"
+              aria-label={`Inspect ${contentRegistry.strings.t(rec.nameKey)} in Codex`}
+              onClick={() => onOpenInCodex(rec.id, 'crafting')}
+              className="min-h-[42px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--accent-gold)] hover:border-[var(--accent-gold)] flex items-center justify-center shrink-0"
+            >
+              <BookOpen className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Dry-Run Legacy Gear Salvage Action */}
+        <div className="border-t border-[var(--border-hairline)] pt-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--text-primary)]">Legacy Gear Cleanup</span>
+            <span className="font-mono-num text-[var(--text-secondary)]">
+              {legacySalvagePreview.eligibleCount} eligible
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="workshop-salvage-legacy-btn"
+            disabled={legacySalvagePreview.eligibleCount === 0}
+            onClick={() => setLegacySalvageModalOpen(true)}
+            className="w-full min-h-[38px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent-gold)] flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Recycle className="h-3.5 w-3.5 shrink-0" />
+            <span>Salvage All Legacy Gear</span>
+          </button>
+        </div>
+      </aside>
+    );
+  };
+
   return (
-    <div className="space-y-5" data-testid="workshop-view">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-lg font-bold">Workshop</h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Processing &amp; Artisan Crafting · {allStations.length} stations,{' '}
-            {processingSkills.length} Processing skills · Draws materials from Carried Bag &amp;
-            Shared Bank automatically
+    <div className="space-y-4" data-testid="workshop-view">
+      {/* Compact Codex-Style Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
+        <div className="min-w-0">
+          <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">Workshop</h2>
+          <p className="text-xs text-[var(--text-secondary)] font-mono-num">
+            {processingSkills.length} Processing skills · {workshopRecipes.length} recipes ·{' '}
+            {craftableCount} craftable · {pinnedWorkshopCount} pinned · {allStations.length}{' '}
+            stations · Draws materials from Carried Bag &amp; Shared Bank automatically ·{' '}
+            {legacySalvagePreview.eligibleCount} legacy salvageable
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -266,7 +725,7 @@ export function WorkshopView({
               type="button"
               data-testid="lifeskill-party-status-chip"
               onClick={() => onOpenParty?.()}
-              className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 lsParty.isLifeskillMode
                   ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-200 hover:border-emerald-400'
                   : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-gold)]'
@@ -279,9 +738,6 @@ export function WorkshopView({
                 {lsParty.leaderName
                   ? ` · ${lsParty.leaderName}${leaderClassLabel ? ` (${leaderClassLabel})` : ''}`
                   : ''}
-                {lsParty.isLifeskillMode && lsParty.currentTaskLabel
-                  ? ` · ${lsParty.currentTaskLabel}`
-                  : ''}
               </span>
             </button>
           ) : (
@@ -290,134 +746,234 @@ export function WorkshopView({
                 type="button"
                 data-testid="lifeskill-open-party-btn"
                 onClick={onOpenParty}
-                className="min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-gold)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors"
+                className="min-h-[36px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--accent-gold)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               >
                 <Users className="h-3.5 w-3.5 shrink-0" />
                 <span>Open Party</span>
               </button>
             )
           )}
-          <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setSubTab('craft')}
-            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'craft'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Hammer className="h-4 w-4" />
-            Stations &amp; Recipes
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('skills')}
-            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'skills'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Anvil className="h-4 w-4" />
-            Processing Skills ({processingSkills.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('passives')}
-            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'passives'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Sparkles className="h-4 w-4" />
-            Passives ({activeChar.passiveSlots.filter((s) => Boolean(s.passiveId)).length}/
-            {activeChar.unlockedPassiveSlotCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('dag')}
-            className={`min-h-[42px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-              subTab === 'dag'
-                ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <GitBranch className="h-4 w-4" />
-            Crafting DAG
-          </button>
-        </div>
         </div>
       </div>
 
-      {subTab === 'dag' ? (
-        <CraftingDagViewer
-          saveState={saveState}
-          activeChar={activeChar}
-          sendIntent={sendIntent}
-          onJumpToSkillAction={onJumpToSkillAction}
-        />
-      ) : subTab === 'skills' ? (
-        <SkillsView
-          saveState={saveState}
-          activeChar={activeChar}
-          sendIntent={sendIntent}
-          lockedCategory="processing"
-          initialSkillId={skillFilter ?? undefined}
-          onOpenParty={onOpenParty}
-          onOpenInCodex={onOpenInCodex}
-          onOpenWorkshopForSkill={(skillId, stationId) => {
-            setSkillFilter(skillId);
-            if (stationId) setSelectedStationId(stationId);
-            setSubTab('craft');
-          }}
-          onOpenWorkshopPassives={() => setSubTab('passives')}
-        />
-      ) : subTab === 'passives' ? (
-        <PassiveSlotsPanel
-          saveState={saveState}
-          activeChar={activeChar}
-          sendIntent={sendIntent}
-          focusSkillId={skillFilter ?? undefined}
-        />
-      ) : (
-        <>
-          {/* Step 1: Station-First Selector (Build, Upgrade & Focus Recipes) */}
-          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Anvil className="h-5 w-5 text-[var(--accent-gold)]" />
-                <div>
-                  <h3 className="font-display text-base font-bold">
-                    Workshop Stations ({allStations.length})
-                  </h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Select any station card to filter recipes below; upgrade tiers for higher
-                    Quality Score
-                  </p>
-                </div>
+      {/* 3-Column Codex Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-4 items-start">
+        {/* LEFT RAIL — Exact Order: Processing Skills, Stations & Recipes, Passives, Crafting DAG */}
+        <nav
+          data-testid="workshop-left-rail"
+          aria-label="Workshop sections"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2 space-y-1"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`workshop-nav-${item.id}`}
+                onClick={() => setSubTab(item.id)}
+                className={`w-full min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0 truncate">
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {item.id === 'skills' || item.id === 'passives'
+                      ? `${item.label} (${item.count})`
+                      : item.label}
+                  </span>
+                </span>
+                {item.id !== 'skills' && item.id !== 'passives' && (
+                  <span className="font-mono-num text-[11px] opacity-80 shrink-0">{item.count}</span>
+                )}
+              </button>
+            );
+          })}
+
+          {subTab === 'craft' && (
+            <div className="border-t border-[var(--border-hairline)] mt-2 pt-2 space-y-1">
+              <div className="px-2 pb-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                Workshop Stations ({allStations.length})
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedStationId('all')}
-                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold ${
+                className={`w-full min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 ${
                   selectedStationId === 'all'
-                    ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                Show All Recipes ({workshopRecipes.length})
+                <span className="truncate">Show All Recipes ({workshopRecipes.length})</span>
               </button>
+              <div className="max-h-[320px] overflow-y-auto space-y-0.5 pr-0.5">
+                {allStations.map((st) => {
+                  const currentTier = saveState.account.workshopStations[st.id] ?? 0;
+                  const isSelected = selectedStationId === st.id;
+                  const stRecipes = contentRegistry.recipes.byStation(st.id).length;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setSelectedStationId(st.id)}
+                      className={`w-full min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold)] font-semibold'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="truncate">{contentRegistry.strings.t(st.nameKey)}</span>
+                      <span className="font-mono-num text-[10px] shrink-0">
+                        T{currentTier} · {stRecipes}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+          )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[360px] overflow-y-auto pr-1">
-              {allStations.map((st) => {
-                const currentTier = saveState.account.workshopStations[st.id] ?? 0;
-                const nextTierDef = st.tiers.find((t) => t.tier === currentTier + 1);
-                const curTierDef = st.tiers.find((t) => t.tier === currentTier);
-                const stationRecipeCount = contentRegistry.recipes.byStation(st.id).length;
-                const isSelected = selectedStationId === st.id;
+          {subTab === 'skills' && (
+            <div
+              data-testid="workshop-processing-bands"
+              className="border-t border-[var(--border-hairline)] mt-2 pt-2 space-y-1 max-h-[360px] overflow-y-auto pr-0.5"
+            >
+              <div className="px-2 pb-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                Level Bands
+              </div>
+              {WORKSHOP_LEVEL_BANDS.map((band) => {
+                const count = workshopRecipes.filter(
+                  (r) => r.levelReq >= band.min && r.levelReq <= band.max
+                ).length;
+                const isCollapsed = Boolean(collapsedBands[band.id]);
+                return (
+                  <button
+                    key={band.id}
+                    type="button"
+                    data-testid={`workshop-band-toggle-${band.id}`}
+                    onClick={() => toggleBand(band.id)}
+                    className="w-full min-h-[30px] px-2 rounded-lg text-[11px] flex items-center justify-between gap-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className="flex items-center gap-1 whitespace-nowrap">
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      )}
+                      {band.label}
+                    </span>
+                    <span className="font-mono-num">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </nav>
+
+        {/* CENTER + RIGHT AREA */}
+        <div className="min-w-0 space-y-4">
+          {subTab === 'dag' ? (
+            <CraftingDagViewer
+              saveState={saveState}
+              activeChar={activeChar}
+              sendIntent={sendIntent}
+              onJumpToSkillAction={onJumpToSkillAction}
+            />
+          ) : subTab === 'skills' ? (
+            <div className="space-y-4">
+              <SkillsView
+                saveState={saveState}
+                activeChar={activeChar}
+                sendIntent={sendIntent}
+                lockedCategory="processing"
+                initialSkillId={skillFilter ?? undefined}
+                onOpenParty={onOpenParty}
+                onOpenInCodex={onOpenInCodex}
+                onOpenWorkshopForSkill={(skillId, stationId) => {
+                  setSkillFilter(skillId);
+                  if (stationId) setSelectedStationId(stationId);
+                  setSubTab('craft');
+                }}
+                onOpenWorkshopPassives={() => setSubTab('passives')}
+              />
+              {/* Collapsible Level-Band Index matching Hunting Grounds density */}
+              <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-2">
+                <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                  Processing Level Bands (Lv 1–500)
+                </h3>
+                <div className="space-y-2">
+                  {groupedRecipesByBand.map(({ band, recipes }) => {
+                    const isCollapsed = Boolean(collapsedBands[band.id]);
+                    return (
+                      <div
+                        key={band.id}
+                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleBand(band.id)}
+                          className="w-full min-h-[36px] px-3 flex items-center justify-between text-xs font-semibold"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            {isCollapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                            {band.label}
+                          </span>
+                          <span className="font-mono-num text-[var(--text-secondary)]">
+                            {recipes.length} recipes
+                          </span>
+                        </button>
+                        {!isCollapsed && (
+                          <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-hairline)] flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+                            {recipes.slice(0, 12).map((r) => (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedRecipeId(r.id);
+                                  setSelectedStationId(r.stationReq?.stationId ?? 'all');
+                                  setSubTab('craft');
+                                }}
+                                className="hover:text-[var(--accent-gold)] font-mono-num"
+                              >
+                                {contentRegistry.strings.t(r.nameKey)} (Lv {r.levelReq})
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          ) : subTab === 'passives' ? (
+            <div data-testid="workshop-lifeskill-passives" className="space-y-2">
+              <div className="text-xs text-[var(--text-secondary)]">
+                Lifeskill &amp; crafting passive perks only (Combat &amp; Subclass talent trees live
+                on the Talents view).
+              </div>
+              <PassiveSlotsPanel
+                saveState={saveState}
+                activeChar={activeChar}
+                sendIntent={sendIntent}
+                focusSkillId={skillFilter ?? undefined}
+              />
+            </div>
+          ) : (
+            <>
+              {/* Station Upgrade Strip (selected station only for crisp density) */}
+              {selectedStationDef && (() => {
+                const currentTier = saveState.account.workshopStations[selectedStationDef.id] ?? 0;
+                const nextTierDef = selectedStationDef.tiers.find((t) => t.tier === currentTier + 1);
+                const curTierDef = selectedStationDef.tiers.find((t) => t.tier === currentTier);
                 const canAffordGold =
                   !nextTierDef || activeChar.carriedGold >= nextTierDef.goldCost;
                 const hasMaterials =
@@ -430,546 +986,492 @@ export function WorkshopView({
                 const canUpgrade = !!nextTierDef && canAffordGold && hasMaterials;
 
                 return (
-                  <div
-                    key={st.id}
-                    className={`rounded-xl border p-3.5 space-y-2.5 flex flex-col justify-between transition-colors ${
-                      isSelected
-                        ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/10'
-                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/45'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedStationId(st.id)}
-                      className="text-left space-y-1.5 w-full"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-bold flex items-center gap-2 min-w-0">
-                          <AssetCrest
-                            imageKey={st.imageKey}
-                            alt={contentRegistry.strings.t(st.nameKey)}
-                            sizeClass="w-7 h-7"
-                          />
-                          <span className="truncate">{contentRegistry.strings.t(st.nameKey)}</span>
-                        </span>
-                        <span className="text-xs font-mono-num text-[var(--accent-gold)] shrink-0">
-                          T{currentTier}/{st.tiers.length}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
-                        {curTierDef
-                          ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus} QS${
-                              (curTierDef.speedBonusPct ?? 0) > 0
-                                ? ` · +${curTierDef.speedBonusPct}% Speed`
-                                : ''
-                            }`
-                          : 'Not yet built'}{' '}
-                        · {stationRecipeCount} recipes
-                      </div>
-                      {curTierDef?.perks && curTierDef.perks.length > 0 && (
-                        <div className="text-[10px] text-emerald-300/90 leading-snug">
-                          {curTierDef.perks.join(' · ')}
+                  <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <AssetCrest
+                        imageKey={selectedStationDef.imageKey}
+                        alt={contentRegistry.strings.t(selectedStationDef.nameKey)}
+                        sizeClass="w-9 h-9 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-display text-sm font-bold text-[var(--text-primary)]">
+                          {contentRegistry.strings.t(selectedStationDef.nameKey)} · T{currentTier}/
+                          {selectedStationDef.tiers.length}
                         </div>
-                      )}
-                      {nextTierDef && (
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          Next (T{nextTierDef.tier}
-                          {(nextTierDef.speedBonusPct ?? 0) > 0
-                            ? `, +${nextTierDef.speedBonusPct}% Spd`
-                            : ''}
-                          ): {nextTierDef.goldCost}g
-                          {nextTierDef.buildCost.length > 0 &&
-                            ` · ${nextTierDef.buildCost
-                              .map((m) => {
-                                const def = contentRegistry.items.get(m.itemId);
-                                return `${m.quantity}× ${
-                                  def ? contentRegistry.strings.t(def.nameKey) : m.itemId
-                                } (${formatCompactNumber(
-                                  (inventoryCounts.get(m.itemId) ?? 0) +
-                                    (bankCounts.get(m.itemId) ?? 0)
-                                )})`;
-                              })
-                              .join(', ')}`}
+                        <div className="text-xs text-[var(--text-secondary)] font-mono-num">
+                          {curTierDef
+                            ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus} QS${
+                                (curTierDef.speedBonusPct ?? 0) > 0
+                                  ? ` · +${curTierDef.speedBonusPct}% Speed`
+                                  : ''
+                              }`
+                            : 'Not yet built'}
                         </div>
-                      )}
-                    </button>
-
+                      </div>
+                    </div>
                     {nextTierDef ? (
                       <button
                         type="button"
                         disabled={!canUpgrade}
-                        title={
-                          !canAffordGold
-                            ? `Need ${nextTierDef.goldCost}g`
-                            : !hasMaterials
-                              ? 'Missing required materials in bag'
-                              : undefined
-                        }
                         onClick={() =>
-                          sendIntent({ type: 'BUILD_OR_UPGRADE_STATION', stationId: st.id })
+                          sendIntent({
+                            type: 'BUILD_OR_UPGRADE_STATION',
+                            stationId: selectedStationDef.id,
+                          })
                         }
-                        className="w-full min-h-[40px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                        className="min-h-[38px] px-4 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         {currentTier === 0
-                          ? `Build Tier 1 (${nextTierDef.goldCost}g)`
+                          ? `Build T1 (${nextTierDef.goldCost}g)`
                           : `Upgrade to T${nextTierDef.tier} (${nextTierDef.goldCost}g)`}
                       </button>
                     ) : (
-                      <div className="min-h-[38px] rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-400 text-xs font-semibold flex items-center justify-center gap-1.5">
+                      <div className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 whitespace-nowrap">
                         <CheckCircle2 className="h-4 w-4" /> Max Tier
                       </div>
                     )}
-                  </div>
+                  </section>
                 );
-              })}
-            </div>
-          </section>
+              })()}
 
-          {/* Step 2: Station-Filtered Recipes */}
-          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-base font-bold">
-                  2.{' '}
-                  {selectedStationDef
-                    ? `${contentRegistry.strings.t(selectedStationDef.nameKey)} Recipes`
-                    : 'All Workshop Recipes'}{' '}
-                  ({filteredRecipes.length})
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Uses materials from Carried Bag first, then Shared Bank · Matching input rarity
-                  guarantees matching output rarity; mixed rarities roll between lowest &amp; highest
-                  input tier nudged by QS
-                </p>
-                {skillFilter && (
-                  <div className="mt-1.5 flex items-center gap-2 text-[11px]">
-                    <span className="text-[var(--accent-gold)] font-semibold">
-                      Filtered to skill:{' '}
-                      {contentRegistry.strings.t(
-                        contentRegistry.skills.get(skillFilter)?.nameKey ?? skillFilter
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSkillFilter(null)}
-                      className="px-2 py-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              {/* MIDDLE LIST + RIGHT INSPECTOR */}
+              <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+                <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 min-w-0">
+                  {/* Search, Sort & Filter Toolbar */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        aria-label="Search recipes"
+                        value={recipeSearch}
+                        onChange={(e) => setRecipeSearch(e.target.value)}
+                        placeholder="Search recipes..."
+                        className="w-full min-h-[36px] pl-8 pr-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs"
+                      />
+                    </div>
+                    <select
+                      aria-label="Sort recipes"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as RecipeSortMode)}
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
                     >
-                      Clear skill filter
-                    </button>
+                      <option value="level_asc">Level (Low–High)</option>
+                      <option value="level_desc">Level (High–Low)</option>
+                      <option value="name_asc">Name (A–Z)</option>
+                      <option value="xp_desc">XP (High–Low)</option>
+                    </select>
+                    <select
+                      aria-label="Filter by level band"
+                      value={levelBandFilter}
+                      onChange={(e) => setLevelBandFilter(e.target.value)}
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+                    >
+                      <option value="all">All Levels</option>
+                      {WORKSHOP_LEVEL_BANDS.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[160px] flex-1 sm:flex-initial">
-                  <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    aria-label="Search recipes"
-                    value={recipeSearch}
-                    onChange={(e) => setRecipeSearch(e.target.value)}
-                    placeholder="Search station recipes..."
-                    className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs"
-                  />
-                </div>
-                <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                  {(
-                    [
-                      { id: 'all', label: 'All' },
-                      { id: 'refined', label: 'Refined' },
-                      { id: 'equipment', label: 'Gear' },
-                      { id: 'tool', label: 'Tools' },
-                      { id: 'consumable', label: 'Consumables' },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setRecipeKindFilter(f.id)}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold ${
-                        recipeKindFilter === f.id
-                          ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
 
-            {filteredRecipes.length === 0 ? (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-6 text-center text-xs text-[var(--text-secondary)]">
-                No recipes match this station and filter. Try switching the kind filter or selecting
-                another station.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1">
-                {filteredRecipes.map((rec) => {
-                  const eligibleTargetTiers = getEligibleTargetCraftTiers(rec, contentRegistry);
-                  const chosenTierRaw = selectedTargetTiers[rec.id];
-                  const activeTargetTier: ItemTierId | undefined =
-                    chosenTierRaw && eligibleTargetTiers.includes(chosenTierRaw)
-                      ? chosenTierRaw
-                      : undefined;
-                  const targetPreview = computeTargetTierCraftPreview({
-                    recipe: rec,
-                    targetTier: activeTargetTier,
-                    character: activeChar,
-                    bankItems: saveState.sharedBank.items,
-                    registry: contentRegistry,
-                  });
-                  const status = getRecipeBlockingStatus(
-                    rec,
-                    activeChar,
-                    saveState.account,
-                    contentRegistry,
-                    saveState.sharedBank.items,
-                    saveState.sharedBank.maxSlots,
-                    activeTargetTier
-                  );
-                  const outDef = contentRegistry.items.get(rec.outputs[0]?.itemId ?? '');
-                  const skillLv = activeChar.skills[rec.skillId]?.level ?? 1;
-                  const masteryId = rec.masteryId ?? `mast_${rec.id}`;
-                  const mastery = saveState.account.masteryTracks[masteryId] ?? { level: 0, xp: 0 };
-                  const effMastery = getEffectiveMasteryLevel(mastery.level, skillLv);
-                  const stationTier = rec.stationReq
-                    ? saveState.account.workshopStations[rec.stationReq.stationId] ?? 0
-                    : 0;
-                  const toolType = rec.toolReq?.toolType ?? getDefaultToolTypeForSkill(rec.skillId);
-                  const toolInst = toolType ? activeChar.toolBelt[toolType] : undefined;
-                  const toolDef = toolInst
-                    ? contentRegistry.tools.all().find((t) => t.itemId === toolInst.itemId)
-                    : undefined;
-                  const toolBroken = !!toolInst && (toolInst.durability ?? 0) <= 0;
-                  const qsPreview = computeQualityScore({
-                    skillLevel: skillLv,
-                    levelReq: rec.levelReq,
-                    effectiveMasteryLevel: effMastery,
-                    toolTier: (toolDef?.tier ?? 0) * (toolBroken ? 0.01 : 1),
-                    stationTier,
-                    milestoneQsBonus: getMilestoneQsBonus(saveState.account, contentRegistry),
-                  });
-                  const matDef = outDef?.materialId
-                    ? contentRegistry.materials.get(outDef.materialId)
-                    : undefined;
-                  const stationSpeedBonus = rec.stationReq
-                    ? getStationSpeedBonusPct(rec.stationReq.stationId, stationTier, contentRegistry)
-                    : 0;
-                  const effectiveCraftTicks = computeEffectiveDurationTicks(
-                    rec.durationTicks,
-                    stationSpeedBonus
-                  );
-                  const rarityPreview = activeTargetTier
-                    ? {
-                        label: `Target ${TIER_LABELS[activeTargetTier]} (${targetPreview.materialMultiplier}× mats)`,
-                        isGuaranteed: true,
-                      }
-                    : previewRecipeInputRarity(
-                        rec,
-                        activeChar.inventory,
-                        saveState.sharedBank.items
-                      );
-                  const isRunning =
-                    activeChar.activeTask.kind === 'craft' &&
-                    activeChar.activeTask.targetId === rec.id;
-
-                  return (
-                    <div
-                      key={rec.id}
-                      className={`rounded-xl border p-3.5 space-y-2.5 flex flex-col justify-between ${
-                        isRunning
-                          ? 'border-[var(--accent-gold)] bg-[var(--bg-elevated)]'
-                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
-                      }`}
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-start gap-2.5">
-                          <AssetCrest
-                            imageKey={outDef?.imageKey ?? 'item_ingot'}
-                            alt={contentRegistry.strings.t(rec.nameKey)}
-                            sizeClass="w-10 h-10"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-bold truncate">
-                              {contentRegistry.strings.t(rec.nameKey)}
-                            </div>
-                            <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
-                              {rec.skillId} Lv {rec.levelReq} ·{' '}
-                              {formatTicksDuration(effectiveCraftTicks)}
-                              {stationSpeedBonus > 0 ? ` (+${stationSpeedBonus}% stn)` : ''} · +
-                              {rec.xp} XP
-                            </div>
-                            <div className="text-[11px] font-mono-num text-[var(--accent-gold)]">
-                              QS {qsPreview.toFixed(2)}
-                              {matDef ? ` · Cap ${matDef.maxItemTierCeiling}` : ''}
-                              {` · M${effMastery}`}
-                              {rec.allowsHighTierCraft ? ' · Artifact/Transcendent' : ''}
-                            </div>
-                            {rarityPreview && (
-                              <div
-                                className={`text-[10px] font-semibold ${
-                                  rarityPreview.isGuaranteed
-                                    ? 'text-emerald-300'
-                                    : 'text-sky-300'
-                                }`}
-                              >
-                                Output Rarity: {rarityPreview.label}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Target Rarity Selector (v1.0.3: honors material ceiling & fixed rarity, never Poor) */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span className="text-[var(--text-secondary)] font-semibold">
-                            Target Rarity:
-                          </span>
-                          {targetPreview.fixedRarityLock || eligibleTargetTiers.length <= 1 ? (
-                            <span
-                              data-testid={`workshop-fixed-tier-${rec.id}`}
-                              className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-mono-num text-[10px] text-[var(--accent-gold)]"
-                            >
-                              Fixed: {TIER_LABELS[targetPreview.fixedRarityLock ?? eligibleTargetTiers[0] ?? 'common']}
-                            </span>
-                          ) : (
-                            <select
-                              aria-label={`Target rarity for ${contentRegistry.strings.t(rec.nameKey)}`}
-                              data-testid={`workshop-target-tier-${rec.id}`}
-                              value={activeTargetTier ?? 'auto'}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setSelectedTargetTiers((prev) => {
-                                  const next = { ...prev };
-                                  if (val === 'auto') {
-                                    delete next[rec.id];
-                                  } else {
-                                    next[rec.id] = val as ItemTierId;
-                                  }
-                                  return next;
-                                });
-                              }}
-                              className="min-h-[28px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-semibold"
-                            >
-                              <option value="auto">Auto (From Inputs / QS)</option>
-                              {eligibleTargetTiers.map((tierId) => (
-                                <option key={tierId} value={tierId}>
-                                  {TIER_LABELS[tierId]}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          Ingredients:{' '}
-                          {targetPreview.effectiveInputs
-                            .map((inp) => {
-                              const def = contentRegistry.items.get(inp.itemId);
-                              const inBag = inventoryCounts.get(inp.itemId) ?? 0;
-                              const inBank = bankCounts.get(inp.itemId) ?? 0;
-                              const total = inBag + inBank;
-                              return `${inp.quantity}× ${
-                                def ? contentRegistry.strings.t(def.nameKey) : inp.itemId
-                              } (${formatCompactNumber(total)}${inBank > 0 ? ` · ${formatCompactNumber(inBank)} Bank` : ''})`;
-                            })
-                            .join(', ')}
-                        </div>
-
-                        {!status.canCraft && status.blockingReason && (
-                          <div className="text-[11px] text-amber-300 flex items-center gap-1.5">
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                            <span>{status.blockingReason}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2">
+                  {/* Interactive Segmented Filter Controls */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'refined', label: 'Refined' },
+                          { id: 'equipment', label: 'Gear' },
+                          { id: 'tool', label: 'Tools' },
+                          { id: 'consumable', label: 'Consumables' },
+                        ] as const
+                      ).map((f) => (
                         <button
+                          key={f.id}
                           type="button"
-                          data-testid={`workshop-recipe-cta-${rec.id}`}
-                          disabled={!status.canCraft}
-                          onClick={() =>
-                            sendIntent({
-                              type: 'START_CRAFTING_RECIPE',
-                              recipeId: rec.id,
-                              targetTier: activeTargetTier,
-                            })
-                          }
-                          className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                          onClick={() => setRecipeKindFilter(f.id)}
+                          className={`min-h-[30px] px-2.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 ${
+                            recipeKindFilter === f.id
+                              ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
                         >
-                          <Hammer className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {isRunning
-                              ? usePartyCraftCta
-                                ? `Crafting with Party (${lsParty.totalActiveCount})`
-                                : 'Crafting'
-                              : status.canCraft
-                                ? usePartyCraftCta
-                                  ? `Craft with Party (${lsParty.totalActiveCount})`
-                                  : 'Craft'
-                                : 'Blocked'}
-                          </span>
+                          {f.label}
                         </button>
-
-                        {queueUnlocked && (
-                          <button
-                            type="button"
-                            disabled={
-                              status.missingLevel || status.missingStation || status.missingTool
-                            }
-                            onClick={() =>
-                              sendIntent({
-                                type: 'ENQUEUE_ACTION',
-                                kind: 'craft',
-                                targetId: rec.id,
-                                stopCondition: { type: 'resource_exhausted' },
-                              })
-                            }
-                            className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold disabled:opacity-45"
-                          >
-                            + Queue
-                          </button>
-                        )}
-
-                        {onOpenInCodex && (
-                          <button
-                            type="button"
-                            data-testid={`workshop-recipe-codex-${rec.id}`}
-                            aria-label={`Open ${contentRegistry.strings.t(rec.nameKey)} in Codex`}
-                            title="Open recipe in Codex"
-                            onClick={() => onOpenInCodex(rec.id, 'crafting')}
-                            className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--accent-gold)] hover:border-[var(--accent-gold)] flex items-center justify-center"
-                          >
-                            <BookOpen className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
+                      ))}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
 
-          {/* Compact Salvage Bench (No duplicate Tool Belt — Tool Belt lives in Inventory) */}
-          {salvageableItems.length > 0 && (() => {
-            const workshopBulkFilter = {
-              categories: ['gear', 'tool'] as ('gear' | 'tool')[],
-              tiers: ['poor', 'common', 'uncommon'] as ItemTierId[],
-            };
-            const workshopBulkPreview = previewBulkSalvage({
-              items: activeChar.inventory,
-              source: 'inventory',
-              maxSlots: getCharacterMaxInventorySlots(activeChar),
-              filter: workshopBulkFilter,
-              computeSalvage: computeSalvageOutputs,
-              computeXp: (itemDef, tier, quantity, reg) =>
-                resolveSalvageXpPreview({
-                  itemDef,
-                  tierId: tier,
-                  quantity,
-                  character: activeChar,
-                  account: saveState.account,
-                  registry: reg,
-                }).totalXp,
-              registry: contentRegistry,
-            });
-            return (
-              <section
-                data-testid="workshop-salvage-bench"
-                className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Recycle className="h-5 w-5 text-[var(--accent-gold)]" />
-                    <div>
-                      <h3 className="font-display text-base font-bold">
-                        Quick Salvage Bench ({salvageableItems.length} Unlocked Items)
-                      </h3>
-                      <p className="text-xs text-[var(--text-secondary)]">
-                        Reclaim crafting materials and Salvaging XP from surplus unlocked bag gear
-                      </p>
-                    </div>
-                  </div>
-                  {workshopBulkPreview.totalItemCount > 0 && (
                     <button
                       type="button"
-                      data-testid="workshop-bulk-salvage-btn"
-                      disabled={workshopBulkPreview.blockedByCapacity}
-                      onClick={() =>
-                        sendIntent({
-                          type: 'BULK_SALVAGE',
-                          source: 'inventory',
-                          filter: workshopBulkFilter,
-                        })
-                      }
-                      className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-45"
+                      onClick={() => setOnlyCraftable((v) => !v)}
+                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        onlyCraftable
+                          ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
                     >
-                      <Recycle className="h-3.5 w-3.5" />
-                      Bulk Salvage &lt;= Uncommon ({workshopBulkPreview.totalItemCount} · +
-                      {formatCompactNumber(workshopBulkPreview.totalXp)} Salvaging XP)
+                      Craftable
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyPinned((v) => !v)}
+                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        onlyPinned
+                          ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      Pinned
+                    </button>
+                    <select
+                      aria-label="Filter by World Tier"
+                      value={wtFilter}
+                      onChange={(e) => setWtFilter(e.target.value as WtFilterMode)}
+                      className="min-h-[32px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+                    >
+                      <option value="all">All WT</option>
+                      <option value="unlocked">Unlocked WT</option>
+                      <option value="wt5">WT 5+</option>
+                      <option value="wt8">WT 8+</option>
+                    </select>
+                    {skillFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setSkillFilter(null)}
+                        className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--accent-gold)] whitespace-nowrap shrink-0"
+                      >
+                        Clear {skillFilter}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Recipe List */}
+                  {filteredRecipes.length === 0 ? (
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-6 text-center text-xs text-[var(--text-secondary)]">
+                      No recipes match your filters. Try adjusting the station, search, or WT
+                      filter.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-1">
+                      {filteredRecipes.map((rec) => {
+                        const eligibleTargetTiers = getEligibleTargetCraftTiers(rec, contentRegistry);
+                        const chosenTierRaw = selectedTargetTiers[rec.id];
+                        const activeTargetTier: ItemTierId | undefined =
+                          chosenTierRaw && eligibleTargetTiers.includes(chosenTierRaw)
+                            ? chosenTierRaw
+                            : undefined;
+                        const targetPreview = computeTargetTierCraftPreview({
+                          recipe: rec,
+                          targetTier: activeTargetTier,
+                          character: activeChar,
+                          account: saveState.account,
+                          bankItems: saveState.sharedBank.items,
+                          registry: contentRegistry,
+                        });
+                        const status =
+                          recipeStatusMap.get(rec.id) ??
+                          getRecipeBlockingStatus(
+                            rec,
+                            activeChar,
+                            saveState.account,
+                            contentRegistry,
+                            saveState.sharedBank.items,
+                            saveState.sharedBank.maxSlots,
+                            activeTargetTier
+                          );
+                        const outDef = contentRegistry.items.get(rec.outputs[0]?.itemId ?? '');
+                        const isSelected = activeSelectedRecipe?.id === rec.id;
+                        const isRunning =
+                          activeChar.activeTask.kind === 'craft' &&
+                          activeChar.activeTask.targetId === rec.id;
+
+                        return (
+                          <div
+                            key={rec.id}
+                            onClick={() => setSelectedRecipeId(rec.id)}
+                            className={`rounded-lg border p-3 space-y-2 cursor-pointer transition-colors ${
+                              isSelected || isRunning
+                                ? 'border-[var(--accent-gold)] bg-[var(--bg-elevated)]'
+                                : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/65 hover:border-[var(--accent-gold)]/55'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <AssetCrest
+                                  imageKey={outDef?.imageKey ?? 'item_ingot'}
+                                  alt={contentRegistry.strings.t(rec.nameKey)}
+                                  sizeClass="w-9 h-9 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                    {contentRegistry.strings.t(rec.nameKey)}
+                                  </div>
+                                  <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
+                                    {rec.skillId} Lv {rec.levelReq} · +{rec.xp} XP
+                                    {pinnedIds.has(rec.id) ? ' · Pinned' : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {status.missingWorldTier && status.wtLockBadge && (
+                                  <span
+                                    data-testid={`workshop-wt-lock-${rec.id}`}
+                                    title={status.blockingReason}
+                                    className="text-[11px] font-bold text-amber-200 whitespace-nowrap"
+                                  >
+                                    {status.wtLockBadge}
+                                  </span>
+                                )}
+                                {onOpenInCodex && (
+                                  <button
+                                    type="button"
+                                    data-testid={`workshop-recipe-codex-${rec.id}`}
+                                    aria-label={`Open ${contentRegistry.strings.t(rec.nameKey)} in Codex`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenInCodex(rec.id, 'crafting');
+                                    }}
+                                    className="min-h-[30px] min-w-[30px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--accent-gold)] flex items-center justify-center"
+                                  >
+                                    <BookOpen className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div
+                                data-testid={`workshop-recipe-costs-${rec.id}`}
+                                className="text-[var(--text-secondary)] truncate"
+                              >
+                                {targetPreview.effectiveInputs
+                                  .map((inp) => {
+                                    const def = contentRegistry.items.get(inp.itemId);
+                                    return `${inp.quantity}× ${def ? contentRegistry.strings.t(def.nameKey) : inp.itemId}`;
+                                  })
+                                  .join(', ')}
+                              </div>
+
+                              {targetPreview.fixedRarityLock || eligibleTargetTiers.length <= 1 ? (
+                                <span
+                                  data-testid={`workshop-fixed-tier-${rec.id}`}
+                                  className="font-mono-num text-[11px] text-[var(--accent-gold)] shrink-0"
+                                >
+                                  {TIER_LABELS[targetPreview.fixedRarityLock ?? eligibleTargetTiers[0] ?? 'common']}
+                                </span>
+                              ) : (
+                                <select
+                                  aria-label={`Target rarity for ${contentRegistry.strings.t(rec.nameKey)}`}
+                                  data-testid={`workshop-target-tier-${rec.id}`}
+                                  value={activeTargetTier ?? 'auto'}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setSelectedTargetTiers((prev) => {
+                                      const next = { ...prev };
+                                      if (val === 'auto') delete next[rec.id];
+                                      else next[rec.id] = val as ItemTierId;
+                                      return next;
+                                    });
+                                  }}
+                                  className="min-h-[28px] px-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[11px] font-semibold"
+                                >
+                                  <option value="auto">Auto</option>
+                                  {eligibleTargetTiers.map((tierId) => (
+                                    <option key={tierId} value={tierId}>
+                                      {TIER_LABELS[tierId]}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                data-testid={`workshop-recipe-cta-${rec.id}`}
+                                disabled={!status.canCraft}
+                                title={status.missingWorldTier ? status.blockingReason : undefined}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  sendIntent({
+                                    type: 'START_CRAFTING_RECIPE',
+                                    recipeId: rec.id,
+                                    targetTier: activeTargetTier,
+                                  });
+                                }}
+                                className="flex-1 min-h-[34px] px-3 rounded-md bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                              >
+                                <Hammer className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                  {isRunning
+                                    ? 'Crafting'
+                                    : status.canCraft
+                                      ? usePartyCraftCta
+                                        ? `Craft with Party (${lsParty.totalActiveCount})`
+                                        : 'Craft'
+                                      : status.missingWorldTier && status.wtLockBadge
+                                        ? status.wtLockBadge
+                                        : 'Blocked'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {salvageableItems.slice(0, 9).map((inst) => {
-                    const def = contentRegistry.items.get(inst.itemId);
-                    if (!def) return null;
-                    const out = computeSalvageOutputs(def, inst.tier, contentRegistry);
-                    const xpPreview = resolveSalvageXpPreview({
-                      itemDef: def,
-                      tierId: inst.tier,
-                      quantity: 1,
+                </section>
+
+                {/* RIGHT INSPECTOR PANE */}
+                {renderInspectorPane(activeSelectedRecipe)}
+              </div>
+
+              {/* Compact Salvage Bench */}
+              {salvageableItems.length > 0 && (() => {
+                const workshopBulkFilter = {
+                  categories: ['gear', 'tool'] as ('gear' | 'tool')[],
+                  tiers: ['poor', 'common', 'uncommon'] as ItemTierId[],
+                };
+                const workshopBulkPreview = previewBulkSalvage({
+                  items: activeChar.inventory,
+                  source: 'inventory',
+                  maxSlots: getCharacterMaxInventorySlots(activeChar),
+                  filter: workshopBulkFilter,
+                  computeSalvage: computeSalvageOutputs,
+                  computeXp: (itemDef, tier, quantity, reg) =>
+                    resolveSalvageXpPreview({
+                      itemDef,
+                      tierId: tier,
+                      quantity,
                       character: activeChar,
                       account: saveState.account,
-                      registry: contentRegistry,
-                    });
-                    return (
-                      <div
-                        key={inst.instanceId}
-                        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">
-                            {contentRegistry.strings.t(def.nameKey)} ({TIER_LABELS[inst.tier]}) ×
-                            {formatCompactNumber(inst.quantity)}
-                          </div>
-                          <div className="text-[10px] font-mono-num text-[var(--text-secondary)] truncate">
-                            +{formatCompactNumber(xpPreview.totalXp)} Salvaging XP · Returns{' '}
-                            {TIER_LABELS[inst.tier]}:{' '}
-                            {out.returnedItems
-                              .map(
-                                (r) =>
-                                  `${r.quantity}× ${contentRegistry.strings.t(
-                                    contentRegistry.items.get(r.itemId)?.nameKey ?? r.itemId
-                                  )}`
-                              )
-                              .join(', ')}
-                          </div>
-                        </div>
+                      registry: reg,
+                    }).totalXp,
+                  registry: contentRegistry,
+                });
+                return (
+                  <section
+                    data-testid="workshop-salvage-bench"
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-sm font-bold">
+                          Quick Salvage Bench ({salvageableItems.length} Unlocked)
+                        </h3>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Reclaim materials and Salvaging XP from surplus unlocked bag gear.
+                        </p>
+                      </div>
+                      {workshopBulkPreview.totalItemCount > 0 && (
                         <button
                           type="button"
+                          data-testid="workshop-bulk-salvage-btn"
+                          disabled={workshopBulkPreview.blockedByCapacity}
                           onClick={() =>
-                            sendIntent({ type: 'SALVAGE_ITEM', instanceId: inst.instanceId })
+                            sendIntent({
+                              type: 'BULK_SALVAGE',
+                              source: 'inventory',
+                              filter: workshopBulkFilter,
+                            })
                           }
-                          className="min-h-[40px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:border-[var(--accent-gold)] shrink-0"
+                          className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45"
                         >
-                          Salvage
+                          <Recycle className="h-3.5 w-3.5" />
+                          Bulk Salvage &lt;= Uncommon ({workshopBulkPreview.totalItemCount} · +
+                          {formatCompactNumber(workshopBulkPreview.totalXp)} XP)
                         </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })()}
-          <ActionQueueDrawer
-            saveState={saveState}
-            activeChar={activeChar}
-            sendIntent={sendIntent}
-          />
-        </>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
+
+              <ActionQueueDrawer
+                saveState={saveState}
+                activeChar={activeChar}
+                sendIntent={sendIntent}
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Dry-Run Confirmation Modal: Salvage All Legacy Gear */}
+      {legacySalvageModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Salvage All Legacy Gear"
+          data-testid="workshop-legacy-salvage-modal"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-display text-base font-bold">Salvage All Legacy Gear</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setLegacySalvageModalOpen(false)}
+                className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Dry-run preview (read-only). Equipped items, Heirloom Vault items, locked items, and
+              quest items are always skipped.
+            </p>
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1.5 text-xs font-mono-num">
+              <div className="flex justify-between">
+                <span>Eligible legacy items</span>
+                <span>{legacySalvagePreview.eligibleCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Estimated gold refund</span>
+                <span>{legacySalvagePreview.estimatedGold.toLocaleString()}g</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Estimated materials</span>
+                <span>
+                  {legacySalvagePreview.estimatedMaterials.reduce((s, m) => s + m.quantity, 0)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[var(--text-secondary)]">
+                <span>Skipped (Locked / Heirloom / Quest)</span>
+                <span>
+                  {legacySalvagePreview.skippedLocked} / {legacySalvagePreview.skippedHeirloom} /{' '}
+                  {legacySalvagePreview.skippedQuest}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLegacySalvageModalOpen(false)}
+                className="min-h-[38px] px-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="workshop-legacy-salvage-confirm-btn"
+                disabled={legacySalvagePreview.eligibleCount === 0}
+                onClick={() => {
+                  sendIntent({ type: 'SALVAGE_ALL_LEGACY_GEAR' });
+                  setLegacySalvageModalOpen(false);
+                }}
+                className="min-h-[38px] px-4 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45"
+              >
+                Confirm Salvage
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

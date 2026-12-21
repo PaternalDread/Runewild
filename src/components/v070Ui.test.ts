@@ -100,19 +100,26 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
     let state = createInitialSaveState({ seed: 8002, skipFirstRunModal: true });
     const unifiedSet = contentRegistry.sets
       .all()
-      .find((s) => s.archetypeTag === 'non_combat_unified')!;
-    const twoHandSet = contentRegistry.sets
-      .all()
-      .find((s) => s.archetypeTag === 'weapon_2h')!;
+      .find((s) => s.id === 'set_pathfinder_t12')!;
 
     state = dispatchIntent(
       state,
       { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: unifiedSet.id, tier: 'artifact', autoEquip: true },
       contentRegistry
     ).state;
+    const activeClsId = state.characters[state.activeCharacterId].classId;
+    const twoHandItemId = `item_${activeClsId}_t6_2h`;
     state = dispatchIntent(
       state,
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: twoHandSet.id, tier: 'epic', autoEquip: true },
+      { type: 'DEV_SPAWN_ITEM', itemId: twoHandItemId, tier: 'epic', quantity: 1 },
+      contentRegistry
+    ).state;
+    const twoHandInst = state.characters[state.activeCharacterId].inventory.find(
+      (i) => i.itemId === twoHandItemId
+    )!;
+    state = dispatchIntent(
+      state,
+      { type: 'EQUIP_ITEM', instanceId: twoHandInst.instanceId },
       contentRegistry
     ).state;
     // Equip a Tool Belt tool to complete the 10pc + Tool Belt Master Synergy
@@ -130,7 +137,12 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
       contentRegistry
     ).state;
 
-    // Combat tab (currently active from 2H weapon spawn): 12-slot Combat paperdoll + 2H Occupied
+    // Combat tab: activate Combat loadout to verify 12-slot Combat paperdoll + 2H Occupied
+    state = dispatchIntent(
+      state,
+      { type: 'SET_ACTIVE_LOADOUT', domain: 'combat' },
+      contentRegistry
+    ).state;
     const activeCharCombat = state.characters[state.activeCharacterId];
     const combatHtml = renderToStaticMarkup(
       createElement(InventoryGearView, {
@@ -243,7 +255,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         onPatchSettings: () => {},
       })
     );
-    expect(updatesHtml).toContain('v1.0.3');
+    expect(updatesHtml).toContain('v1.1.0');
     expect(updatesHtml).toContain('Web / PWA');
     expect(updatesHtml).toContain('https://github.com/paternaldread/runewild/releases');
     expect(updatesHtml).toContain('Check for Updates');
@@ -257,15 +269,15 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         readSlot: () => null,
         writeSlot: () => true,
         deleteSlot: () => true,
-        getAppVersion: async () => '1.0.3',
+        getAppVersion: async () => '1.1.0',
         getUpdateStatus: async () => ({
           state: 'idle',
-          currentVersion: '1.0.3',
+          currentVersion: '1.1.0',
           message: 'Ready',
         }),
         checkForUpdates: async () => ({
           state: 'up_to_date',
-          currentVersion: '1.0.3',
+          currentVersion: '1.1.0',
           message: 'Up to date',
         }),
         installUpdate: async () => true,

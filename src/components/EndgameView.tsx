@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Crown,
   Layers,
+  Lock,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -38,6 +39,10 @@ import {
   computeWorldTierActiveGoldMult,
   type RebirthTierNumber,
 } from '../sim/v100Formulas';
+import {
+  evaluateAccountRarityGate,
+  evaluateConsumableWtGate,
+} from '../sim/worldTierRules';
 import { SKILL_CATEGORY_DISPLAY_LABELS } from './SkillsView';
 import type {
   CharacterState,
@@ -603,7 +608,31 @@ export function EndgameView({
                   offer.currencyId === 'resonance'
                     ? account.currencies.resonance ?? 0
                     : account.currencies.relic_shards ?? 0;
-                const meetsWt = account.highestWorldTierUnlocked >= offer.minWorldTier;
+                let itemRequiredWT = 1;
+                let wtTooltip: string | undefined;
+                if (offer.reward.kind === 'item') {
+                  const rewardDef = contentRegistry.items.get(offer.reward.itemId);
+                  if (rewardDef?.kind === 'consumable') {
+                    const cGate = evaluateConsumableWtGate(account, rewardDef, 'shop');
+                    if (!cGate.allowed) {
+                      itemRequiredWT = Math.max(itemRequiredWT, cGate.requiredWT);
+                      wtTooltip = cGate.tooltipReason;
+                    }
+                  } else {
+                    const rGate = evaluateAccountRarityGate(
+                      account,
+                      offer.reward.tier,
+                      'shop',
+                      rewardDef?.kind
+                    );
+                    if (!rGate.allowed) {
+                      itemRequiredWT = Math.max(itemRequiredWT, rGate.requiredWT);
+                      wtTooltip = rGate.tooltipReason;
+                    }
+                  }
+                }
+                const requiredWT = Math.max(offer.minWorldTier, itemRequiredWT);
+                const meetsWt = account.highestWorldTierUnlocked >= requiredWT;
                 const effectiveCost = getEndgameVendorOfferEffectiveCost(offer, account);
                 const purchased = getEndgameVendorPurchaseCount(offer.id, account);
                 const remaining = getEndgameVendorRemainingStock(offer, account);
@@ -624,6 +653,16 @@ export function EndgameView({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-secondary)]">{offer.description}</p>
+                      {!meetsWt && (
+                        <span
+                          data-testid={`endgame-vendor-wt-lock-${offer.id}`}
+                          title={wtTooltip ?? `Requires WT ${requiredWT} account unlock.`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-400/45 bg-amber-500/15 text-amber-200 text-[10px] font-bold"
+                        >
+                          <Lock className="h-2.5 w-2.5" />
+                          Requires WT {requiredWT}
+                        </span>
+                      )}
                       <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono-num text-[var(--text-secondary)]">
                         {remaining !== null && offer.maxPurchasesPerRebirth ? (
                           <span
@@ -645,6 +684,7 @@ export function EndgameView({
                     </div>
                     <button
                       type="button"
+                      data-testid={`endgame-vendor-buy-${offer.id}`}
                       disabled={!canBuy}
                       onClick={() =>
                         sendIntent({ type: 'BUY_ENDGAME_VENDOR_ITEM', offerId: offer.id })
@@ -652,7 +692,7 @@ export function EndgameView({
                       className="min-h-[38px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {!meetsWt
-                        ? `Requires WT ${offer.minWorldTier}`
+                        ? `Requires WT ${requiredWT}`
                         : soldOut
                           ? 'Cap Reached (Resets on Rebirth)'
                           : `Purchase (${effectiveCost.toLocaleString()})`}

@@ -271,7 +271,7 @@ export function SkillsView({
     baseXp: 80,
     growthRate: 1.12,
     softCapLevel: 100,
-    softCapExponent: 2.2,
+    softCapExponent: 1.35,
   };
   const xpNeededForLevel = Math.max(1, xpForLevel(selectedSkillProg.level, xpCurve));
   const xpIntoLevel =

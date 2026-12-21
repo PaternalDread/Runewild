@@ -462,7 +462,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     const charId = state.activeCharacterId;
 
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 99 }).state;
-    expect(state.settings.simSpeedMultiplier).toBe(50);
+    expect(state.settings.simSpeedMultiplier).toBe(20);
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 0 }).state;
     expect(state.settings.simSpeedMultiplier).toBe(1);
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 12 }).state;

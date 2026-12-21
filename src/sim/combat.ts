@@ -4,12 +4,17 @@ import {
   autoEquipBestGearOnDraft,
   syncCharacterMaxHp,
 } from './inventory';
-import { AUTO_EQUIP_AUTOMATION_ID, routeItemWithSpillover } from './inventoryRules';
+import {
+  AUTO_EQUIP_AUTOMATION_ID,
+  addItemToContainerWithCap,
+  routeItemWithSpillover,
+} from './inventoryRules';
 import { getTierRank } from './itemTiers';
 import {
   computeRaceClassStatBonuses,
   getRacialRuleValue,
 } from './raceClass';
+import { progressRebirthTalentBlueprintOnLevelUpInPlace } from './talents';
 import { creditPartyQuestProgressOnDraft, recordQuestProgressOnDraft } from './quests';
 import { getRegionById } from './frontier';
 import {
@@ -18,7 +23,14 @@ import {
 } from './mechanics';
 import { nextFloatInPlace, nextIntInPlace } from './rng';
 import { checkMilestonesForSkill } from './skills';
-import { applyXpGainInPlace, xpForLevel } from './xp';
+import {
+  applyXpGainInPlace,
+  computeLegacyUpgradeXpMult,
+  computeRebirthPrestigeXpMult,
+  computeTotalXpWithMultipliers,
+  getEffectiveRebirthPrestigeCount,
+  xpForLevel,
+} from './xp';
 import { calculateActiveSetBonuses } from './equipmentSets';
 import { SET_DROP_POOLS_BY_BAND } from '../content/sets';
 import {
@@ -28,16 +40,31 @@ import {
   getDungeonDifficultyDef,
 } from './v100Formulas';
 import {
+  capOfflinePassiveGold,
+  clampItemRarityPipeline,
+  computeInfiniteFrontierScaling,
+  computeMemberEffectiveDropWT,
+  evaluateOfflineChestPayout,
+  getAccountHighestUnlockedWT,
+  getEffectiveWorldTierForContext,
+  resolveDropEncounterSource,
+  type DropEncounterSource,
+} from './worldTierRules';
+import {
   MAX_PARTY_SIZE,
+  appendActivityFeedEntry,
+  evaluateRaidReadinessGate,
   inferDefaultPartyRole,
   isCombatPartyMode,
+  isRolePriorityLootPolicy,
+  resolveRolePriorityLootDestination,
   restorePausedMemberSnapshotInPlace,
   syncPartyMemberStatesInPlace,
+  type RolePriorityDestinationStage,
 } from './party';
 import {
   computeActiveEventBonuses,
   getAccountLevelBonuses,
-  getLegacyUpgradeBonuses,
   getWorldTierDef,
   grantAccountXpOnDraft,
   grantEndgameCurrencyOnDraft,
@@ -755,13 +782,28 @@ export interface RiskRewardDropResult {
   tier: ItemTierId;
   band: 1 | 2 | 3 | 4 | 5;
   difficultyScore: number;
+  awakened?: boolean;
+}
+
+function getItemMaterialTierAndCeiling(
+  itemId: ContentId,
+  registry: ContentRegistry
+): { itemTier: number; explicitCeiling?: ItemTierId } {
+  const itemDef = registry.items.get(itemId);
+  const matDef = itemDef?.materialId ? registry.materials.get(itemDef.materialId) : undefined;
+  const itemTier = Math.max(1, Math.min(12, matDef?.tierIndex ?? itemDef?.tierIndex ?? 1));
+  return {
+    itemTier,
+    explicitCeiling: matDef?.maxItemTierCeiling,
+  };
 }
 
 /**
  * Pure deterministic risk/reward gear drop resolver.
  * Harder content (higher Region levelBand, deeper Frontier ring, higher World Tier,
  * deeper Infinite Dungeon floor, Elite/Boss enemy tier) maps to strictly higher
- * progression bands (1..5) and higher item tier distributions.
+ * progression bands (1..5) and higher item tier distributions, strictly clamped
+ * through the canonical v1.1.0 WT 1-10 rarity pipeline.
  */
 export function resolveRiskRewardGearDrop(params: {
   region?: RegionDef;
@@ -771,12 +813,18 @@ export function resolveRiskRewardGearDrop(params: {
   rng: RngStateTuple;
   forceTranscendent?: boolean;
   registry?: ContentRegistry;
+  encounterSource?: DropEncounterSource;
+  inInstancedDungeon?: boolean;
+  infiniteIsBossFloor?: boolean;
 }): RiskRewardDropResult | null {
   const { region, enemy, worldTier, infiniteFloor, rng, forceTranscendent } = params;
+  const registry = params.registry ?? contentRegistry;
 
   const isBoss =
-    enemy?.tier === 'boss' || enemy?.tier === 'world_boss';
-  const isElite = enemy?.tier === 'elite';
+    enemy?.isInstancedBoss === true ||
+    enemy?.tier === 'boss' ||
+    enemy?.tier === 'world_boss';
+  const isElite = enemy?.isElite === true || enemy?.tier === 'elite';
 
   // Drop rate scales with encounter danger (guaranteed on boss/world_boss/infinite floor)
   const dropChance =
@@ -808,25 +856,57 @@ export function resolveRiskRewardGearDrop(params: {
   const itemId = pool[pickedIdx] ?? pool[0];
 
   let tier: ItemTierId;
+  let awakened = false;
   if (forceTranscendent) {
     tier = 'transcendent';
   } else {
     const r = nextFloatInPlace(rng);
+    let rolledTier: ItemTierId;
     if (band === 1) {
-      tier = r < 0.5 ? 'common' : r < 0.85 ? 'uncommon' : 'rare';
+      rolledTier = r < 0.5 ? 'common' : r < 0.85 ? 'uncommon' : 'rare';
     } else if (band === 2) {
-      tier = r < 0.4 ? 'uncommon' : r < 0.85 ? 'rare' : 'epic';
+      rolledTier = r < 0.4 ? 'uncommon' : r < 0.85 ? 'rare' : 'epic';
     } else if (band === 3) {
-      tier = r < 0.45 ? 'rare' : r < 0.9 ? 'epic' : 'artifact';
+      rolledTier = r < 0.45 ? 'rare' : r < 0.9 ? 'epic' : 'artifact';
     } else if (band === 4) {
-      tier = r < 0.4 ? 'epic' : r < 0.88 ? 'artifact' : 'transcendent';
+      rolledTier = r < 0.4 ? 'epic' : r < 0.88 ? 'artifact' : 'transcendent';
     } else {
       // Band 5 pinnacle content (deep Frontier, WT8+, high Infinite floors, World Bosses)
-      tier = r < 0.2 ? 'epic' : r < 0.7 ? 'artifact' : 'transcendent';
+      rolledTier = r < 0.2 ? 'epic' : r < 0.7 ? 'artifact' : 'transcendent';
     }
+
+    const source: DropEncounterSource =
+      params.encounterSource ??
+      resolveDropEncounterSource({
+        inInstancedDungeon: Boolean(params.inInstancedDungeon),
+        inInfiniteDungeon: infiniteFloor > 0,
+        infiniteIsBossFloor: params.infiniteIsBossFloor ?? (infiniteFloor > 0 && infiniteFloor % 5 === 0),
+        enemy,
+      });
+    const effectiveWT = getEffectiveWorldTierForContext({
+      activeWorldTier: worldTier,
+      source,
+      infiniteFloor,
+    });
+    const { itemTier, explicitCeiling } = getItemMaterialTierAndCeiling(itemId, registry);
+    const bossTranscendentGateRoll =
+      source === 'instanced_boss' && effectiveWT === 7 && rolledTier === 'transcendent'
+        ? nextFloatInPlace(rng)
+        : undefined;
+    const clamped = clampItemRarityPipeline({
+      rolledRarity: rolledTier,
+      itemTier,
+      effectiveWT,
+      source,
+      explicitTierMaxRarity: explicitCeiling,
+      bossTranscendentGateRoll,
+      awakeningRequested: effectiveWT >= 10 && itemTier >= 12 && rolledTier === 'transcendent',
+    });
+    tier = clamped.finalRarity;
+    awakened = clamped.awakeningApplied;
   }
 
-  return { itemId, tier, band, difficultyScore };
+  return { itemId, tier, band, difficultyScore, awakened };
 }
 
 function grantLootFromTable(params: {
@@ -841,9 +921,22 @@ function grantLootFromTable(params: {
   cs: CombatRuntimeState;
   currentTick: number;
   emitDetailed: boolean;
+  isInstancedBossClearReward?: boolean;
 }): number {
-  const { state, table, lootMult, character, account, rng, registry, events, cs, currentTick, emitDetailed } =
-    params;
+  const {
+    state,
+    table,
+    lootMult,
+    character,
+    account,
+    rng,
+    registry,
+    events,
+    cs,
+    currentTick,
+    emitDetailed,
+    isInstancedBossClearReward,
+  } = params;
 
   const baseGold = nextIntInPlace(rng, table.goldRange[0], table.goldRange[1]);
   // World Tier active-kill raw gold scales conservatively (+5%/WT, max 1.45x at WT10),
@@ -863,6 +956,21 @@ function grantLootFromTable(params: {
   const infTierBoost = cs.infiniteDungeonRun ? Math.floor(cs.infiniteDungeonRun.floor / 5) : 0;
   const totalTierBoost = halflingTierBoost + wtTierBoost + infTierBoost;
 
+  const enemyDefForDrop = registry.enemies.get(cs.enemyId);
+  const encounterSource = resolveDropEncounterSource({
+    inInstancedDungeon: Boolean(cs.dungeonRun),
+    inInfiniteDungeon: Boolean(cs.infiniteDungeonRun),
+    infiniteIsBossFloor: Boolean(cs.infiniteDungeonRun?.isBossFloor),
+    enemy: enemyDefForDrop,
+    isInstancedBossClearReward: Boolean(isInstancedBossClearReward),
+  });
+  const effectiveWT = getEffectiveWorldTierForContext({
+    activeWorldTier: account.activeWorldTier ?? 1,
+    highestUnlockedWT: getAccountHighestUnlockedWT(account),
+    source: encounterSource,
+    infiniteFloor: cs.infiniteDungeonRun?.floor ?? 0,
+  });
+
   const grantEntry = (entry: LootDropEntry) => {
     const rawQty =
       entry.minQty === entry.maxQty ? entry.minQty : nextIntInPlace(rng, entry.minQty, entry.maxQty);
@@ -870,17 +978,27 @@ function grantLootFromTable(params: {
     const rawTier: ItemTierId = state.settings.devCheats?.forceTranscendent
       ? 'transcendent'
       : rollLootEntryTier(entry.tierRange, rng, registry, totalTierBoost);
-    const tier: ItemTierId = getCanonicalRarityForItem(entry.itemId, rawTier);
-    const routed = routeItemWithSpillover({
+    const itemDef = registry.items.get(entry.itemId);
+    const bossGateRoll =
+      encounterSource === 'instanced_boss' && effectiveWT === 7 && rawTier === 'transcendent'
+        ? nextFloatInPlace(rng)
+        : undefined;
+    const dropOutcome = routePartyCombatLootDropOnDraft({
       state,
-      character,
-      spec: { itemId: entry.itemId, tier, quantity: qty },
-      source: 'combat',
+      leader: character,
+      itemId: entry.itemId,
+      rolledRarity: rawTier,
+      quantity: qty,
+      encounterEffectiveWT: effectiveWT,
+      encounterSource,
+      bossTranscendentGateRoll: bossGateRoll,
+      forceTranscendent: Boolean(state.settings.devCheats?.forceTranscendent),
       registry,
       events,
       emitDetailed,
     });
-    const itemDef = registry.items.get(entry.itemId);
+    const routed = dropOutcome.routed;
+    const tier = dropOutcome.finalRarity;
     if (
       itemDef &&
       (itemDef.kind === 'equipment' || itemDef.kind === 'tool') &&
@@ -903,7 +1021,7 @@ function grantLootFromTable(params: {
     if (emitDetailed && routed.autoDiscarded === 0) {
       events.push({
         type: 'LOOT_DROPPED',
-        characterId: character.id,
+        characterId: dropOutcome.recipientCharacterId ?? character.id,
         itemId: entry.itemId,
         tier,
         quantity: qty,
@@ -965,7 +1083,7 @@ function grantLootFromTable(params: {
   }
 
   // Risk/Reward Bonus Equipment Set Drop Scaling (Higher Region/Frontier Ring/WT/Infinite Floor/Boss = Higher Band & Tier!)
-  const enemyDef = registry.enemies.get(cs.enemyId);
+  const enemyDef = enemyDefForDrop;
   const regionDef = getRegionById(cs.regionId, state.world, registry);
   const bonusDrop = resolveRiskRewardGearDrop({
     region: regionDef,
@@ -975,17 +1093,26 @@ function grantLootFromTable(params: {
     rng,
     forceTranscendent: Boolean(state.settings.devCheats?.forceTranscendent),
     registry,
+    encounterSource,
+    inInstancedDungeon: Boolean(cs.dungeonRun),
+    infiniteIsBossFloor: Boolean(cs.infiniteDungeonRun?.isBossFloor),
   });
   if (bonusDrop) {
-    const routed = routeItemWithSpillover({
+    const bonusOutcome = routePartyCombatLootDropOnDraft({
       state,
-      character,
-      spec: { itemId: bonusDrop.itemId, tier: bonusDrop.tier, quantity: 1 },
-      source: 'combat',
+      leader: character,
+      itemId: bonusDrop.itemId,
+      rolledRarity: bonusDrop.tier,
+      quantity: 1,
+      encounterEffectiveWT: effectiveWT,
+      encounterSource,
+      forceTranscendent: Boolean(state.settings.devCheats?.forceTranscendent),
+      awakenedRequested: bonusDrop.awakened,
       registry,
       events,
       emitDetailed,
     });
+    const routed = bonusOutcome.routed;
     if (routed.toCarried > 0 || routed.toBank > 0) {
       droppedGearOrTool = true;
     }
@@ -1004,9 +1131,9 @@ function grantLootFromTable(params: {
     if (emitDetailed && routed.autoDiscarded === 0) {
       events.push({
         type: 'LOOT_DROPPED',
-        characterId: character.id,
+        characterId: bonusOutcome.recipientCharacterId ?? character.id,
         itemId: bonusDrop.itemId,
-        tier: bonusDrop.tier,
+        tier: bonusOutcome.finalRarity,
         quantity: 1,
       });
     }
@@ -1199,11 +1326,20 @@ function awardCombatKillXp(params: {
   events: SimEvent[];
 }): { xpAwarded: number; classXpAwarded: number } {
   const { character, account, enemy, xpMult, registry, events } = params;
-  const totalSkillXp = Math.max(1, Math.round(enemy.xpReward * xpMult));
+  const legacyMult = computeLegacyUpgradeXpMult(account.legacyUpgrades);
+  const rebirthMult = computeRebirthPrestigeXpMult(getEffectiveRebirthPrestigeCount(account));
+  const totalSkillXp = Math.max(
+    1,
+    computeTotalXpWithMultipliers(enemy.xpReward * xpMult, legacyMult, rebirthMult)
+  );
   const classXpBonusPct = getRacialRuleValue(character, 'crown_ambition', 'classXpPct', registry);
   const totalClassXp = Math.max(
     1,
-    Math.round(enemy.classXpReward * xpMult * (1 + classXpBonusPct / 100))
+    computeTotalXpWithMultipliers(
+      enemy.classXpReward * xpMult * (1 + classXpBonusPct / 100),
+      legacyMult,
+      rebirthMult
+    )
   );
 
   const classDef = registry.classes.get(character.classId);
@@ -1238,10 +1374,14 @@ function awardCombatKillXp(params: {
       cProg = { level: 1, xp: 0 };
       character.classLevels[character.classId] = cProg;
     }
+    const prevClassLv = cProg.level;
     applyXpGainInPlace(cProg, totalClassXp, classDef.xpCurve);
     // Auto-unlock default first subclass at Lv 20 if none picked
     if (!character.subclassId && cProg.level >= (classDef.subclasses[0]?.unlockClassLevel ?? 20)) {
       character.subclassId = classDef.subclasses[0]?.id;
+    }
+    if (cProg.level > prevClassLv) {
+      progressRebirthTalentBlueprintOnLevelUpInPlace({ character, registry, events });
     }
   }
 
@@ -1682,12 +1822,27 @@ export function startDungeonOnDraft(params: {
   if (!entryRoom) return false;
 
   const ignoreReqs = Boolean(state.settings.devCheats?.ignoreRequirements);
-  const minParty = dungeon.minPartySize ?? (dungeon.isRaid ? 4 : 1);
   const effectivePartyIds = (partyMemberIds ?? []).filter(
     (id) => id !== character.id && Boolean(state.characters[id])
   );
-  if (!ignoreReqs && 1 + effectivePartyIds.length < minParty) {
-    return false;
+
+  // Raid Readiness gate (v1.1.0 Part 5):
+  // - Hard-blocks 4-8 member Raid rosters when Raid Readiness is ON and Tank or Healer coverage is missing.
+  // - Solo/duo/trio (1-3 members) or toggled-OFF enter freely.
+  if (dungeon.isRaid && !ignoreReqs) {
+    const readiness = evaluateRaidReadinessGate({
+      state,
+      dungeon,
+      leaderId: character.id,
+      effectivePartyIds,
+      registry,
+    });
+    if (!readiness.allowed) {
+      if (readiness.reason) {
+        appendActivityFeedEntry(state.account, `[Raid Readiness] ${readiness.reason}`);
+      }
+      return false;
+    }
   }
 
   // Enforce Raid lockout window when applicable
@@ -2223,10 +2378,10 @@ function handleEnemyDefeatedInCombat(params: {
   const region = getRegionById(cs.regionId, state.world, registry);
   const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
   const accBonus = getAccountLevelBonuses(state.account.accountLevel ?? 1);
-  const legBonus = getLegacyUpgradeBonuses(state.account);
   const evtBonus = computeActiveEventBonuses(state.account, registry);
   const infRewardMult = cs.infiniteDungeonRun?.rewardMult ?? 1;
-  const metaXpMult = 1 + (accBonus.xpPct + legBonus.xpPct + evtBonus.xpPct) / 100;
+  // leg_xp_boost and Rebirth prestige are applied multiplicatively inside awardCombatKillXp.
+  const metaXpMult = 1 + (accBonus.xpPct + evtBonus.xpPct) / 100;
   const xpMult = (region?.xpMult ?? 1) * wtDef.xpMult * infRewardMult * metaXpMult;
   const lootMult = (region?.lootMult ?? 1) * infRewardMult;
 
@@ -2443,6 +2598,7 @@ function handleEnemyDefeatedInCombat(params: {
             cs,
             currentTick,
             emitDetailed,
+            isInstancedBossClearReward: true,
           });
         }
         run.completed = true;
@@ -2573,7 +2729,10 @@ function handleEnemyDefeatedInCombat(params: {
       );
       // Advance seamlessly to next floor
       const nextFloor = clearedFloor + 1;
-      const nextCfg = getInfiniteDungeonFloorConfig(nextFloor, registry);
+      const nextCfg = getInfiniteDungeonFloorConfig(nextFloor, registry, {
+        activeWT: state.account.activeWorldTier ?? 1,
+        highestUnlockedWT: getAccountHighestUnlockedWT(state.account),
+      });
       cs.infiniteDungeonRun = {
         floor: nextFloor,
         killsOnFloor: 0,
@@ -3658,13 +3817,35 @@ export function applyBatchedOfflineCombatEpochs(params: {
   cs.kills += scaledKills;
   character.activeTask.cyclesCompleted += scaledKills;
 
-  const xpMult = region.xpMult ?? 1;
-  const lootMult = region.lootMult ?? 1;
-  const totalSkillXp = Math.max(1, Math.round(enemy.xpReward * xpMult)) * scaledKills;
+  const wtDef = getWorldTierDef(state.account.activeWorldTier ?? 1);
+  const accBonus = getAccountLevelBonuses(state.account.accountLevel ?? 1);
+  const evtBonus = computeActiveEventBonuses(state.account, registry);
+  const infRewardMult = cs.infiniteDungeonRun?.rewardMult ?? 1;
+  const metaXpMult = 1 + (accBonus.xpPct + evtBonus.xpPct) / 100;
+  const xpMult = (region.xpMult ?? 1) * wtDef.xpMult * infRewardMult * metaXpMult;
+  const legacyMult = computeLegacyUpgradeXpMult(state.account.legacyUpgrades);
+  const rebirthMult = computeRebirthPrestigeXpMult(getEffectiveRebirthPrestigeCount(state.account));
+  const lootMult = (region.lootMult ?? 1) * infRewardMult;
+  const totalSkillXp =
+    Math.max(1, computeTotalXpWithMultipliers(enemy.xpReward * xpMult, legacyMult, rebirthMult)) *
+    scaledKills;
   const classXpBonusPct = getRacialRuleValue(character, 'crown_ambition', 'classXpPct', registry);
   const totalClassXp =
-    Math.max(1, Math.round(enemy.classXpReward * xpMult * (1 + classXpBonusPct / 100))) *
-    scaledKills;
+    Math.max(
+      1,
+      computeTotalXpWithMultipliers(
+        enemy.classXpReward * xpMult * (1 + classXpBonusPct / 100),
+        legacyMult,
+        rebirthMult
+      )
+    ) * scaledKills;
+
+  // Account XP parity for batched offline combat defeats
+  grantAccountXpOnDraft(
+    state,
+    Math.max(2, Math.round(enemy.level * 1.5 * wtDef.xpMult)) * scaledKills,
+    events
+  );
 
   creditPartyQuestProgressOnDraft({
     state,
@@ -3706,9 +3887,13 @@ export function applyBatchedOfflineCombatEpochs(params: {
       cProg = { level: 1, xp: 0 };
       character.classLevels[character.classId] = cProg;
     }
+    const prevClassLv = cProg.level;
     applyXpGainInPlace(cProg, totalClassXp, classDef.xpCurve);
     if (!character.subclassId && cProg.level >= (classDef.subclasses[0]?.unlockClassLevel ?? 20)) {
       character.subclassId = classDef.subclasses[0]?.id;
+    }
+    if (cProg.level > prevClassLv) {
+      progressRebirthTalentBlueprintOnLevelUpInPlace({ character, registry, events });
     }
   }
 
@@ -3716,8 +3901,38 @@ export function applyBatchedOfflineCombatEpochs(params: {
   let goldGain = 0;
   if (lt) {
     const avgGold = (lt.goldRange[0] + lt.goldRange[1]) * 0.5;
-    goldGain = Math.max(1, Math.round(avgGold * lootMult)) * scaledKills;
+    const rawOfflineGold = Math.max(1, Math.round(avgGold * lootMult)) * scaledKills;
+    // v1.1.0: <= 20% offline cap applies strictly to passive/offline gold (NEVER to item drop rarity).
+    goldGain = Math.max(1, capOfflinePassiveGold(rawOfflineGold, rawOfflineGold));
     character.carriedGold += goldGain;
+
+    const offlineSource = resolveDropEncounterSource({
+      inInstancedDungeon: Boolean(cs.dungeonRun),
+      inInfiniteDungeon: Boolean(cs.infiniteDungeonRun),
+      infiniteIsBossFloor: Boolean(cs.infiniteDungeonRun?.isBossFloor),
+      enemy,
+    });
+    const offlineWT = getEffectiveWorldTierForContext({
+      activeWorldTier: state.account.activeWorldTier ?? 1,
+      highestUnlockedWT: getAccountHighestUnlockedWT(state.account),
+      source: offlineSource,
+      infiniteFloor: cs.infiniteDungeonRun?.floor ?? 0,
+    });
+    const clampOfflineDropRarity = (itemId: ContentId, rolled: ItemTierId): ItemTierId => {
+      const def = registry.items.get(itemId);
+      if (def?.fixedRarity) return getCanonicalRarityForItem(itemId, def.fixedRarity, def);
+      const { itemTier, explicitCeiling } = getItemMaterialTierAndCeiling(itemId, registry);
+      const payout = evaluateOfflineChestPayout({
+        rolledRarity: rolled,
+        itemTier,
+        effectiveWT: offlineWT,
+        source: offlineSource,
+        explicitTierMaxRarity: explicitCeiling,
+        rawGold: 0,
+        activeBaselineGold: 0,
+      });
+      return getCanonicalRarityForItem(itemId, payout.finalRarity, def);
+    };
 
     for (const fd of lt.fixedDrops) {
       const def = registry.items.get(fd.itemId);
@@ -3726,10 +3941,11 @@ export function applyBatchedOfflineCombatEpochs(params: {
         def?.stackable === false
           ? Math.min(20, Math.max(1, Math.round(avgQty)))
           : Math.max(1, Math.round(avgQty * scaledKills));
+      const tier = clampOfflineDropRarity(fd.itemId, fd.tierRange[0]);
       routeItemWithSpillover({
         state,
         character,
-        spec: { itemId: fd.itemId, tier: fd.tierRange[0], quantity: totalQty },
+        spec: { itemId: fd.itemId, tier, quantity: totalQty },
         source: 'combat',
         registry,
         events,
@@ -3748,7 +3964,8 @@ export function applyBatchedOfflineCombatEpochs(params: {
           if (def?.stackable === false) {
             const cappedGear = Math.min(20, Math.floor(expectedCount));
             if (cappedGear > 0) {
-              const tier = rollLootEntryTier(rd.tierRange, rng, registry);
+              const rolled = rollLootEntryTier(rd.tierRange, rng, registry);
+              const tier = clampOfflineDropRarity(rd.itemId, rolled);
               routeItemWithSpillover({
                 state,
                 character,
@@ -3763,10 +3980,11 @@ export function applyBatchedOfflineCombatEpochs(params: {
             const avgQty = (rd.minQty + rd.maxQty) * 0.5;
             const totalQty = Math.floor(expectedCount * avgQty);
             if (totalQty > 0) {
+              const tier = clampOfflineDropRarity(rd.itemId, rd.tierRange[0]);
               routeItemWithSpillover({
                 state,
                 character,
-                spec: { itemId: rd.itemId, tier: rd.tierRange[0], quantity: totalQty },
+                spec: { itemId: rd.itemId, tier, quantity: totalQty },
                 source: 'combat',
                 registry,
                 events,
@@ -3829,11 +4047,17 @@ export interface InfiniteFloorConfig {
   enemyHpMult: number;
   enemyDmgMult: number;
   rewardMult: number;
+  effectiveLevel: number;
+  materialTier: number;
+  floorBracketWT: number;
+  effectiveWT: number;
+  isWt10Uncapped: boolean;
 }
 
 export function getInfiniteDungeonFloorConfig(
   floor: number,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  options?: { activeWT?: number; highestUnlockedWT?: number }
 ): InfiniteFloorConfig {
   const f = Math.max(1, Math.floor(floor));
   const isBossFloor = f % 5 === 0;
@@ -3841,6 +4065,11 @@ export function getInfiniteDungeonFloorConfig(
   const enemyHpMult = Number((1 + (f - 1) * 0.28 + Math.pow(f - 1, 1.35) * 0.08).toFixed(3));
   const enemyDmgMult = Number((1 + (f - 1) * 0.18 + Math.pow(f - 1, 1.2) * 0.04).toFixed(3));
   const rewardMult = Number((1 + (f - 1) * 0.25).toFixed(3));
+  const scaling = computeInfiniteFrontierScaling({
+    floorNumber: f,
+    activeWT: options?.activeWT ?? 1,
+    highestUnlockedWT: options?.highestUnlockedWT,
+  });
 
   let enemyId: ContentId = isBossFloor
     ? 'enemy_slagheart_forgemaster'
@@ -3857,6 +4086,11 @@ export function getInfiniteDungeonFloorConfig(
     enemyHpMult,
     enemyDmgMult,
     rewardMult,
+    effectiveLevel: scaling.effectiveLevel,
+    materialTier: scaling.materialTier,
+    floorBracketWT: scaling.floorBracketWT,
+    effectiveWT: scaling.effectiveWT,
+    isWt10Uncapped: scaling.isWt10Uncapped,
   };
 }
 
@@ -3918,7 +4152,10 @@ export function startInfiniteDungeonOnDraft(params: {
 
   const maxAllowedFloor = (state.account.deepestInfiniteDungeonFloor ?? 0) + 1;
   const startFloor = Math.max(1, Math.min(maxAllowedFloor, Math.floor(params.startFloor ?? 1)));
-  const cfg = getInfiniteDungeonFloorConfig(startFloor, registry);
+  const cfg = getInfiniteDungeonFloorConfig(startFloor, registry, {
+    activeWT: state.account.activeWorldTier ?? 1,
+    highestUnlockedWT: getAccountHighestUnlockedWT(state.account),
+  });
   const enemy = registry.enemies.get(cfg.enemyId);
   const regionId: ContentId = 'ironcrag_foothills'; // Perilous safety profile for standard Section 3 death rules
   if (!enemy || !registry.regions.get(regionId)) return false;
@@ -4074,6 +4311,465 @@ function attachPartyMembersInPlace(
     infiniteMode,
   });
   return uniqueIds;
+}
+
+export interface PartyCombatLootDropOutcome {
+  readonly routed: ReturnType<typeof routeItemWithSpillover>;
+  readonly finalRarity: ItemTierId;
+  readonly effectiveMemberWT: number;
+  readonly recipientCharacterId?: string;
+  readonly destinationStage: RolePriorityDestinationStage;
+}
+
+/**
+ * Pure deterministic party/solo combat loot routing + per-member live WT clamp (v1.1.0 Part 5):
+ * - Enforces per-member live drop WT clamp: `min(activeEncounterWT, member.account.highestUnlockedWT)`.
+ * - Applies Role Priority lookup chain (`preferred class/role tag -> equipped loadout -> Shared Bank -> Leader Bag -> Overflow Stash`)
+ *   with Activity Feed logging when `lootPolicy` is `'need_greed'` / `'role_priority'`.
+ */
+export function routePartyCombatLootDropOnDraft(params: {
+  state: SaveState;
+  leader: CharacterState;
+  itemId: ContentId;
+  rolledRarity: ItemTierId;
+  quantity: number;
+  encounterEffectiveWT: number;
+  encounterSource: DropEncounterSource;
+  bossTranscendentGateRoll?: number;
+  forceTranscendent?: boolean;
+  awakenedRequested?: boolean;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+  emitDetailed?: boolean;
+}): PartyCombatLootDropOutcome {
+  const {
+    state,
+    leader,
+    itemId,
+    rolledRarity,
+    quantity,
+    encounterEffectiveWT,
+    encounterSource,
+    bossTranscendentGateRoll,
+    forceTranscendent,
+    awakenedRequested,
+    events,
+    emitDetailed = false,
+  } = params;
+  const registry = params.registry ?? contentRegistry;
+  const itemDef = registry.items.get(itemId);
+  const party = state.account.partyState;
+  const isActiveParty = Boolean(party && party.active && party.leaderId === leader.id);
+  const lootPolicy = party?.lootPolicy ?? 'leader_bag';
+
+  const accountHighestWT = getAccountHighestUnlockedWT(state.account);
+  const clampForMemberWT = (memberHighestWT: number): { finalRarity: ItemTierId; effectiveMemberWT: number; awakened: boolean } => {
+    const effectiveMemberWT = computeMemberEffectiveDropWT(encounterEffectiveWT, memberHighestWT);
+    if (forceTranscendent) {
+      return {
+        finalRarity: getCanonicalRarityForItem(itemId, 'transcendent', itemDef),
+        effectiveMemberWT,
+        awakened: Boolean(awakenedRequested),
+      };
+    }
+    if (itemDef?.fixedRarity) {
+      return {
+        finalRarity: getCanonicalRarityForItem(itemId, itemDef.fixedRarity, itemDef),
+        effectiveMemberWT,
+        awakened: false,
+      };
+    }
+    const { itemTier, explicitCeiling } = getItemMaterialTierAndCeiling(itemId, registry);
+    const clamped = clampItemRarityPipeline({
+      rolledRarity,
+      itemTier,
+      effectiveWT: effectiveMemberWT,
+      source: encounterSource,
+      explicitTierMaxRarity: explicitCeiling,
+      bossTranscendentGateRoll,
+      awakeningRequested: Boolean(awakenedRequested),
+    });
+    return {
+      finalRarity: getCanonicalRarityForItem(itemId, clamped.finalRarity, itemDef),
+      effectiveMemberWT,
+      awakened: clamped.awakeningApplied,
+    };
+  };
+
+  const getMemberHighestWT = (charId: string | undefined): number => {
+    if (!charId || !party) return accountHighestWT;
+    const member = party.members.find((m) => m.characterId === charId);
+    return typeof member?.accountHighestUnlockedWT === 'number'
+      ? Math.max(1, Math.min(10, Math.floor(member.accountHighestUnlockedWT)))
+      : accountHighestWT;
+  };
+
+  const itemDisplayName = itemDef ? registry.strings.t(itemDef.nameKey) : itemId;
+
+  // Role Priority policy (`need_greed` / `role_priority`)
+  if (isActiveParty && isRolePriorityLootPolicy(lootPolicy)) {
+    const provisional = clampForMemberWT(accountHighestWT);
+    const dest = resolveRolePriorityLootDestination({
+      state,
+      leader,
+      itemId,
+      tier: provisional.finalRarity,
+      registry,
+    });
+
+    const recipientChar =
+      (dest.targetCharacterId ? state.characters[dest.targetCharacterId] : undefined) ?? leader;
+    const memberWT = getMemberHighestWT(dest.targetCharacterId ?? leader.id);
+    const clamped = clampForMemberWT(memberWT);
+
+    if (dest.stage === 'shared_bank') {
+      const bankRes = addItemToContainerWithCap({
+        items: state.sharedBank.items,
+        spec: { itemId, tier: clamped.finalRarity, quantity, awakened: clamped.awakened || undefined },
+        maxSlots: state.sharedBank.maxSlots,
+        account: state.account,
+        idPrefix: 'bank',
+        registry,
+      });
+      let toOverflow = 0;
+      if (bankRes.remainderQty > 0) {
+        const ovRes = addItemToContainerWithCap({
+          items: state.overflowStash,
+          spec: { itemId, tier: clamped.finalRarity, quantity: bankRes.remainderQty, awakened: clamped.awakened || undefined },
+          account: state.account,
+          idPrefix: 'ovf',
+          registry,
+        });
+        toOverflow = ovRes.addedQty;
+      }
+      appendActivityFeedEntry(
+        state.account,
+        `[Role Priority] ${quantity}× ${itemDisplayName} [${clamped.finalRarity}] -> ${toOverflow > 0 && bankRes.addedQty === 0 ? 'Overflow Stash' : dest.reason}`
+      );
+      return {
+        routed: {
+          toCarried: 0,
+          toBank: bankRes.addedQty,
+          toOverflow,
+          autoSoldGold: 0,
+          autoDiscarded: 0,
+        },
+        finalRarity: clamped.finalRarity,
+        effectiveMemberWT: clamped.effectiveMemberWT,
+        recipientCharacterId: leader.id,
+        destinationStage: toOverflow > 0 && bankRes.addedQty === 0 ? 'overflow_stash' : 'shared_bank',
+      };
+    }
+
+    if (dest.stage === 'overflow_stash') {
+      const ovRes = addItemToContainerWithCap({
+        items: state.overflowStash,
+        spec: { itemId, tier: clamped.finalRarity, quantity, awakened: clamped.awakened || undefined },
+        account: state.account,
+        idPrefix: 'ovf',
+        registry,
+      });
+      appendActivityFeedEntry(
+        state.account,
+        `[Role Priority] ${quantity}× ${itemDisplayName} [${clamped.finalRarity}] -> Overflow Stash (${dest.reason})`
+      );
+      return {
+        routed: {
+          toCarried: 0,
+          toBank: 0,
+          toOverflow: ovRes.addedQty,
+          autoSoldGold: 0,
+          autoDiscarded: 0,
+        },
+        finalRarity: clamped.finalRarity,
+        effectiveMemberWT: clamped.effectiveMemberWT,
+        recipientCharacterId: leader.id,
+        destinationStage: 'overflow_stash',
+      };
+    }
+
+    // Stage 1 (preferred_role_tag), Stage 2 (equipped_loadout), or Stage 4 (leader_bag)
+    const routed = routeItemWithSpillover({
+      state,
+      character: recipientChar,
+      spec: { itemId, tier: clamped.finalRarity, quantity, awakened: clamped.awakened || undefined },
+      source: 'combat',
+      registry,
+      events,
+      emitDetailed,
+    });
+    appendActivityFeedEntry(
+      state.account,
+      `[Role Priority] ${quantity}× ${itemDisplayName} [${clamped.finalRarity}] -> ${dest.reason}`
+    );
+    return {
+      routed,
+      finalRarity: clamped.finalRarity,
+      effectiveMemberWT: clamped.effectiveMemberWT,
+      recipientCharacterId: recipientChar.id,
+      destinationStage: dest.stage,
+    };
+  }
+
+  // Shared Bank policy
+  if (isActiveParty && lootPolicy === 'shared_bank') {
+    const clamped = clampForMemberWT(getMemberHighestWT(leader.id));
+    const bankRes = addItemToContainerWithCap({
+      items: state.sharedBank.items,
+      spec: { itemId, tier: clamped.finalRarity, quantity, awakened: clamped.awakened || undefined },
+      maxSlots: state.sharedBank.maxSlots,
+      account: state.account,
+      idPrefix: 'bank',
+      registry,
+    });
+    if (bankRes.remainderQty === 0) {
+      return {
+        routed: {
+          toCarried: 0,
+          toBank: bankRes.addedQty,
+          toOverflow: 0,
+          autoSoldGold: 0,
+          autoDiscarded: 0,
+        },
+        finalRarity: clamped.finalRarity,
+        effectiveMemberWT: clamped.effectiveMemberWT,
+        recipientCharacterId: leader.id,
+        destinationStage: 'shared_bank',
+      };
+    }
+    const remRouted = routeItemWithSpillover({
+      state,
+      character: leader,
+      spec: { itemId, tier: clamped.finalRarity, quantity: bankRes.remainderQty, awakened: clamped.awakened || undefined },
+      source: 'combat',
+      registry,
+      events,
+      emitDetailed,
+    });
+    return {
+      routed: {
+        ...remRouted,
+        toBank: remRouted.toBank + bankRes.addedQty,
+      },
+      finalRarity: clamped.finalRarity,
+      effectiveMemberWT: clamped.effectiveMemberWT,
+      recipientCharacterId: leader.id,
+      destinationStage: 'shared_bank',
+    };
+  }
+
+  // Default: Leader Bag (solo or leader_bag policy) with per-member WT clamp
+  const clamped = clampForMemberWT(getMemberHighestWT(leader.id));
+  const routed = routeItemWithSpillover({
+    state,
+    character: leader,
+    spec: { itemId, tier: clamped.finalRarity, quantity, awakened: clamped.awakened || undefined },
+    source: 'combat',
+    registry,
+    events,
+    emitDetailed,
+  });
+  return {
+    routed,
+    finalRarity: clamped.finalRarity,
+    effectiveMemberWT: clamped.effectiveMemberWT,
+    recipientCharacterId: leader.id,
+    destinationStage: 'leader_bag',
+  };
+}
+
+/**
+ * Next-tick single retry for party members skipped due to temporary zone-transition lock (v1.1.0 Part 5).
+ * Runs in O(1) when no pending retries exist. Dead or locked-out members are NEVER auto-retried.
+ */
+export function tickPartyAutoFollowRetriesOnDraft(
+  state: SaveState,
+  registry: ContentRegistry,
+  events: SimEvent[]
+): number {
+  const party = state.account.partyState;
+  if (!party || !party.active || party.autoFollowLeader === false) return 0;
+  const leader = state.characters[party.leaderId];
+  const cs = leader?.combatState;
+  if (!leader || !cs || (leader.activeTask.kind !== 'combat' && leader.activeTask.kind !== 'dungeon')) {
+    return 0;
+  }
+
+  const existingIds = new Set<string>((cs.partyMembers ?? []).map((pm) => pm.characterId));
+  const retryAttachIds: string[] = [];
+
+  for (const m of party.members) {
+    if (m.characterId === leader.id || m.standby) continue;
+    if ((m.zoneTransitionLockTicks ?? 0) > 0) {
+      m.zoneTransitionLockTicks = Math.max(0, (m.zoneTransitionLockTicks ?? 0) - 1);
+    }
+    if (!m.pendingAutoFollowRetry) continue;
+
+    // Single retry attempt on the next tick — always clear the retry flag so it retries at most once
+    m.pendingAutoFollowRetry = false;
+    const ch = state.characters[m.characterId];
+    if (!ch || existingIds.has(ch.id)) continue;
+
+    if (ch.hp <= 0 || m.manualRedeployRequired) {
+      m.autoFollowSkipReason = ch.hp <= 0 ? 'dead' : (m.autoFollowSkipReason ?? 'lockout');
+      m.manualRedeployRequired = true;
+      continue;
+    }
+
+    if ((m.zoneTransitionLockTicks ?? 0) > 0) {
+      m.autoFollowSkipReason = 'zone_transition';
+      appendActivityFeedEntry(
+        state.account,
+        `[Auto-Follow] Next-tick retry skipped ${ch.name}: zone-transition lock still active.`
+      );
+      continue;
+    }
+
+    m.autoFollowSkipReason = null;
+    retryAttachIds.push(ch.id);
+  }
+
+  if (retryAttachIds.length === 0) return 0;
+
+  const existing = cs.partyMembers ?? [];
+  const partyId = party.id;
+  let attachedCount = 0;
+  for (const id of retryAttachIds) {
+    if (existing.length >= MAX_PARTY_SIZE - 1) break;
+    const mChar = state.characters[id];
+    if (!mChar) continue;
+    syncCharacterMaxHp(mChar, registry);
+    if (!mChar.pausedPartySnapshot) {
+      mChar.pausedPartySnapshot = {
+        partyId,
+        pausedAtTick: state.totalTicks,
+        activeTask: { ...mChar.activeTask },
+      };
+    }
+    mChar.partyPaused = true;
+    mChar.activeTask = {
+      ...mChar.activeTask,
+      pausedReason: 'PAUSED_IN_PARTY',
+    };
+    const role =
+      party.members.find((m) => m.characterId === mChar.id)?.role ??
+      inferDefaultPartyRole(mChar, registry);
+    existing.push({
+      characterId: mChar.id,
+      role,
+      threat: role === 'tank' ? 100 : 10,
+      hp: mChar.hp,
+      maxHp: mChar.maxHp,
+      shield: 0,
+      attackProgressTicks: 0,
+      abilityCooldowns: {},
+      statuses: [],
+      alive: true,
+    });
+    attachedCount += 1;
+    appendActivityFeedEntry(
+      state.account,
+      `[Auto-Follow] Next-tick retry succeeded: ${mChar.name} joined ${leader.name}.`
+    );
+  }
+  if (attachedCount > 0) {
+    cs.partyMembers = existing;
+    syncPartyMemberStatesInPlace(state);
+    events.push({
+      type: 'PARTY_COMBAT_STARTED',
+      leaderId: leader.id,
+      memberIds: retryAttachIds,
+      infiniteMode: Boolean(cs.infiniteDungeonRun),
+    });
+  }
+  return attachedCount;
+}
+
+/**
+ * Explicit manual re-deploy for a member previously skipped due to death or lockout (v1.1.0 Part 5).
+ */
+export function redeployPartyMemberInCombatOnDraft(params: {
+  state: SaveState;
+  characterId: string;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, characterId, events } = params;
+  const registry = params.registry ?? contentRegistry;
+  const party = state.account.partyState;
+  if (!party || !party.active) return false;
+  const member = party.members.find((m) => m.characterId === characterId);
+  const ch = state.characters[characterId];
+  if (!member || !ch) return false;
+
+  // Cannot re-deploy while an active lockout window has not yet expired
+  if (typeof member.raidLockoutUntilTick === 'number' && state.totalTicks < member.raidLockoutUntilTick) {
+    appendActivityFeedEntry(
+      state.account,
+      `[Auto-Follow] Manual re-deploy blocked for ${ch.name}: lockout still active.`
+    );
+    return false;
+  }
+
+  syncCharacterMaxHp(ch, registry);
+  if (ch.hp <= 0) {
+    ch.hp = ch.maxHp;
+  }
+  member.manualRedeployRequired = false;
+  member.autoFollowSkipReason = null;
+  member.pendingAutoFollowRetry = false;
+  member.standby = false;
+
+  const leader = state.characters[party.leaderId];
+  const cs = leader?.combatState;
+  if (
+    leader &&
+    cs &&
+    ch.id !== leader.id &&
+    (leader.activeTask.kind === 'combat' || leader.activeTask.kind === 'dungeon')
+  ) {
+    const existing = cs.partyMembers ?? [];
+    if (!existing.some((pm) => pm.characterId === ch.id) && existing.length < MAX_PARTY_SIZE - 1) {
+      if (!ch.pausedPartySnapshot) {
+        ch.pausedPartySnapshot = {
+          partyId: party.id,
+          pausedAtTick: state.totalTicks,
+          activeTask: { ...ch.activeTask },
+        };
+      }
+      ch.partyPaused = true;
+      ch.activeTask = {
+        ...ch.activeTask,
+        pausedReason: 'PAUSED_IN_PARTY',
+      };
+      existing.push({
+        characterId: ch.id,
+        role: member.role,
+        threat: member.role === 'tank' ? 100 : 10,
+        hp: ch.hp,
+        maxHp: ch.maxHp,
+        shield: 0,
+        attackProgressTicks: 0,
+        abilityCooldowns: {},
+        statuses: [],
+        alive: true,
+      });
+      cs.partyMembers = existing;
+      events.push({
+        type: 'PARTY_COMBAT_STARTED',
+        leaderId: leader.id,
+        memberIds: [ch.id],
+        infiniteMode: Boolean(cs.infiniteDungeonRun),
+      });
+    }
+  }
+
+  syncPartyMemberStatesInPlace(state);
+  appendActivityFeedEntry(
+    state.account,
+    `[Auto-Follow] Manually re-deployed ${ch.name} into active party.`
+  );
+  return true;
 }
 
 export function startPartyCombatOnDraft(params: {

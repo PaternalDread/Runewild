@@ -854,13 +854,7 @@ const LAYER2_SKILL_SPECS: readonly Layer2SkillSpec[] = [
     getMaterialId: (r) => r.metalMat,
     getInputs: (r) => [{ itemId: r.ingotItem, quantity: 2 }, { itemId: r.plankItem, quantity: 1 }],
   },
-  {
-    skillId: 'cooking', stationId: 'station_hearth', toolType: 'spit', itemKind: 'consumable', imageKey: 'item_food_cooked',
-    verb: 'Roast', productNoun: (r) => `${r.fishName} Banquet Platter`,
-    getMaterialId: (r) => r.fishMat,
-    getInputs: (r) => [{ itemId: r.fishItem, quantity: 1 }, { itemId: r.cutMeatItem, quantity: 1 }, { itemId: r.herbItem, quantity: 1 }],
-    getConsumeEffect: (t) => ({ healHp: Math.round(35 * Math.pow(1.48, t - 1)), cooldownTicks: 30 }),
-  },
+  // v1.1.0 Part 3: cooking consumables consolidated into finalized 216-item consumable roster (v100Consumables.ts)
   {
     skillId: 'fletching', stationId: 'station_fletching_lathe', toolType: 'knife', itemKind: 'component', imageKey: 'item_weapon_blade',
     verb: 'Fletch', productNoun: (r) => `${r.woodName} Broadhead Quiver`,
@@ -879,34 +873,7 @@ const LAYER2_SKILL_SPECS: readonly Layer2SkillSpec[] = [
     getMaterialId: (r) => r.fiberMat,
     getInputs: (r) => [{ itemId: r.boltItem, quantity: 2 }, { itemId: r.dyeItem, quantity: 1 }],
   },
-  {
-    skillId: 'baking', stationId: 'station_bake_oven', itemKind: 'consumable', imageKey: 'item_food_cooked',
-    verb: 'Bake', productNoun: (r) => `${r.herbName} Hearth Loaf`,
-    getMaterialId: (r) => r.herbMat,
-    getInputs: (r) => [{ itemId: r.flourItem, quantity: 2 }, { itemId: r.herbItem, quantity: 1 }],
-    getConsumeEffect: (t) => ({ healHp: Math.round(30 * Math.pow(1.46, t - 1)), cooldownTicks: 25 }),
-  },
-  {
-    skillId: 'brewing', stationId: 'station_brew_vat', itemKind: 'consumable', imageKey: 'item_birch_tonic',
-    verb: 'Brew', productNoun: (r) => `${r.herbName} Reserve Tonic`,
-    getMaterialId: (r) => r.herbMat,
-    getInputs: (r) => [{ itemId: r.flourItem, quantity: 1 }, { itemId: r.herbItem, quantity: 2 }],
-    getConsumeEffect: (t) => ({ healHp: Math.round(32 * Math.pow(1.47, t - 1)), cooldownTicks: 25 }),
-  },
-  {
-    skillId: 'herblore', stationId: 'station_herbalist_cauldron', toolType: 'mortar', itemKind: 'consumable', imageKey: 'item_birch_tonic',
-    verb: 'Steep', productNoun: (r) => `${r.herbName} Restoration Draught`,
-    getMaterialId: (r) => r.herbMat,
-    getInputs: (r) => [{ itemId: r.herbItem, quantity: 2 }, { itemId: r.spiritItem, quantity: 1 }],
-    getConsumeEffect: (t) => ({ healHp: Math.round(42 * Math.pow(1.5, t - 1)), cooldownTicks: 25 }),
-  },
-  {
-    skillId: 'alchemy', stationId: 'station_alembic_still', toolType: 'mortar', itemKind: 'consumable', imageKey: 'item_birch_tonic',
-    verb: 'Transmute', productNoun: (r) => `${r.gemName} Sovereign Elixir`,
-    getMaterialId: (r) => r.gemMat,
-    getInputs: (r) => [{ itemId: r.spiritItem, quantity: 1 }, { itemId: r.cutGemItem, quantity: 1 }, { itemId: r.herbItem, quantity: 1 }],
-    getConsumeEffect: (t) => ({ healHp: Math.round(52 * Math.pow(1.52, t - 1)), cooldownTicks: 30 }),
-  },
+  // v1.1.0 Part 3: baking/brewing/herblore/alchemy consumables consolidated into finalized 216-item consumable roster (v100Consumables.ts)
   {
     skillId: 'glassblowing', stationId: 'station_glass_kiln', toolType: 'blowpipe', itemKind: 'component', imageKey: 'item_jewelry',
     verb: 'Blow', productNoun: (r) => `${r.gemName} Prism Vessel`,

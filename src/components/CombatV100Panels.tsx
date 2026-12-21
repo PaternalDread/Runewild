@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { contentRegistry } from '../registry/contentRegistry';
 import { getInfiniteDungeonFloorConfig } from '../sim/combat';
+import { evaluateRaidReadinessGate } from '../sim/party';
+import { getAccountHighestUnlockedWT } from '../sim/worldTierRules';
 import { MAX_PARTY_SIZE, computeGatheringPartyAura, inferDefaultPartyRole } from '../sim/party';
 import { DUNGEON_DIFFICULTIES } from '../sim/v100Formulas';
 import type {
@@ -346,7 +348,16 @@ export function DungeonsAndRaidsBrowser({
           const minParty = dung.minPartySize ?? (dung.isRaid ? 4 : 1);
           const lockoutEnd = saveState.account.dungeonLockouts?.[dung.id] ?? 0;
           const lockedOut = lockoutEnd > saveState.totalTicks;
-          const needsParty = totalPartySize < minParty;
+          const readiness = dung.isRaid
+            ? evaluateRaidReadinessGate({
+                state: saveState,
+                dungeon: dung,
+                leaderId: saveState.activeCharacterId,
+                effectivePartyIds,
+                registry: contentRegistry,
+              })
+            : null;
+          const blockedByReadiness = Boolean(readiness && !readiness.allowed);
           const clears = dung.isRaid
             ? saveState.account.raidClears?.[dung.id] ?? 0
             : saveState.account.dungeonClears?.[dung.id] ?? 0;
@@ -354,6 +365,7 @@ export function DungeonsAndRaidsBrowser({
           return (
             <div
               key={dung.id}
+              data-testid={`instance-card-${dung.id}`}
               className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${
                 dung.isRaid
                   ? 'border-amber-500/45 bg-amber-500/8'
@@ -376,7 +388,16 @@ export function DungeonsAndRaidsBrowser({
                 </div>
                 {dung.isRaid && (
                   <div className="text-[10px] font-mono-num text-amber-300">
-                    Party Req: {minParty}–{dung.maxPartySize ?? 8} (Current: {totalPartySize})
+                    Recommended: {minParty}–{dung.maxPartySize ?? 8} (Current: {totalPartySize}
+                    {totalPartySize <= 3 ? ' · Solo/Small-Group Free Entry' : ''})
+                  </div>
+                )}
+                {blockedByReadiness && readiness?.reason && (
+                  <div
+                    data-testid={`raid-readiness-block-${dung.id}`}
+                    className="text-[10px] text-rose-300 bg-rose-500/10 border border-rose-500/35 rounded-lg px-2 py-1"
+                  >
+                    {readiness.reason}
                   </div>
                 )}
                 {lockedOut && (
@@ -388,7 +409,8 @@ export function DungeonsAndRaidsBrowser({
 
               <button
                 type="button"
-                disabled={lockedOut || needsParty}
+                data-testid={`enter-instance-${dung.id}`}
+                disabled={lockedOut || blockedByReadiness}
                 onClick={() =>
                   sendIntent({
                     type: 'START_DUNGEON_V100',
@@ -402,8 +424,8 @@ export function DungeonsAndRaidsBrowser({
                 <Shield className="h-3.5 w-3.5" />
                 {lockedOut
                   ? 'On Lockout'
-                  : needsParty
-                    ? `Need ${minParty}+ Party`
+                  : blockedByReadiness
+                    ? 'Raid Readiness Blocked'
                     : `Enter (${diffDef.name})`}
               </button>
             </div>
@@ -427,7 +449,11 @@ export function InfiniteDungeonPanel({
   const [startFloor, setStartFloor] = useState<number>(Math.max(1, maxStartFloor));
   const floorPreview = getInfiniteDungeonFloorConfig(
     Math.max(1, Math.min(maxStartFloor, startFloor)),
-    contentRegistry
+    contentRegistry,
+    {
+      activeWT: saveState.account.activeWorldTier ?? 1,
+      highestUnlockedWT: getAccountHighestUnlockedWT(saveState.account),
+    }
   );
   const effectivePartyIds =
     saveState.account.partyState

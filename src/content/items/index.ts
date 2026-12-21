@@ -57,10 +57,10 @@ export const ITEMS: ItemDef[] = [
 
   // Food & Cooking Waste
   { id: 'item_raw_venison', nameKey: 'item.raw_venison.name', descriptionKey: 'item.raw_venison.desc', imageKey: 'item_food_raw', kind: 'raw', baseStats: {}, baseDurability: 0, baseValue: 6, stackable: true, tags: ['ingredient'] },
-  { id: 'item_birch_tonic', nameKey: 'item.birch_tonic.name', descriptionKey: 'item.birch_tonic.desc', imageKey: 'item_birch_tonic', kind: 'consumable', baseStats: {}, baseDurability: 0, baseValue: 14, stackable: true, consumeEffect: { healHp: 12, cooldownTicks: 20 }, tags: ['food', 'drink'] },
-  { id: 'item_hearth_ration', nameKey: 'item.hearth_ration.name', descriptionKey: 'item.hearth_ration.desc', imageKey: 'item_food_cooked', kind: 'consumable', baseStats: {}, baseDurability: 0, baseValue: 18, stackable: true, consumeEffect: { healHp: 25, cooldownTicks: 20 }, tags: ['food'] },
+  { id: 'item_birch_tonic', nameKey: 'item.birch_tonic.name', descriptionKey: 'item.birch_tonic.desc', imageKey: 'item_birch_tonic', kind: 'consumable', exemptFromTierMatrix: true, baseStats: {}, baseDurability: 0, baseValue: 14, stackable: true, consumeEffect: { healHp: 12, cooldownTicks: 20 }, tags: ['food', 'drink'] },
+  { id: 'item_hearth_ration', nameKey: 'item.hearth_ration.name', descriptionKey: 'item.hearth_ration.desc', imageKey: 'item_food_cooked', kind: 'consumable', exemptFromTierMatrix: true, baseStats: {}, baseDurability: 0, baseValue: 18, stackable: true, consumeEffect: { healHp: 25, cooldownTicks: 20 }, tags: ['food'] },
   { id: 'item_charred_scraps', nameKey: 'item.charred_scraps.name', descriptionKey: 'item.charred_scraps.desc', imageKey: 'item_waste', kind: 'raw', baseStats: {}, baseDurability: 0, baseValue: 1, stackable: true, tags: ['waste'] },
-  { id: 'item_class_change_rune', nameKey: 'item.class_change_rune.name', descriptionKey: 'item.class_change_rune.desc', imageKey: 'item_class_change_rune', kind: 'consumable', fixedRarity: 'rare', fixedPrice: 1250, baseStats: {}, baseDurability: 0, baseValue: 1250, stackable: true, tags: ['rune', 'respec', 'rare', 'unique_fixed_rarity'] },
+  { id: 'item_class_change_rune', nameKey: 'item.class_change_rune.name', descriptionKey: 'item.class_change_rune.desc', imageKey: 'item_class_change_rune', kind: 'consumable', exemptFromTierMatrix: true, fixedRarity: 'rare', fixedPrice: 1250, baseStats: {}, baseDurability: 0, baseValue: 1250, stackable: true, tags: ['rune', 'respec', 'rare', 'unique_fixed_rarity'] },
   ...MEGA_BATCH_1_ITEMS,
   ...MEGA_BATCH_2_ITEMS,
   ...PART3B_ITEMS,

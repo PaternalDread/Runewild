@@ -455,6 +455,8 @@ describe('Inventory Patch A–F: Canonical Stacking, 40-Slot Cap, Spillover, Bul
     }).state;
 
     const before = structuredClone(state);
+    // Warm up V8 JIT on the offline combat/spillover path (discarded) before timing 48h catch-up
+    advanceState(state, 50_000, contentRegistry, { isOffline: true });
     const t0 = performance.now();
     const res = advanceState(state, OFFLINE_MAX_TICKS, contentRegistry, { isOffline: true });
     const elapsedMs = performance.now() - t0;

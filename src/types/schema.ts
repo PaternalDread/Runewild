@@ -339,24 +339,29 @@ export type SetArchetypeTag =
   | 'weapon_pair'
   | 'armor_4pc'
   | 'jewelry_6pc'
+  | 'class_combat_full'
   | 'skill_category_hybrid'
   | 'non_combat_unified'
   | 'subclass_armor'
   | 'generic_filler';
 
+export interface SubclassAbilityBoostDef {
+  subclassId: ContentId;
+  damageMultPct?: number;
+  cooldownReductionPct?: number;
+  healMultPct?: number;
+}
+
 export interface EquipmentSetBonusDef {
   requiredPieces: number; // 1, 2, 4, 6, 8, or 10
+  bonusSlotScope?: 'armor_jewelry' | 'weapon_2h' | 'weapon_pair';
   requiresMatchingTool?: boolean;
   requiresToolBeltSynergy?: boolean;
   label: string;
   description: string;
   modifiers: Modifier[];
-  subclassAbilityBoost?: {
-    subclassId: ContentId;
-    damageMultPct?: number;
-    cooldownReductionPct?: number;
-    healMultPct?: number;
-  };
+  subclassAbilityBoost?: SubclassAbilityBoostDef;
+  subclassAbilityBoosts?: SubclassAbilityBoostDef[];
 }
 
 export interface EquipmentSetDef {
@@ -366,6 +371,7 @@ export interface EquipmentSetDef {
   archetypeTag: SetArchetypeTag;
   classId?: ContentId;
   subclassId?: ContentId;
+  tierIndex?: number; // 1..12
   skillCategory?: SkillCategory;
   appliesToAllNonCombat?: boolean;
   progressionBand: 1 | 2 | 3 | 4 | 5;
@@ -388,6 +394,18 @@ export type ConsumableCategory =
   | 'resistance_flask'
   | 'xp_tonic'
   | 'utility_draught';
+
+export type ConsumableSkillCategory =
+  | 'combat'
+  | 'gathering'
+  | 'processing'
+  | 'magic'
+  | 'rogue'
+  | 'social'
+  | 'support'
+  | 'utility';
+
+export type ConsumableFamilyGroup = 'combat_recovery' | 'lifeskill' | 'utility';
 
 export interface ItemAffixRoll {
   id: string;
@@ -454,6 +472,12 @@ export interface ItemDef {
     materialQty?: number;
     fieldFailChance?: number;
   };
+  consumableFamilyId?: ContentId;
+  consumableFamilyGroup?: ConsumableFamilyGroup;
+  consumableSkillCategory?: ConsumableSkillCategory;
+  exemptFromTierMatrix?: boolean;
+  wtGateExempt?: boolean;
+  minWorldTier?: number;
   noSell?: boolean;
   tags: string[];
 }
@@ -683,6 +707,9 @@ export interface EnemyDef {
   nameKey: string;
   imageKey: string;
   tier: 'common' | 'elite' | 'boss' | 'world_boss';
+  /** Explicit mutually-exclusive encounter classification flags (v1.1.0). */
+  isInstancedBoss?: boolean;
+  isElite?: boolean;
   archetype?: string;
   tierIndex?: number;
   affixes?: ContentId[];
@@ -966,6 +993,12 @@ export interface WorldEventDef {
 
 export type RngStateTuple = [number, number, number, number];
 
+export interface ItemSocket {
+  id: string;
+  kind: 'standard' | 'transcendent' | 'awakened';
+  gemId?: ContentId;
+}
+
 export interface ItemInstance {
   instanceId: string;
   itemId: ContentId;
@@ -979,6 +1012,10 @@ export interface ItemInstance {
   affixRerollCount?: number;
   uniqueEffectId?: ContentId;
   upgradeLevel?: number;
+  awakened?: boolean;
+  sockets?: ItemSocket[];
+  quarantinedSockets?: ItemSocket[];
+  legacyClamped?: boolean;
   locked?: boolean;
   isHeirloom?: boolean;
   equipDomain?: EquipDomain;
@@ -1048,6 +1085,8 @@ export interface ActionQueueEntry {
   stopAtCount?: number;
   stopCondition?: QueueStopCondition;
   completedCount: number;
+  held?: boolean;
+  heldReason?: string;
 }
 
 export interface PassiveSlotState {
@@ -1102,7 +1141,7 @@ export type PartyMemberActivityState =
   | 'IN_COMBAT'
   | 'PAUSED_IN_PARTY'
   | 'STANDBY';
-export type PartyLootPolicy = 'leader_bag' | 'shared_bank' | 'need_greed';
+export type PartyLootPolicy = 'leader_bag' | 'shared_bank' | 'need_greed' | 'role_priority';
 export type LoadoutKind = 'combat' | 'lifeskill' | 'all' | 'crafting' | 'gathering';
 export type DungeonDifficultyId =
   | 'novice'
@@ -1133,6 +1172,18 @@ export interface PartyMemberState {
   mirroredFallback?: boolean;
   mirroredBlockedReason?: 'missing_tool' | 'missing_inputs' | 'inventory_full';
   contributedTicks?: number;
+  /** Optional per-member account WT unlock override for cross-account/co-op WT clamping (defaults to state.account.highestWorldTierUnlocked). */
+  accountHighestUnlockedWT?: number;
+  /** Optional active raid/instance lockout expiration tick for this member. */
+  raidLockoutUntilTick?: TickCount;
+  /** Temporary zone-transition lock ticks; Auto-Follow retries once on the next tick when > 0. */
+  zoneTransitionLockTicks?: number;
+  /** True when Auto-Follow deferred this member for a single next-tick retry after zone transition. */
+  pendingAutoFollowRetry?: boolean;
+  /** Most recent Auto-Follow skip reason (dead/lockout remain skipped until manual re-deploy). */
+  autoFollowSkipReason?: 'dead' | 'lockout' | 'zone_transition' | null;
+  /** True when member was skipped due to death or lockout and requires explicit manual re-deploy. */
+  manualRedeployRequired?: boolean;
 }
 
 export interface PartyPreset {
@@ -1169,6 +1220,96 @@ export interface CharacterLoadoutConfig {
   lifeskillSlotItemIds: Record<string, string | null>;
   toolSlotItemIds: Record<string, string | null>;
   lastUpdatedTick?: TickCount;
+}
+
+export type TalentTreeSlot = 'tree1' | 'tree2' | 'tree3';
+export type TalentPoolKind = 'combat' | 'mastery';
+export type TalentLoadoutKey = 'combat' | 'lifeskill';
+export type TalentNodeKind = 'standard' | 'notable' | 'keystone';
+export type TalentTree3ScopeKey =
+  | 'guile_trade'
+  | 'lore_exploration'
+  | 'science_medicine'
+  | 'crafting_gathering'
+  | 'combat_utility';
+export type DevTalentPresetId =
+  | 'max_sub_a'
+  | 'max_sub_b'
+  | 'hybrid_80_80'
+  | 'full_mastery'
+  | 'reset_all';
+
+export interface TalentSkillBonusPerRank {
+  scopeKey?: TalentTree3ScopeKey;
+  skillCategories?: SkillCategory[];
+  skillIds?: ContentId[];
+  xpPct?: number;
+  yieldPct?: number;
+  speedPct?: number;
+  qsBonus?: number;
+}
+
+export interface TalentNodeDef {
+  id: ContentId;
+  classId: ContentId;
+  treeSlot: TalentTreeSlot;
+  pool: TalentPoolKind;
+  row: number;
+  col: number;
+  kind: TalentNodeKind;
+  maxRanks: number;
+  requiredTreePoints: number;
+  name: string;
+  description: string;
+  /** Strictly synergy-only tags (never hard equip or allocation requirements). */
+  synergyTags: string[];
+  /** For Tree 1 (0) and Tree 2 (1), indicates linked subclass index. */
+  subclassIndex?: 0 | 1;
+  subclassId?: ContentId;
+  abilityRefId?: ContentId;
+  tree3Scope?: TalentTree3ScopeKey;
+  resolvedSkillIds?: ContentId[];
+  modifiersPerRank: Modifier[];
+  skillBonusPerRank?: TalentSkillBonusPerRank;
+}
+
+export interface TalentTreeDef {
+  classId: ContentId;
+  slot: TalentTreeSlot;
+  pool: TalentPoolKind;
+  name: string;
+  subtitle: string;
+  subclassIndex?: 0 | 1;
+  subclassId?: ContentId;
+  unlockClassLevel?: number;
+  rows: 10;
+  cols: 4;
+  nodes: TalentNodeDef[];
+}
+
+export type TalentAllocationMap = Record<ContentId, number>;
+
+export interface TalentBlueprint {
+  classId: ContentId;
+  subclassId?: ContentId;
+  loadout: TalentLoadoutKey;
+  nodes: TalentAllocationMap;
+  savedAtTick: TickCount;
+  label?: string;
+}
+
+export interface CharacterTalentState {
+  activeByLoadout: Record<TalentLoadoutKey, TalentAllocationMap>;
+  preservedGenericByLoadout?: Record<
+    TalentLoadoutKey,
+    { combat: number; mastery: number }
+  >;
+  rebirthBlueprints: Partial<Record<TalentLoadoutKey, TalentBlueprint>>;
+  lastAutoSavedByLoadout?: Partial<
+    Record<TalentLoadoutKey, { nodes: TalentAllocationMap; savedAtTick: TickCount }>
+  >;
+  autoApplyBlueprintOnRebirth?: boolean;
+  pendingRebirthAutoApply?: Partial<Record<TalentLoadoutKey, boolean>>;
 }
 
 export interface ActiveConsumableBuff {
@@ -1364,6 +1505,8 @@ export interface CharacterState {
   npcStanding: Record<ContentId, number>;
   activeQuests: Record<ContentId, Record<string, number>>;
   completedQuestIds: ContentId[];
+  /** Idempotent record of retroactive Lv500 Class Trial Mastery milestone grants (e.g. ["trial_25", "trial_75"]). */
+  retroactiveTrialGrantsApplied?: string[];
   failedQuestIds: ContentId[];
   trackedQuestId?: ContentId;
   partyPaused: boolean;
@@ -1374,6 +1517,7 @@ export interface CharacterState {
   dailyQuestLastEpochMs?: number;
   affixRerollCounts?: Record<string, number>;
   loadoutConfig?: CharacterLoadoutConfig;
+  talents?: CharacterTalentState;
   prestigeCount: number;
   stats?: CharacterStats;
 }
@@ -1429,6 +1573,9 @@ export interface AccountState {
   nextInstanceSeq?: number;
   nextCombatLogSeq?: number;
   needsOverflowResolutionModal?: boolean;
+  pendingActivityFeedEntries?: string[];
+  consumableMigrationApplied?: boolean;
+  consumableMigrationSummary?: string;
   stats?: AccountStats;
 }
 
@@ -1486,6 +1633,8 @@ export interface SettingsState {
 
 export interface SaveState {
   schemaVersion: number;
+  /** Final v1.1.0 migration one-shot guard stamp (keeps numeric schemaVersion = 2 for atomicSave compatibility). */
+  migrationSchemaVersion?: string;
   contentVersion: string;
   saveId: string;
   totalTicks: number;
@@ -1828,6 +1977,14 @@ export type SimEvent =
       reason: string;
     }
   | {
+      type: 'BANK_DEPOSIT_BLOCKED';
+      action: string;
+      instanceId: string;
+      itemId: ContentId;
+      reason: string;
+      code: 'legacy_clamped';
+    }
+  | {
       type: 'ITEM_SPILLED';
       destination: 'bank' | 'overflow';
       itemId: ContentId;
@@ -2038,6 +2195,22 @@ export type SimEvent =
   | {
       type: 'ACHIEVEMENT_UNLOCKED';
       achievementId: ContentId;
+    }
+  | {
+      type: 'TALENT_UPDATED';
+      characterId: string;
+      action:
+        | 'allocate'
+        | 'deallocate'
+        | 'reset'
+        | 'save_blueprint'
+        | 'clear_blueprint'
+        | 'apply_blueprint'
+        | 'auto_save'
+        | 'rebirth_auto_apply'
+        | 'subclass_reconcile';
+      loadout: TalentLoadoutKey;
+      summary: string;
     }
   | {
       type: 'DEV_CHEAT_APPLIED';
@@ -2639,4 +2812,50 @@ export type GameIntent =
       type: 'RESET_DAILY_QUESTS';
       inWorldDay?: number;
       deviceEpochMs?: number;
+    }
+  | {
+      type: 'ALLOCATE_TALENT_POINT';
+      nodeId: ContentId;
+      ranks?: number;
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'DEALLOCATE_TALENT_POINT';
+      nodeId: ContentId;
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'RESET_TALENTS';
+      loadout?: TalentLoadoutKey;
+      pool?: 'all' | TalentPoolKind;
+    }
+  | {
+      type: 'SAVE_TALENT_BLUEPRINT';
+      loadout?: TalentLoadoutKey;
+      confirmOverwrite?: boolean;
+      label?: string;
+    }
+  | {
+      type: 'CLEAR_TALENT_BLUEPRINT';
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'APPLY_TALENT_BLUEPRINT';
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'AUTO_SAVE_TALENTS_ON_CLOSE';
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'DEV_APPLY_TALENT_PRESET';
+      preset: DevTalentPresetId;
+      loadout?: TalentLoadoutKey;
+    }
+  | {
+      type: 'REDEPLOY_PARTY_MEMBER';
+      characterId: string;
+    }
+  | {
+      type: 'SALVAGE_ALL_LEGACY_GEAR';
     };

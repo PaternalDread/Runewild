@@ -1,6 +1,8 @@
 import type { ContentRegistry } from '../registry/contentRegistry';
 import { contentRegistry } from '../registry/contentRegistry';
+import { getCharacterMaxInventorySlots } from './inventoryRules';
 import type {
+  AccountState,
   CharacterState,
   ContentId,
   DungeonDifficultyId,
@@ -1088,3 +1090,479 @@ export function applyPartyWipeOnDraft(params: {
 
   return { durabilityDamagedMembers, restoredMemberIds };
 }
+
+// ============================================================================
+// v1.1.0 PART 5: ACTIVITY FEED, RAID READINESS, AUTO-FOLLOW & ROLE PRIORITY LOOT
+// ============================================================================
+
+const MAX_PENDING_ACTIVITY_FEED = 200;
+
+export function appendActivityFeedEntry(account: AccountState, message: string): void {
+  if (!message) return;
+  if (!Array.isArray(account.pendingActivityFeedEntries)) {
+    account.pendingActivityFeedEntries = [];
+  }
+  account.pendingActivityFeedEntries.push(message);
+  if (account.pendingActivityFeedEntries.length > MAX_PENDING_ACTIVITY_FEED) {
+    account.pendingActivityFeedEntries.splice(
+      0,
+      account.pendingActivityFeedEntries.length - MAX_PENDING_ACTIVITY_FEED
+    );
+  }
+}
+
+export function isRolePriorityLootPolicy(policy?: PartyLootPolicy | null): boolean {
+  return policy === 'need_greed' || policy === 'role_priority';
+}
+
+export interface RaidReadinessGateResult {
+  readonly allowed: boolean;
+  readonly rosterSize: number;
+  readonly requireReadyCheck: boolean;
+  readonly hasTank: boolean;
+  readonly hasHealer: boolean;
+  readonly missingRoles: readonly ('tank' | 'healer')[];
+  readonly reason?: string;
+}
+
+/**
+ * Raid Readiness gate (v1.1.0 Part 5):
+ * - When `requireReadyCheck` is ON and roster size is 4-8 members, missing Tank OR Healer
+ *   coverage hard-blocks Raid entry with a clear reason.
+ * - Solo/duo/trio (1-3 members) OR `requireReadyCheck === false` (toggled OFF) enter freely.
+ */
+export function evaluateRaidReadinessGate(params: {
+  state: SaveState;
+  dungeon: { id: ContentId; isRaid?: boolean; nameKey?: string };
+  leaderId: string;
+  effectivePartyIds: string[];
+  registry?: ContentRegistry;
+}): RaidReadinessGateResult {
+  const { state, dungeon, leaderId, effectivePartyIds } = params;
+  const registry = params.registry ?? contentRegistry;
+  const rosterIds = Array.from(
+    new Set<string>([leaderId, ...effectivePartyIds.filter((id) => Boolean(state.characters[id]))])
+  );
+  const rosterSize = rosterIds.length;
+  const party = state.account.partyState;
+  const requireReadyCheck = party?.requireReadyCheck ?? true;
+
+  const memberRoleMap = new Map<string, PartyRole>();
+  if (party) {
+    for (const m of party.members) {
+      memberRoleMap.set(m.characterId, m.role);
+    }
+  }
+
+  let hasTank = false;
+  let hasHealer = false;
+  for (const id of rosterIds) {
+    const ch = state.characters[id];
+    if (!ch) continue;
+    const role = memberRoleMap.get(id) ?? inferDefaultPartyRole(ch, registry);
+    if (role === 'tank') hasTank = true;
+    if (role === 'healer') hasHealer = true;
+  }
+
+  const missingRoles: ('tank' | 'healer')[] = [];
+  if (!hasTank) missingRoles.push('tank');
+  if (!hasHealer) missingRoles.push('healer');
+
+  if (!dungeon.isRaid) {
+    return {
+      allowed: true,
+      rosterSize,
+      requireReadyCheck,
+      hasTank,
+      hasHealer,
+      missingRoles,
+    };
+  }
+
+  // Solo/duo/trio (1-3 members) or Raid Readiness toggled OFF enter freely
+  if (!requireReadyCheck || rosterSize <= 3) {
+    return {
+      allowed: true,
+      rosterSize,
+      requireReadyCheck,
+      hasTank,
+      hasHealer,
+      missingRoles,
+    };
+  }
+
+  // 4-8 member raid rosters require Tank + Healer coverage when Raid Readiness is ON
+  if (rosterSize >= 4 && rosterSize <= 8 && missingRoles.length > 0) {
+    const missingLabel = missingRoles
+      .map((r) => (r === 'tank' ? 'Tank' : 'Healer'))
+      .join(' & ');
+    const raidName = dungeon.nameKey ? registry.strings.t(dungeon.nameKey) : dungeon.id;
+    return {
+      allowed: false,
+      rosterSize,
+      requireReadyCheck,
+      hasTank,
+      hasHealer,
+      missingRoles,
+      reason: `Raid Readiness blocked entry to ${raidName}: ${rosterSize}-member roster is missing required ${missingLabel} coverage.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    rosterSize,
+    requireReadyCheck,
+    hasTank,
+    hasHealer,
+    missingRoles,
+  };
+}
+
+export type AutoFollowActivityKind = 'hunting' | 'dungeon' | 'infinite' | 'raid';
+
+export interface AutoFollowSkipRecord {
+  readonly characterId: string;
+  readonly reason: 'dead' | 'lockout' | 'zone_transition';
+}
+
+export interface AutoFollowResolutionResult {
+  readonly eligibleFollowerIds: string[];
+  readonly skipped: AutoFollowSkipRecord[];
+}
+
+/**
+ * Evaluates Auto-Follow Leader across Hunts, Dungeons, Infinite Dungeon, and Raids (v1.1.0 Part 5):
+ * - Dead member (`hp <= 0`) or active lockout stays skipped until explicit manual re-deploy.
+ * - Temporary zone-transition lock (`zoneTransitionLockTicks > 0`) is skipped on trigger tick and
+ *   flagged for a single next-tick retry (`pendingAutoFollowRetry = true`).
+ * - Logs all follow deployments and skip/delay decisions to the Activity Feed.
+ */
+export function resolveAutoFollowFollowersOnDraft(params: {
+  state: SaveState;
+  leaderId: string;
+  activityKind: AutoFollowActivityKind;
+  dungeonId?: ContentId;
+  explicitMemberIds?: string[];
+  registry?: ContentRegistry;
+}): AutoFollowResolutionResult {
+  const { state, leaderId, activityKind, dungeonId, explicitMemberIds } = params;
+  const registry = params.registry ?? contentRegistry;
+  const party = state.account.partyState;
+  const leader = state.characters[leaderId];
+
+  // If explicit member IDs were passed without an active party (or autoFollow off), validate them directly
+  if (!party || !party.active || party.leaderId !== leaderId) {
+    const ids = (explicitMemberIds ?? []).filter(
+      (id) => id !== leaderId && Boolean(state.characters[id])
+    );
+    return { eligibleFollowerIds: ids, skipped: [] };
+  }
+
+  if (party.autoFollowLeader === false) {
+    if (explicitMemberIds && explicitMemberIds.length > 0) {
+      const ids = explicitMemberIds.filter(
+        (id) => id !== leaderId && Boolean(state.characters[id])
+      );
+      return { eligibleFollowerIds: ids, skipped: [] };
+    }
+    return { eligibleFollowerIds: [], skipped: [] };
+  }
+
+  const dungeon = dungeonId ? registry.dungeons.get(dungeonId) : undefined;
+  const accountRaidLockoutActive = Boolean(
+    activityKind === 'raid' &&
+      dungeon?.isRaid &&
+      dungeon.lockoutTicks &&
+      dungeon.lockoutTicks > 0 &&
+      state.account.dungeonLockouts?.[dungeon.id] !== undefined &&
+      state.totalTicks - state.account.dungeonLockouts[dungeon.id] < dungeon.lockoutTicks
+  );
+
+  const eligibleFollowerIds: string[] = [];
+  const skipped: AutoFollowSkipRecord[] = [];
+  const deployedNames: string[] = [];
+
+  const candidateMembers = party.members.filter((m) => {
+    if (m.characterId === leaderId || m.standby) return false;
+    if (explicitMemberIds && explicitMemberIds.length > 0) {
+      return explicitMemberIds.includes(m.characterId);
+    }
+    return true;
+  });
+
+  const activityLabel =
+    activityKind === 'raid'
+      ? 'Raid'
+      : activityKind === 'infinite'
+        ? 'Infinite Dungeon'
+        : activityKind === 'dungeon'
+          ? 'Dungeon'
+          : 'Hunt';
+
+  for (const m of candidateMembers) {
+    const ch = state.characters[m.characterId];
+    if (!ch) continue;
+
+    // 1. Dead member stays skipped until explicit manual re-deploy
+    if (ch.hp <= 0 || (m.manualRedeployRequired && m.autoFollowSkipReason === 'dead')) {
+      m.autoFollowSkipReason = 'dead';
+      m.manualRedeployRequired = true;
+      m.pendingAutoFollowRetry = false;
+      skipped.push({ characterId: ch.id, reason: 'dead' });
+      appendActivityFeedEntry(
+        state.account,
+        `[Auto-Follow] Skipped ${ch.name} for ${activityLabel}: member is defeated (manual re-deploy required).`
+      );
+      continue;
+    }
+
+    // 2. Active lockout stays skipped until explicit manual re-deploy
+    const memberLockoutActive =
+      (typeof m.raidLockoutUntilTick === 'number' && state.totalTicks < m.raidLockoutUntilTick) ||
+      accountRaidLockoutActive ||
+      (m.manualRedeployRequired && m.autoFollowSkipReason === 'lockout');
+    if (memberLockoutActive) {
+      m.autoFollowSkipReason = 'lockout';
+      m.manualRedeployRequired = true;
+      m.pendingAutoFollowRetry = false;
+      skipped.push({ characterId: ch.id, reason: 'lockout' });
+      appendActivityFeedEntry(
+        state.account,
+        `[Auto-Follow] Skipped ${ch.name} for ${activityLabel}: active lockout (manual re-deploy required).`
+      );
+      continue;
+    }
+
+    // 3. Temporary zone-transition lock retries ONCE on the next tick
+    if ((m.zoneTransitionLockTicks ?? 0) > 0) {
+      m.autoFollowSkipReason = 'zone_transition';
+      m.pendingAutoFollowRetry = true;
+      m.manualRedeployRequired = false;
+      skipped.push({ characterId: ch.id, reason: 'zone_transition' });
+      appendActivityFeedEntry(
+        state.account,
+        `[Auto-Follow] Delayed ${ch.name} for ${activityLabel}: temporary zone-transition lock (retrying next tick).`
+      );
+      continue;
+    }
+
+    m.autoFollowSkipReason = null;
+    m.pendingAutoFollowRetry = false;
+    m.manualRedeployRequired = false;
+    eligibleFollowerIds.push(ch.id);
+    deployedNames.push(ch.name);
+  }
+
+  if (deployedNames.length > 0 && leader) {
+    appendActivityFeedEntry(
+      state.account,
+      `[Auto-Follow] ${deployedNames.join(', ')} followed ${leader.name} into ${activityLabel}.`
+    );
+  }
+
+  return { eligibleFollowerIds, skipped };
+}
+
+export type RolePriorityDestinationStage =
+  | 'preferred_role_tag'
+  | 'equipped_loadout'
+  | 'shared_bank'
+  | 'leader_bag'
+  | 'overflow_stash';
+
+export interface RolePriorityDestinationResult {
+  readonly stage: RolePriorityDestinationStage;
+  readonly targetCharacterId?: string;
+  readonly reason: string;
+}
+
+const ITEM_RARITY_ORDER: Record<string, number> = {
+  common: 1,
+  uncommon: 2,
+  rare: 3,
+  epic: 4,
+  artifact: 5,
+  transcendent: 6,
+};
+
+function hasCarriedBagRoomForSpec(
+  ch: CharacterState,
+  itemId: ContentId,
+  tier: string,
+  registry: ContentRegistry
+): boolean {
+  const def = registry.items.get(itemId);
+  if (def?.stackable !== false) {
+    const existing = ch.inventory.find((i) => i.itemId === itemId && i.tier === tier);
+    if (existing) return true;
+  }
+  return ch.inventory.length < getCharacterMaxInventorySlots(ch);
+}
+
+function hasSharedBankRoomForSpec(
+  state: SaveState,
+  itemId: ContentId,
+  tier: string,
+  registry: ContentRegistry
+): boolean {
+  const def = registry.items.get(itemId);
+  if (def?.stackable !== false) {
+    const existing = state.sharedBank.items.find((i) => i.itemId === itemId && i.tier === tier);
+    if (existing) return true;
+  }
+  return state.sharedBank.items.length < state.sharedBank.maxSlots;
+}
+
+function scoreMemberClassRoleTagAffinity(
+  ch: CharacterState,
+  role: PartyRole,
+  itemId: ContentId,
+  registry: ContentRegistry
+): number {
+  const itemDef = registry.items.get(itemId);
+  if (!itemDef) return 0;
+
+  let score = 0;
+  // Exact set class match is highest priority
+  if (itemDef.setId) {
+    const setDef = registry.sets.get(itemDef.setId);
+    if (setDef?.classId && setDef.classId === ch.classId) {
+      score += 100;
+    }
+  }
+
+  const tags = (itemDef.tags ?? []).map((t) => t.toLowerCase());
+  const clsLower = ch.classId.toLowerCase();
+  const subLower = (ch.subclassId ?? '').toLowerCase();
+  const roleLower = role.toLowerCase();
+
+  if (tags.includes(clsLower)) score += 80;
+  if (subLower && tags.includes(subLower)) score += 60;
+  if (tags.includes(roleLower)) score += 50;
+
+  // Role tag heuristics on equipment slots/weapon archetypes
+  if (role === 'tank' && (itemDef.equipSlot === 'off_hand' && tags.includes('shield') || tags.includes('tank') || tags.includes('defense') || tags.includes('plate'))) {
+    score += 35;
+  } else if (role === 'healer' && (tags.includes('healer') || tags.includes('healing') || tags.includes('divine') || tags.includes('restoration') || tags.includes('holy'))) {
+    score += 35;
+  } else if (role === 'support' && (tags.includes('support') || tags.includes('aura') || tags.includes('buff') || tags.includes('bard'))) {
+    score += 35;
+  } else if (role === 'dps' && (tags.includes('dps') || tags.includes('crit') || tags.includes('offense') || itemDef.equipSlot === 'main_hand')) {
+    // Only count mainhand as preferred tag match if weaponClass matches class category
+    const cls = registry.classes.get(ch.classId);
+    if (tags.includes('dps') || tags.includes('crit') || tags.includes('offense')) {
+      score += 30;
+    } else if (cls && itemDef.combatStyle && cls.category === itemDef.combatStyle) {
+      score += 20;
+    }
+  }
+
+  return score;
+}
+
+/**
+ * Role Priority loot lookup chain (v1.1.0 Part 5):
+ * 1. Preferred class/role tag match among active party members (with bag space)
+ * 2. Equipped loadout compatibility / upgrade match among active party members (with bag space)
+ * 3. Shared Bank (if capacity allows)
+ * 4. Leader Bag (if capacity allows)
+ * 5. Overflow Stash
+ */
+export function resolveRolePriorityLootDestination(params: {
+  state: SaveState;
+  leader: CharacterState;
+  itemId: ContentId;
+  tier: string;
+  registry?: ContentRegistry;
+}): RolePriorityDestinationResult {
+  const { state, leader, itemId, tier } = params;
+  const registry = params.registry ?? contentRegistry;
+  const party = state.account.partyState;
+  const itemDef = registry.items.get(itemId);
+
+  const memberEntries: Array<{ ch: CharacterState; role: PartyRole }> = [];
+  if (party && party.active) {
+    for (const m of party.members) {
+      if (m.standby) continue;
+      const ch = state.characters[m.characterId];
+      if (!ch) continue;
+      memberEntries.push({ ch, role: m.role });
+    }
+  }
+  if (!memberEntries.some((e) => e.ch.id === leader.id)) {
+    memberEntries.unshift({ ch: leader, role: inferDefaultPartyRole(leader, registry) });
+  }
+
+  // Stage 1: Preferred class/role tag match
+  let bestTagMember: { ch: CharacterState; role: PartyRole; score: number } | null = null;
+  for (const entry of memberEntries) {
+    if (!hasCarriedBagRoomForSpec(entry.ch, itemId, tier, registry)) continue;
+    const score = scoreMemberClassRoleTagAffinity(entry.ch, entry.role, itemId, registry);
+    if (score > 0 && (!bestTagMember || score > bestTagMember.score)) {
+      bestTagMember = { ch: entry.ch, role: entry.role, score };
+    }
+  }
+  if (bestTagMember) {
+    return {
+      stage: 'preferred_role_tag',
+      targetCharacterId: bestTagMember.ch.id,
+      reason: `preferred class/role tag (${bestTagMember.ch.name} · ${bestTagMember.role})`,
+    };
+  }
+
+  // Stage 2: Equipped loadout match (empty slot or higher rarity/tier upgrade)
+  if (itemDef?.equipSlot) {
+    const newRank = ITEM_RARITY_ORDER[tier] ?? 1;
+    const newTierIdx = itemDef.tierIndex ?? 1;
+    let bestLoadoutMember: { ch: CharacterState; delta: number } | null = null;
+    for (const entry of memberEntries) {
+      if (!hasCarriedBagRoomForSpec(entry.ch, itemId, tier, registry)) continue;
+      const equipped = entry.ch.equipment[itemDef.equipSlot];
+      if (!equipped) {
+        const delta = 100 + newRank * 10 + newTierIdx;
+        if (!bestLoadoutMember || delta > bestLoadoutMember.delta) {
+          bestLoadoutMember = { ch: entry.ch, delta };
+        }
+      } else {
+        const eqDef = registry.items.get(equipped.itemId);
+        const eqRank = ITEM_RARITY_ORDER[equipped.tier] ?? 1;
+        const eqTierIdx = eqDef?.tierIndex ?? 1;
+        const delta = (newRank - eqRank) * 10 + (newTierIdx - eqTierIdx);
+        if (delta > 0 && (!bestLoadoutMember || delta > bestLoadoutMember.delta)) {
+          bestLoadoutMember = { ch: entry.ch, delta };
+        }
+      }
+    }
+    if (bestLoadoutMember) {
+      return {
+        stage: 'equipped_loadout',
+        targetCharacterId: bestLoadoutMember.ch.id,
+        reason: `equipped loadout upgrade (${bestLoadoutMember.ch.name})`,
+      };
+    }
+  }
+
+  // Stage 3: Shared Bank
+  if (hasSharedBankRoomForSpec(state, itemId, tier, registry)) {
+    return {
+      stage: 'shared_bank',
+      reason: 'Shared Bank fallback',
+    };
+  }
+
+  // Stage 4: Leader Bag
+  if (hasCarriedBagRoomForSpec(leader, itemId, tier, registry)) {
+    return {
+      stage: 'leader_bag',
+      targetCharacterId: leader.id,
+      reason: `Leader Bag fallback (${leader.name})`,
+    };
+  }
+
+  // Stage 5: Overflow Stash
+  return {
+    stage: 'overflow_stash',
+    reason: 'Overflow Stash fallback',
+  };
+}
+

@@ -214,9 +214,13 @@ describe('Post-MVP Mega-Batch 1 — Phase 0 Hooks, 34 Skills, 96 Materials, 12 S
       ['item_wolf_hide', 20],
       ['item_wheat_grain', 20],
       ['item_barley_grain', 20],
-      ['item_sage_leaf', 20],
+      ['item_sage_leaf', 200],
       ['item_birch_sap', 20],
       ['item_game_carcass', 20],
+      ['item_raw_minnow', 200],
+      ['item_t12_flour_t1', 200],
+      ['item_t12_spirit_t1', 200],
+      ['item_t12_meat_t1', 200],
       ['item_forest_mushroom', 20],
       ['item_silver_ore', 20],
       ['item_charcoal', 20],
@@ -245,22 +249,22 @@ describe('Post-MVP Mega-Batch 1 — Phase 0 Hooks, 34 Skills, 96 Materials, 12 S
     runRecipe('recipe_wolf_leather', 'item_wolf_leather');
     runRecipe('recipe_wolfhide_jerkin', 'item_wolfhide_jerkin');
 
-    // Chain 3: Crop -> Milling (Wheat Flour & Barley Malt) -> Baking (Hearth Loaf) & Brewing (Meadow Ale)
+    // Chain 3: Crop -> Milling (Wheat Flour & Barley Malt) -> Baking & Brewing (v1.1.0 canonical consumables)
     runRecipe('recipe_wheat_flour', 'item_wheat_flour');
     runRecipe('recipe_barley_malt', 'item_barley_malt');
-    runRecipe('recipe_hearth_loaf', 'item_hearth_loaf');
-    runRecipe('recipe_meadow_ale', 'item_meadow_ale');
+    runRecipe('recipe_cons_t1_stamina_tonic', 'item_cons_t1_stamina_tonic');
+    runRecipe('recipe_cons_t1_defense_elixir', 'item_cons_t1_defense_elixir');
 
-    // Chain 4: Herb -> Herblore (Sage Salve)
-    runRecipe('recipe_sage_salve', 'item_sage_salve');
+    // Chain 4: Herb -> Herblore (v1.1.0 canonical Antidote Tonic)
+    runRecipe('recipe_cons_t1_antidote_tonic', 'item_cons_t1_antidote_tonic');
 
     // Chain 5: Fiber -> Weaving (Linen Bolt) -> Tailoring (Linen Robe)
     runRecipe('recipe_linen_bolt', 'item_linen_bolt');
     runRecipe('recipe_linen_robe', 'item_linen_robe');
 
-    // Chain 6: Carcass -> Butchery (Butchered Cut) -> Cooking (Highland Feast)
+    // Chain 6: Carcass -> Butchery (Butchered Cut) -> Cooking (v1.1.0 canonical Healing Potion)
     runRecipe('recipe_butchered_cut', 'item_butchered_cut');
-    runRecipe('recipe_highland_feast', 'item_highland_feast');
+    runRecipe('recipe_cons_t1_healing_potion', 'item_cons_t1_healing_potion');
 
     // Chain 7: Ore -> Smelting (Silver Ingot) + Carpentry (Yew Plank) -> Smithing (Silver Claymore)
     addItemToInventory(state.characters[charId].inventory, 'item_iron_tongs', 1, contentRegistry);

@@ -41,6 +41,8 @@ import {
   rollCraftedItemTierWithMaxRank,
 } from './itemTiers';
 import { getCanonicalRarityForItem } from './v100Formulas';
+import { getAccountMaxCraftOrShopRarity } from './worldTierRules';
+import { computeTalentSkillBonuses } from './talents';
 import {
   computeRaceClassSkillBonuses,
   getDweorgMasterSmithUpgradeChance,
@@ -54,7 +56,11 @@ import {
 import { nextFloatInPlace, nextIntInPlace } from './rng';
 import {
   applyXpGainInPlaceFast,
+  computeLegacyUpgradeXpMult,
+  computeRebirthPrestigeXpMult,
+  computeTotalXpWithMultipliers,
   getEffectiveMasteryLevel,
+  getEffectiveRebirthPrestigeCount,
   getXpCurveTable,
   type SkillProgress,
 } from './xp';
@@ -327,9 +333,31 @@ export function computeSkillBonusesInto(
     }
   }
 
-  speedPct += evtBonus.speedPct + setSkillBonus.speedPct + partySpeedPct + buffSpeedPct;
-  yieldPct += accBonus.yieldPct + legBonus.yieldPct + evtBonus.yieldPct + setSkillBonus.yieldPct + partyYieldPct + buffYieldPct;
-  xpPct += accBonus.xpPct + legBonus.xpPct + wtXpPct + evtBonus.xpPct + setSkillBonus.xpPct + buffXpPct;
+  // Evaluate v1.1.0 Part 4 Tree 3 Signature/Mastery dynamic talent skill bonuses
+  const talentSkillBonus = computeTalentSkillBonuses(character, skillId, registry);
+
+  speedPct +=
+    evtBonus.speedPct + setSkillBonus.speedPct + partySpeedPct + buffSpeedPct + talentSkillBonus.speedPct;
+  yieldPct +=
+    accBonus.yieldPct +
+    legBonus.yieldPct +
+    evtBonus.yieldPct +
+    setSkillBonus.yieldPct +
+    partyYieldPct +
+    buffYieldPct +
+    talentSkillBonus.yieldPct;
+  const otherXpPct =
+    xpPct +
+    accBonus.xpPct +
+    wtXpPct +
+    evtBonus.xpPct +
+    setSkillBonus.xpPct +
+    buffXpPct +
+    talentSkillBonus.xpPct;
+  const legacyXpMult = computeLegacyUpgradeXpMult(account.legacyUpgrades);
+  const rebirthXpMult = computeRebirthPrestigeXpMult(getEffectiveRebirthPrestigeCount(account));
+  const combinedXpMult = Math.max(0.1, 1 + otherXpPct / 100) * legacyXpMult * rebirthXpMult;
+  xpPct = Number(((combinedXpMult - 1) * 100).toFixed(4));
   failReductionPct += setSkillBonus.failReductionPct + partyFailReductionPct;
 
   out.speedPct = speedPct;
@@ -339,7 +367,14 @@ export function computeSkillBonusesInto(
   out.effectiveMasteryLevel = effectiveMasteryLevel;
   out.toolTier = toolTier;
   out.racialQsBonus =
-    raceClassBonus.racialQsBonus + accBonus.qsBonus + legBonus.qsBonus + evtBonus.qsBonus + setSkillBonus.qsBonus + partyQsBonus + buffQsBonus;
+    raceClassBonus.racialQsBonus +
+    accBonus.qsBonus +
+    legBonus.qsBonus +
+    evtBonus.qsBonus +
+    setSkillBonus.qsBonus +
+    partyQsBonus +
+    buffQsBonus +
+    talentSkillBonus.qsBonus;
   out.classQsBonus = raceClassBonus.classQsBonus;
   return out;
 }
@@ -939,6 +974,10 @@ export interface SnapshotHotPlanCold {
   mechBypInvHint: number;
   cachedAccountLevel: number;
   cachedWorldTier: number;
+  cachedPrestigeCount: number;
+  cachedLegXpRank: number;
+  cachedLegacyXpMult: number;
+  cachedRebirthXpMult: number;
   cachedMetaSpeedPct: number;
   cachedMetaYieldPct: number;
   cachedMetaXpPct: number;
@@ -1058,6 +1097,7 @@ export interface SnapshotHotPlan {
   cachedSteadyRareNodeChance: number;
   cachedSteadyYieldProb: number;
   cachedSteadyXpGained: number;
+  cachedSteadyMastXpGained: number;
   cachedBaseTierReady: boolean;
   cachedAltTierReady: boolean;
   cachedSkillNextReq: number;
@@ -1105,6 +1145,11 @@ export function buildSnapshotHotPlan(
   const outputInvHint = new Int32Array(outLen);
   const outputTierInvHint = new Int32Array(outLen * 7);
   outputTierInvHint.fill(-1);
+  const accountCraftMaxRank =
+    snapshot.recipeId && !state?.settings.devCheats?.ignoreRequirements
+      ? getTierRank(getAccountMaxCraftOrShopRarity(account), registry)
+      : 6;
+
   for (let i = 0; i < outLen; i++) {
     const outItemId = snapshot.outputs[i].itemId;
     const outDef = registry.items.get(outItemId);
@@ -1115,11 +1160,12 @@ export function buildSnapshotHotPlan(
     const matDef = outDef?.materialId ? registry.materials.get(outDef.materialId) : undefined;
     const ceiling = matDef?.maxItemTierCeiling ?? 'common';
     const ceilingRank = getTierRank(ceiling, registry);
-    outputMaxRanks[i] = snapshot.allowsHighTierCraft
+    const rawMaxRank = snapshot.allowsHighTierCraft
       ? ceilingRank
       : ceilingRank < epicRank
         ? ceilingRank
         : epicRank;
+    outputMaxRanks[i] = rawMaxRank < accountCraftMaxRank ? rawMaxRank : accountCraftMaxRank;
     const canonProbe = getCanonicalRarityForItem(outItemId, 'common', outDef);
     const canonProbe2 = getCanonicalRarityForItem(outItemId, 'rare', outDef);
     outputFixedRarity[i] = canonProbe === canonProbe2 ? canonProbe : null;
@@ -1259,6 +1305,10 @@ export function buildSnapshotHotPlan(
     mechBypInvHint: -1,
     cachedAccountLevel: -1,
     cachedWorldTier: -1,
+    cachedPrestigeCount: -1,
+    cachedLegXpRank: -1,
+    cachedLegacyXpMult: 1,
+    cachedRebirthXpMult: 1,
     cachedMetaSpeedPct: 0,
     cachedMetaYieldPct: 0,
     cachedMetaXpPct: 0,
@@ -1378,6 +1428,7 @@ export function buildSnapshotHotPlan(
     cachedSteadyRareNodeChance: 0,
     cachedSteadyYieldProb: 0,
     cachedSteadyXpGained: 0,
+    cachedSteadyMastXpGained: 0,
     cachedBaseTierReady: false,
     cachedAltTierReady: false,
     cachedSkillNextReq: 0,
@@ -1901,9 +1952,20 @@ function resolveCycleOutputsCold(
           snapshot.maxInputTierRank
         );
         const ceilingRank = getTierRank(materialCeiling, registry);
-        maxAllowedRank = snapshot.allowsHighTierCraft
-          ? ceilingRank
-          : Math.min(ceilingRank, getTierRank('epic', registry));
+        const accountCraftMaxRank =
+          snapshot.recipeId && !state?.settings.devCheats?.ignoreRequirements
+            ? getTierRank(getAccountMaxCraftOrShopRarity(account), registry)
+            : 6;
+        maxAllowedRank = Math.min(
+          snapshot.allowsHighTierCraft
+            ? ceilingRank
+            : Math.min(ceilingRank, getTierRank('epic', registry)),
+          accountCraftMaxRank
+        );
+        if (getTierRank(outputTier, registry) > maxAllowedRank) {
+          outputTier = getAccountMaxCraftOrShopRarity(account);
+          outputTierSlot = tierIdToSlotIndex(outputTier);
+        }
       }
 
       const smithShiftChance = cold
@@ -2553,16 +2615,28 @@ function recomputePlanBonusesCold(
   }
 
   const rcb = cold.raceClassBonus;
-  if (accLvNow !== cold.cachedAccountLevel || wtNow !== cold.cachedWorldTier) {
+  const prestigeNow = getEffectiveRebirthPrestigeCount(account);
+  const legXpRankNow = Math.max(0, Math.floor(account.legacyUpgrades?.leg_xp_boost ?? 0));
+  if (
+    accLvNow !== cold.cachedAccountLevel ||
+    wtNow !== cold.cachedWorldTier ||
+    prestigeNow !== cold.cachedPrestigeCount ||
+    legXpRankNow !== cold.cachedLegXpRank
+  ) {
     cold.cachedAccountLevel = accLvNow;
     cold.cachedWorldTier = wtNow;
+    cold.cachedPrestigeCount = prestigeNow;
+    cold.cachedLegXpRank = legXpRankNow;
+    cold.cachedLegacyXpMult = computeLegacyUpgradeXpMult(account.legacyUpgrades);
+    cold.cachedRebirthXpMult = computeRebirthPrestigeXpMult(prestigeNow);
     const accB = getAccountLevelBonuses(accLvNow);
     const legB = getLegacyUpgradeBonuses(account);
     const wtB = getWorldTierDef(wtNow);
     const evtB = computeActiveEventBonuses(account, registry);
     cold.cachedMetaSpeedPct = evtB.speedPct;
     cold.cachedMetaYieldPct = accB.yieldPct + legB.yieldPct + evtB.yieldPct;
-    cold.cachedMetaXpPct = accB.xpPct + legB.xpPct + (wtB.xpMult - 1) * 100 + evtB.xpPct;
+    // Keep leg_xp_boost out of additive cachedMetaXpPct; applied multiplicatively via computeTotalXpWithMultipliers.
+    cold.cachedMetaXpPct = accB.xpPct + (wtB.xpMult - 1) * 100 + evtB.xpPct;
     cold.cachedMetaQsBonus = accB.qsBonus + legB.qsBonus + evtB.qsBonus;
   }
   const setB = cold.setSkillBonus;
@@ -2675,7 +2749,16 @@ function recomputePlanBonusesCold(
     const rChance = plan.rareNodeChance + (rToolTier > 0 ? rToolTier * 0.015 : 0);
     plan.cachedSteadyRareNodeChance = rChance < 0.45 ? rChance : 0.45;
     plan.cachedSteadyYieldProb = yieldPct > 0 ? (yieldPct >= 100 ? 1 : yieldPct / 100) : 0;
-    plan.cachedSteadyXpGained = Math.floor(snapshot.xp * (1 + xpPct / 100));
+    plan.cachedSteadyXpGained = computeTotalXpWithMultipliers(
+      Math.floor(snapshot.xp * (1 + xpPct / 100) + 1e-9),
+      cold.cachedLegacyXpMult,
+      cold.cachedRebirthXpMult
+    );
+    plan.cachedSteadyMastXpGained = computeTotalXpWithMultipliers(
+      snapshot.masteryXp,
+      cold.cachedLegacyXpMult,
+      cold.cachedRebirthXpMult
+    );
     const sTable = plan.skillXpTable;
     plan.cachedSkillNextReq =
       sTable && skillLevelNow >= 1 && skillLevelNow < 500 ? sTable[skillLevelNow] : 0;
@@ -2930,11 +3013,24 @@ export function resolveSnapshotCycleFast(
       );
     }
 
+    const legMult = plan ? plan.cold.cachedLegacyXpMult : computeLegacyUpgradeXpMult(account.legacyUpgrades);
+    const rebMult = plan
+      ? plan.cold.cachedRebirthXpMult
+      : computeRebirthPrestigeXpMult(getEffectiveRebirthPrestigeCount(account));
     xpGained =
       isSteady && plan && mechXpMult === 1
         ? plan.cachedSteadyXpGained
-        : Math.floor(snapshot.xp * (1 + xpPct / 100) * mechXpMult);
-    masteryXpGained = snapshot.masteryXp;
+        : plan
+          ? computeTotalXpWithMultipliers(
+              Math.floor(snapshot.xp * (1 + xpPct / 100) * mechXpMult + 1e-9),
+              legMult,
+              rebMult
+            )
+          : Math.max(0, Math.floor(snapshot.xp * (1 + xpPct / 100) * mechXpMult + 1e-9));
+    masteryXpGained =
+      isSteady && plan
+        ? plan.cachedSteadyMastXpGained
+        : computeTotalXpWithMultipliers(snapshot.masteryXp, legMult, rebMult);
 
     // Deterministic endgame currency drops from Archaeology, Spelunking, and Runecrafting
     const egKind = plan
@@ -3161,7 +3257,7 @@ export function runSimpleLifeskillBatchFast(
       const skillProg = snapPlan.skillProg;
       const mastProg = snapPlan.masteryProg;
       const steadySkillXp = snapPlan.cachedSteadyXpGained;
-      const mastXp = snap.masteryXp;
+      const mastXp = snapPlan.cachedSteadyMastXpGained;
       const inv = char.inventory;
       const maxSlots = charMaxInvSlots[c];
       if (

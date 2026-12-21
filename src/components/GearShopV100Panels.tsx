@@ -27,6 +27,10 @@ import {
   previewBulkSell,
 } from '../sim/inventoryRules';
 import { computeAffixRerollCost } from '../sim/v100Formulas';
+import {
+  evaluateAccountRarityGate,
+  evaluateConsumableWtGate,
+} from '../sim/worldTierRules';
 import { formatCompactNumber } from '../utils/formatters';
 import type {
   BulkActionFilter,
@@ -251,22 +255,54 @@ export function AffixAndHeirloomPanel({ saveState, activeChar, sendIntent }: Sha
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={totalGold < rerollCost}
-                  onClick={() =>
-                    sendIntent({
-                      type: 'REROLL_ITEM_AFFIXES',
-                      instanceId: selectedEntry.inst.instanceId,
-                      source: selectedEntry.source,
-                      slot: selectedEntry.slot,
-                    })
-                  }
-                  className="w-full min-h-[36px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-45"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Reforge Affixes ({formatCompactNumber(rerollCost)}g)
-                </button>
+                {(() => {
+                  const reforgeWtGate = evaluateAccountRarityGate(
+                    saveState.account,
+                    selectedEntry.inst.tier,
+                    'reforge',
+                    selectedDef?.kind
+                  );
+                  const reforgeBlockedByWt = !reforgeWtGate.allowed;
+                  return (
+                    <div className="space-y-2">
+                      {reforgeBlockedByWt && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span
+                            data-testid="reforge-wt-lock-badge"
+                            title={reforgeWtGate.tooltipReason}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-400/45 bg-amber-500/15 text-amber-200 font-bold text-[10px]"
+                          >
+                            <Lock className="h-3 w-3" />
+                            Requires WT {reforgeWtGate.requiredWT}
+                          </span>
+                          <span className="font-mono-num text-[var(--text-secondary)]">
+                            Cost: {formatCompactNumber(rerollCost)}g
+                          </span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="reforge-affixes-btn"
+                        disabled={totalGold < rerollCost || reforgeBlockedByWt}
+                        title={reforgeBlockedByWt ? reforgeWtGate.tooltipReason : undefined}
+                        onClick={() =>
+                          sendIntent({
+                            type: 'REROLL_ITEM_AFFIXES',
+                            instanceId: selectedEntry.inst.instanceId,
+                            source: selectedEntry.source,
+                            slot: selectedEntry.slot,
+                          })
+                        }
+                        className="w-full min-h-[36px] rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {reforgeBlockedByWt
+                          ? `Requires WT ${reforgeWtGate.requiredWT} (${formatCompactNumber(rerollCost)}g)`
+                          : `Reforge Affixes (${formatCompactNumber(rerollCost)}g)`}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -594,8 +630,35 @@ export function MultiShopBrowserPanel({
                     entry.requiredQuestId &&
                       !activeChar.completedQuestIds.includes(entry.requiredQuestId)
                   );
+                  const consWtGate =
+                    def.kind === 'consumable'
+                      ? evaluateConsumableWtGate(saveState.account, def, 'shop')
+                      : null;
+                  const rarityWtGate =
+                    def.kind !== 'consumable'
+                      ? evaluateAccountRarityGate(saveState.account, tier, 'shop', def.kind)
+                      : null;
+                  const lockedByWt = Boolean(
+                    (consWtGate && !consWtGate.allowed) || (rarityWtGate && !rarityWtGate.allowed)
+                  );
+                  const wtBadgeLabel =
+                    consWtGate && !consWtGate.allowed
+                      ? consWtGate.badgeLabel
+                      : rarityWtGate && !rarityWtGate.allowed
+                        ? `Requires WT ${rarityWtGate.requiredWT}`
+                        : undefined;
+                  const wtTooltipReason =
+                    consWtGate && !consWtGate.allowed
+                      ? consWtGate.tooltipReason
+                      : rarityWtGate && !rarityWtGate.allowed
+                        ? rarityWtGate.tooltipReason
+                        : undefined;
                   const disabled =
-                    shopLockedByRep || shopLockedByQuest || lockedItemRep || lockedItemQuest;
+                    shopLockedByRep ||
+                    shopLockedByQuest ||
+                    lockedItemRep ||
+                    lockedItemQuest ||
+                    lockedByWt;
                   const canAfford1 = totalGold >= price;
                   const canAfford5 = totalGold >= price * 5;
                   const canAfford10 = totalGold >= price * 10;
@@ -619,6 +682,16 @@ export function MultiShopBrowserPanel({
                             {tier} · {def.kind}
                             {entry.minFactionRep ? ` · Rep ${entry.minFactionRep}+` : ''}
                           </div>
+                          {lockedByWt && wtBadgeLabel && (
+                            <span
+                              data-testid={`shop-wt-lock-${entry.itemId}`}
+                              title={wtTooltipReason}
+                              className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded border border-amber-400/45 bg-amber-500/15 text-amber-200 text-[10px] font-bold"
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                              {wtBadgeLabel}
+                            </span>
+                          )}
                         </div>
                       </div>
 

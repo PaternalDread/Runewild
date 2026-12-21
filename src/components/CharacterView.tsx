@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import { TalentsPanel } from './TalentsPanel';
 import { V100_ACHIEVEMENTS } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import { contentRegistry } from '../registry/contentRegistry';
@@ -27,6 +28,7 @@ import {
   getRaceClassSynergy,
   isClassEarnedByProgression,
 } from '../sim/raceClass';
+import { getTalentPoolSummary } from '../sim/talents';
 import { getLevelBand, MAX_LEVEL, xpForLevel } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
@@ -61,6 +63,7 @@ export function CharacterView({
   onJumpToFactions,
   onOpenInCodex,
 }: CharacterViewProps) {
+  const [showTalentsPanel, setShowTalentsPanel] = useState(false);
   const derived = useMemo(
     () => computeCharacterDerivedStats(activeChar, contentRegistry),
     [activeChar]
@@ -79,10 +82,10 @@ export function CharacterView({
   const currentClassProg = activeChar.classLevels[activeChar.classId] ?? { level: 1, xp: 0 };
   const currentClassLv = currentClassProg.level;
   const currentClassXpCurve = classDef?.xpCurve ?? {
-    baseXp: 120,
-    growthRate: 1.13,
+    baseXp: 110,
+    growthRate: 1.12,
     softCapLevel: 100,
-    softCapExponent: 2.25,
+    softCapExponent: 1.04,
   };
   const currentClassNextXp = xpForLevel(currentClassLv, currentClassXpCurve);
   const currentClassXpPct =
@@ -591,6 +594,45 @@ export function CharacterView({
               })}
             </div>
           </div>
+        )}
+      </section>
+
+      {/* Lv500 3-Tree Class Talents (Dual Pool + Rebirth Blueprints) */}
+      <section
+        data-testid="character-talents-section"
+        className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3"
+      >
+        {(() => {
+          const tSummary = getTalentPoolSummary(activeChar, undefined, contentRegistry);
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h3 className="font-display text-base font-bold flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[var(--accent-gold)]" />
+                  Class Talents &amp; Rebirth Blueprints
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)] font-mono-num">
+                  Combat: {tSummary.combatSpent}/{tSummary.combatTotal} pts · Mastery:{' '}
+                  {tSummary.masterySpent}/{tSummary.masteryTotal} pts
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-talents-panel-btn"
+                onClick={() => setShowTalentsPanel((prev) => !prev)}
+                className="min-h-[40px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+              >
+                {showTalentsPanel ? 'Hide Talents (Auto-Save)' : 'Open 3-Tree Talents'}
+              </button>
+            </div>
+          );
+        })()}
+        {showTalentsPanel && (
+          <TalentsPanel
+            character={activeChar}
+            sendIntent={sendIntent}
+            onClose={() => setShowTalentsPanel(false)}
+          />
         )}
       </section>
 

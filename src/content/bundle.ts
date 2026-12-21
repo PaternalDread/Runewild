@@ -54,9 +54,17 @@ import type {
   WorldEventDef,
 } from '../types/schema';
 
+export interface RetiredIdEntry {
+  aliasTo?: string;
+  deprecatedIn?: string;
+  reason?: string;
+}
+
 export interface IdManifestLock {
   manifestVersion: number;
+  contentVersion?: string;
   deprecatedAliases: Record<string, string>;
+  retiredIds?: Record<string, RetiredIdEntry>;
   shippedIds: Record<string, string[]>;
 }
 

@@ -211,7 +211,7 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
         (i) =>
           i.isTwoHanded &&
           i.equipSlot === 'main_hand' &&
-          !i.allowedClassIds &&
+          (!i.allowedClassIds || i.allowedClassIds.includes(mChar.classId)) &&
           (!i.weaponClass || warriorWeaponClasses.has(i.weaponClass))
       )!;
     expect(twoHanded).toBeDefined();
@@ -275,26 +275,25 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     expect(resolvedTool?.instance.instanceId).toBe(toolInst.instanceId);
   });
 
-  it('ships 93 active Equipment Sets (92 Combat/Generic + 1 Unified Non-Combat) and evaluates 1pc 2H, 2pc Paired, 2/4pc Armor, 2/4/6pc Jewelry, Subclass Ability Boosts, and 10pc Unified + Tool Belt Master Synergy', () => {
+  it('ships 252 active Equipment Sets (240 Base Class T1-T12 + 12 Pathfinder Artisan T1-T12) and evaluates 1pc 2H, 2pc Paired, 2/4/6/8/10pc Armor+Jewelry, Subclass Ability Boosts, and 10pc Pathfinder + Tool Belt Master Synergy', () => {
     const sets = contentRegistry.sets.all();
-    expect(sets.length).toBe(693);
+    expect(sets.length).toBe(252);
 
     const byArchetype = sets.reduce<Record<string, number>>((acc, s) => {
       acc[s.archetypeTag] = (acc[s.archetypeTag] ?? 0) + 1;
       return acc;
     }, {});
-    // 40 Base Class (20 armor_4pc + 20 jewelry_6pc) + 620 Subclass Armor (20 prior + 600 v1.0.0) + 12 Weapon Archetype (weapon_2h + weapon_pair) + 1 Unified Non-Combat + 20 Generic Filler = 693
-    expect((byArchetype.armor_4pc ?? 0) + (byArchetype.jewelry_6pc ?? 0)).toBe(40);
-    expect(byArchetype.subclass_armor).toBe(620);
-    expect((byArchetype.weapon_2h ?? 0) + (byArchetype.weapon_pair ?? 0)).toBe(12);
-    expect(byArchetype.non_combat_unified).toBe(1);
-    expect(byArchetype.generic_filler).toBe(20);
+    // v1.1.0 Part 2 consolidation: 240 Base Class Combat (20 classes x T1-T12) + 12 Pathfinder Artisan (T1-T12) = 252
+    expect(byArchetype.class_combat_full).toBe(240);
+    expect(byArchetype.non_combat_unified).toBe(12);
+    expect(byArchetype.subclass_armor ?? 0).toBe(0);
+    expect(byArchetype.generic_filler ?? 0).toBe(0);
 
-    // 1. Test 10pc Unified Non-Combat Pathfinder Set + Tool Belt Master Synergy
-    const unifiedSet = sets.find((s) => s.archetypeTag === 'non_combat_unified')!;
+    // 1. Test 10pc Unified Non-Combat Pathfinder Set (T12) + Tool Belt Master Synergy
+    const unifiedSet = sets.find((s) => s.id === 'set_pathfinder_t12')!;
     expect(unifiedSet.appliesToAllNonCombat).toBe(true);
-    // pieceItemIds includes 10 non-weapon slots x T1-T12 = 120 craftable/droppable items
-    expect(unifiedSet.pieceItemIds.length).toBe(120);
+    // Each Pathfinder tier set has 10 non-weapon slots (12 tiers x 10 = 120 craftable/droppable items total)
+    expect(unifiedSet.pieceItemIds.length).toBe(10);
 
     let spawnState = dispatchIntent(
       createInitialSaveState({ seed: 7004, skipFirstRunModal: true }),
@@ -330,55 +329,46 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     const catBonus = getSetSkillBonusesForCategory(charHybrid, 'gathering', contentRegistry);
     expect(catBonus.speedPct + catBonus.yieldPct + catBonus.qsBonus + catBonus.doubleCraftPct).toBeGreaterThan(0);
 
-    // 2. Test Subclass Armor Set -> Subclass Ability Boost
-    const subSet = sets.find((s) => s.archetypeTag === 'subclass_armor' && s.classId === 'warrior')!;
+    // 2. Test Base Class Combat Full Set -> 2/4/6/8/10pc Armor+Jewelry + 2pc Paired Weapon + Subclass Ability Boosts
+    const warriorSet = sets.find((s) => s.id === 'set_warrior_t12')!;
     const subInit = createInitialSaveState({ seed: 7005, classId: 'warrior', skipFirstRunModal: true });
     const subRes = dispatchIntent(
       subInit,
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: subSet.id, tier: 'artifact', autoEquip: true },
+      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: warriorSet.id, tier: 'artifact', autoEquip: true },
       contentRegistry
     );
     const subChar = subRes.state.characters[subRes.state.activeCharacterId];
     const subSummary = calculateActiveSetBonuses(subChar.equipment, contentRegistry);
-    const subActive = subSummary.sets.find((s) => s.setId === subSet.id)!;
-    expect(subActive.equippedPieces).toBe(4);
-    expect(subActive.activeBonuses.length).toBeGreaterThanOrEqual(2);
-    expect(Object.keys(subSummary.subclassAbilityBoosts).length).toBeGreaterThan(0);
+    const subActive = subSummary.sets.find((s) => s.setId === warriorSet.id)!;
+    expect(subActive.equippedPieces).toBe(12); // main + off + 10 armor/jewelry
+    expect(subActive.activeBonuses.length).toBeGreaterThanOrEqual(6); // 2pc paired + 2/4/6/8/10pc
+    expect(Object.keys(subSummary.subclassAbilityBoosts).length).toBeGreaterThanOrEqual(2);
 
-    // 3. Test 1pc 2H Weapon Archetype Set & 2pc Paired Weapon Set
-    const twoHandSet = sets.find((s) => s.archetypeTag === 'weapon_2h')!;
-    const pairedSet = sets.find((s) => s.archetypeTag === 'weapon_pair')!;
-    expect(twoHandSet).toBeDefined();
-    expect(pairedSet).toBeDefined();
-
-    const thRes = dispatchIntent(
-      createInitialSaveState({ seed: 7006, skipFirstRunModal: true }),
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: twoHandSet.id, tier: 'epic', autoEquip: true },
+    // 3. Test 1pc 2H Weapon Bonus on a Base Class Combat Set
+    let thState = createInitialSaveState({ seed: 7006, classId: 'warrior', skipFirstRunModal: true });
+    const twoHandItemId = warriorSet.pieceItemIds.find((id) => id.endsWith('_2h'))!;
+    thState = dispatchIntent(
+      thState,
+      { type: 'DEV_SPAWN_ITEM', itemId: twoHandItemId, tier: 'epic', quantity: 1 },
       contentRegistry
-    );
+    ).state;
+    const thInst = thState.characters[thState.activeCharacterId].inventory.find(
+      (i) => i.itemId === twoHandItemId
+    )!;
+    thState = dispatchIntent(
+      thState,
+      { type: 'EQUIP_ITEM', instanceId: thInst.instanceId },
+      contentRegistry
+    ).state;
     const thSummary = calculateActiveSetBonuses(
-      thRes.state.characters[thRes.state.activeCharacterId].equipment,
+      thState.characters[thState.activeCharacterId].equipment,
       contentRegistry
     );
-    expect(thSummary.sets.find((s) => s.setId === twoHandSet.id)?.activeBonuses.length).toBeGreaterThanOrEqual(1);
-
-    const pRes = dispatchIntent(
-      createInitialSaveState({ seed: 7007, skipFirstRunModal: true }),
-      { type: 'DEV_SPAWN_EQUIPMENT_SET', setId: pairedSet.id, tier: 'epic', autoEquip: true },
-      contentRegistry
-    );
-    const pSummary = calculateActiveSetBonuses(
-      pRes.state.characters[pRes.state.activeCharacterId].equipment,
-      contentRegistry
-    );
-    expect(pSummary.sets.find((s) => s.setId === pairedSet.id)?.equippedPieces).toBe(2);
-    expect(pSummary.sets.find((s) => s.setId === pairedSet.id)?.activeBonuses.length).toBeGreaterThanOrEqual(1);
+    const thEntry = thSummary.sets.find((s) => s.setId === warriorSet.id);
+    expect(thEntry?.activeBonuses.some((b) => b.bonusSlotScope === 'weapon_2h')).toBe(true);
 
     // Derived stats include activeSetBonuses
-    const derived = computeCharacterDerivedStats(
-      pRes.state.characters[pRes.state.activeCharacterId],
-      contentRegistry
-    );
+    const derived = computeCharacterDerivedStats(subChar, contentRegistry);
     expect(derived.activeSetBonuses.sets.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -488,9 +478,9 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
   it('executes all expanded Developer / Cheat Menu intents cleanly and deterministically', () => {
     let state = createInitialSaveState({ seed: 7008, skipFirstRunModal: true });
 
-    // 1. SET_SIM_SPEED up to 50x
+    // 1. SET_SIM_SPEED clamped to unified 1..20x range
     state = dispatchIntent(state, { type: 'SET_SIM_SPEED', multiplier: 50 }, contentRegistry).state;
-    expect(state.settings.simSpeedMultiplier).toBe(50);
+    expect(state.settings.simSpeedMultiplier).toBe(20);
 
     // 2. DEV_SET_SKILL_LEVEL (up to 500) & DEV_SET_SKILL_XP
     state = dispatchIntent(state, { type: 'DEV_SET_SKILL_LEVEL', skillId: 'mining', level: 500 }, contentRegistry).state;
@@ -570,7 +560,7 @@ describe('v0.7.0-final Overhaul — Lv 500, Free Lv 20/40 Subclasses, 13-Slot Eq
     const lint = lintContentBundle(SHIPPED_CONTENT_BUNDLE);
     expect(lint.ok).toBe(true);
     expect(lint.issues).toEqual([]);
-    expect(contentRegistry.sets.all().length).toBe(693);
+    expect(contentRegistry.sets.all().length).toBe(252);
 
     const manifestSets = (manifestLock.shippedIds as Record<string, string[]>).equipmentSets ?? [];
     expect(manifestSets.length).toBeGreaterThanOrEqual(114);

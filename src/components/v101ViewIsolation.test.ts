@@ -268,9 +268,10 @@ describe('Runewild v1.0.1 — Strict 1:1 View Isolation & Enemy Display Name Cle
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('3. guarantees all 540 registered enemies have clean, unique-word, non-truncating display names (<= 24 chars, zero duplicate words, zero tier tokens)', () => {
+  it('3. guarantees all culled registered enemies (180–200) have clean, unique-word, non-truncating display names (<= 24 chars, zero duplicate words, zero tier tokens)', () => {
     const enemies = contentRegistry.enemies.all();
-    expect(enemies.length).toBeGreaterThanOrEqual(540);
+    expect(enemies.length).toBeGreaterThanOrEqual(180);
+    expect(enemies.length).toBeLessThanOrEqual(200);
 
     const tierTokenRe = /\bT(?:[1-9]|1[0-2])\b|\bTier\s+\d+\b/i;
 

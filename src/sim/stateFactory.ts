@@ -9,10 +9,11 @@ import {
   getDefaultSlottedAbilitiesForClass,
 } from './raceClass';
 import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
+import { createInitialCharacterTalentState } from './talents';
 import type { CharacterState, RacialChoiceState, RegionDynamicState, SaveState } from '../types/schema';
 
 export const CURRENT_SCHEMA_VERSION = 2;
-export const CURRENT_CONTENT_VERSION = '1.0.3';
+export const CURRENT_CONTENT_VERSION = '1.1.0';
 
 export interface InitialSaveOptions {
   seed?: number;
@@ -110,6 +111,8 @@ export function createInitialCharacter(params: {
       toolSlotItemIds: {},
       lastUpdatedTick: 0,
     },
+    retroactiveTrialGrantsApplied: [],
+    talents: createInitialCharacterTalentState(),
     stats: createEmptyCharacterStats(),
   };
 }
@@ -127,6 +130,7 @@ export function createInitialSaveState(options: InitialSaveOptions = {}): SaveSt
 
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    migrationSchemaVersion: CURRENT_CONTENT_VERSION,
     contentVersion: CURRENT_CONTENT_VERSION,
     saveId: options.saveId ?? `save_${seed}`,
     totalTicks: 0,

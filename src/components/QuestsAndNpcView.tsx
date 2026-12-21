@@ -17,7 +17,11 @@ import {
 import { AssetCrest } from './AssetCrest';
 import { checkUnlockCondition, contentRegistry } from '../registry/contentRegistry';
 import { countClassChangeRunes } from '../sim/inventory';
-import { areQuestObjectivesComplete, getQuestObjectiveVerb } from '../sim/quests';
+import {
+  areQuestObjectivesComplete,
+  formatQuestObjectiveCopy,
+  resolveQuestObjectiveRoute,
+} from '../sim/quests';
 import { getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
@@ -728,7 +732,8 @@ export function QuestsAndNpcView({
                         const cur = Math.min(obj.requiredCount, progress[obj.id] ?? 0);
                         const pct = Math.round((cur / Math.max(1, obj.requiredCount)) * 100);
                         const done = cur >= obj.requiredCount;
-                        const targetName = resolveObjectiveTargetName(obj.kind, obj.targetId);
+                        const objectiveCopy = formatQuestObjectiveCopy(quest, obj, contentRegistry);
+                        const objRoute = resolveQuestObjectiveRoute(quest, obj, contentRegistry);
                         const isInteractiveObj =
                           obj.kind === 'deliver' ||
                           obj.kind === 'story' ||
@@ -738,15 +743,19 @@ export function QuestsAndNpcView({
                         return (
                           <div
                             key={obj.id}
+                            data-testid={`quest-obj-${quest.id}-${obj.id}`}
                             className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 space-y-2"
                           >
                             <div className="flex items-center justify-between text-[11px] gap-2">
-                              <span className="truncate font-medium">
-                                {getQuestObjectiveVerb(obj, contentRegistry)}: {targetName}
+                              <span className="truncate font-medium" title={objectiveCopy}>
+                                {objectiveCopy}
                               </span>
                               <span className="font-mono-num text-[var(--accent-gold)] shrink-0">
                                 {cur}/{obj.requiredCount}
                               </span>
+                            </div>
+                            <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                              Location: {objRoute.locationLabel}
                             </div>
                             <div className="h-1.5 w-full rounded-full bg-black/25 overflow-hidden">
                               <div
@@ -1010,28 +1019,4 @@ export function QuestsAndNpcView({
       </section>
     </div>
   );
-}
-
-function resolveObjectiveTargetName(kind: string, targetId: ContentId): string {
-  if (kind === 'kill') {
-    return contentRegistry.strings.t(
-      contentRegistry.enemies.get(targetId)?.nameKey ?? targetId
-    );
-  }
-  if (kind === 'explore') {
-    const d = contentRegistry.dungeons.get(targetId);
-    if (d) return contentRegistry.strings.t(d.nameKey);
-    const r = contentRegistry.regions.get(targetId);
-    if (r) return contentRegistry.strings.t(r.nameKey);
-    return contentRegistry.strings.t(targetId);
-  }
-  if (kind === 'craft') {
-    const rec = contentRegistry.recipes.get(targetId);
-    if (rec) return contentRegistry.strings.t(rec.nameKey);
-  }
-  const item = contentRegistry.items.get(targetId);
-  if (item) return contentRegistry.strings.t(item.nameKey);
-  const npc = contentRegistry.npcs.get(targetId);
-  if (npc) return contentRegistry.strings.t(npc.nameKey);
-  return targetId.replace(/_/g, ' ');
 }

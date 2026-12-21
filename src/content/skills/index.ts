@@ -226,12 +226,105 @@ const BASE_SKILLS: SkillDef[] = [
   ...MEGA_BATCH_2_RSS_SKILLS,
 ];
 
+export const GENERATED_PASSIVE_STRINGS: StringTable = {};
+
+const LOW_CEILING_ACTION_LABELS: Record<string, string> = {};
+function formatSkillSlugLabel(skillId: string): string {
+  return skillId
+    .split('_')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+const PRE_T12_ACTIONS_WITHOUT_ENDGAME: ActionDef[] = [
+  ...EXTRA_ACTIONS_FOR_EXISTING_SKILLS,
+  ...MEGA_BATCH_1_ACTIONS,
+  ...MEGA_BATCH_2_AMC_ACTIONS,
+  ...MEGA_BATCH_2_RSS_ACTIONS,
+  ...T12_ACTIONS,
+];
+
+// Compute max existing base XP/hr per skill (from base actions + recipes).
+// Every skill currently capped below 200k/hr (combat/magic/rogue/social/support) receives
+// balanced T6 (Lv 205, 648k/hr) and T12 (Lv 455, 3.84M/hr) endgame mastery drills.
+const existingMaxXpHrBySkill = new Map<string, number>();
+for (const act of PRE_T12_ACTIONS_WITHOUT_ENDGAME) {
+  const rate = (act.xp * 36000) / Math.max(10, act.durationTicks);
+  const prev = existingMaxXpHrBySkill.get(act.skillId) ?? 0;
+  if (rate > prev) existingMaxXpHrBySkill.set(act.skillId, rate);
+}
+for (const rec of RECIPES) {
+  const rate = (rec.xp * 36000) / Math.max(10, rec.durationTicks);
+  const prev = existingMaxXpHrBySkill.get(rec.skillId) ?? 0;
+  if (rate > prev) existingMaxXpHrBySkill.set(rec.skillId, rate);
+}
+
+const ENDGAME_MASTERY_ACTIONS: ActionDef[] = [];
+const ENDGAME_MASTERY_ACTION_IDS_BY_SKILL: Record<string, string[]> = {};
+for (const sk of BASE_SKILLS) {
+  const maxRate = existingMaxXpHrBySkill.get(sk.id) ?? 0;
+  if (maxRate >= 200_000) continue;
+  const label = formatSkillSlugLabel(sk.id);
+  const t6Id = `act_t6_mastery_${sk.id}`;
+  const t12Id = `act_t12_mastery_${sk.id}`;
+  const t6Key = `action.t6_mastery_${sk.id}.name`;
+  const t12Key = `action.t12_mastery_${sk.id}.name`;
+  const t6Label = `Master ${label} Drill`;
+  const t12Label = `Grandmaster ${label} Mastery`;
+  GENERATED_PASSIVE_STRINGS[t6Key] = t6Label;
+  GENERATED_PASSIVE_STRINGS[t12Key] = t12Label;
+  LOW_CEILING_ACTION_LABELS[t6Key] = t6Label;
+  LOW_CEILING_ACTION_LABELS[t12Key] = t12Label;
+
+  ENDGAME_MASTERY_ACTIONS.push(
+    {
+      id: t6Id,
+      skillId: sk.id,
+      nameKey: t6Key,
+      levelReq: 205,
+      durationTicks: 50,
+      inputs: [],
+      outputs: [],
+      byproducts: [],
+      xp: 900,
+      masteryXp: 240,
+      failureChance: 0,
+      failureRule: { consumeInputs: false, partialXpRatio: 0, toolWearMult: 1 },
+      unlockConditions: [{ type: 'skill_level', targetId: sk.id, amount: 205 }],
+      masteryId: `mast_${t6Id}`,
+      isPassiveEligible: true,
+      tags: ['endgame_mastery', sk.category, 't6'],
+    },
+    {
+      id: t12Id,
+      skillId: sk.id,
+      nameKey: t12Key,
+      levelReq: 455,
+      durationTicks: 60,
+      inputs: [],
+      outputs: [],
+      byproducts: [],
+      xp: 6400,
+      masteryXp: 620,
+      failureChance: 0,
+      failureRule: { consumeInputs: false, partialXpRatio: 0, toolWearMult: 1 },
+      unlockConditions: [{ type: 'skill_level', targetId: sk.id, amount: 455 }],
+      masteryId: `mast_${t12Id}`,
+      isPassiveEligible: true,
+      tags: ['endgame_mastery', sk.category, 't12'],
+    }
+  );
+  ENDGAME_MASTERY_ACTION_IDS_BY_SKILL[sk.id] = [t6Id, t12Id];
+}
+
 export const SKILLS: SkillDef[] = BASE_SKILLS.map((sk): SkillDef => {
-  const extraActs = T12_GATHERING_ACTION_IDS_BY_SKILL[sk.id];
-  if (!extraActs || extraActs.length === 0) return sk;
+  const extraGather = T12_GATHERING_ACTION_IDS_BY_SKILL[sk.id] ?? [];
+  const extraMastery = ENDGAME_MASTERY_ACTION_IDS_BY_SKILL[sk.id] ?? [];
+  if (extraGather.length === 0 && extraMastery.length === 0) return sk;
   return {
     ...sk,
-    actionIds: [...sk.actionIds, ...extraActs],
+    actionIds: [...sk.actionIds, ...extraGather, ...extraMastery],
   };
 });
 
@@ -476,6 +569,7 @@ export const ACTIONS: ActionDef[] = [
   ...MEGA_BATCH_2_AMC_ACTIONS,
   ...MEGA_BATCH_2_RSS_ACTIONS,
   ...T12_ACTIONS,
+  ...ENDGAME_MASTERY_ACTIONS,
 ];
 
 export const MASTERIES: MasteryDef[] = [
@@ -674,8 +768,6 @@ function formatSlugTitle(raw: string): string {
     .join(' ');
 }
 
-export const GENERATED_PASSIVE_STRINGS: StringTable = {};
-
 function buildAllPassives(): PassiveDef[] {
   const actionById = new Map<string, ActionDef>();
   for (const act of ACTIONS) {
@@ -726,7 +818,9 @@ function buildAllPassives(): PassiveDef[] {
     }
     const nameKey = `passive.${candidateId.replace(/^passive_/, '')}.name`;
     const cleanActionLabel =
-      T12_STRINGS[act.nameKey] ?? formatSlugTitle(act.id).replace(/\bT\d+\b/gi, '').replace(/\s+/g, ' ').trim();
+      T12_STRINGS[act.nameKey] ??
+      LOW_CEILING_ACTION_LABELS[act.nameKey] ??
+      formatSlugTitle(act.id).replace(/\bT\d+\b/gi, '').replace(/\s+/g, ' ').trim();
     GENERATED_PASSIVE_STRINGS[nameKey] = `Auto: ${cleanActionLabel}`;
 
     const skillStation = stationBySkill.get(act.skillId);
