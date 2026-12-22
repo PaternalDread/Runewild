@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Coins,
   GitBranch,
   Hammer,
   Pin,
@@ -176,6 +177,67 @@ function findBandForLevel(level: number): LevelBandDef {
   );
 }
 
+/**
+ * Computes a canonical signature for exact Workshop recipe equivalence:
+ * same station + same sorted inputs + same sorted output item IDs.
+ */
+export function getRecipeDedupSignature(recipe: RecipeDef): string {
+  const stationKey = recipe.stationReq?.stationId ?? 'none';
+  const inputKey = [...recipe.inputs]
+    .map((inp) => `${inp.itemId}:${inp.quantity}`)
+    .sort()
+    .join('|');
+  const outputKey = [...recipe.outputs]
+    .map((out) => `${out.itemId}`)
+    .sort()
+    .join('|');
+  return `${stationKey}||${inputKey}||${outputKey}`;
+}
+
+function compareCanonicalRecipePreference(a: RecipeDef, b: RecipeDef): number {
+  const aIsT12 = a.id.startsWith('rec_t12_') ? 1 : 0;
+  const bIsT12 = b.id.startsWith('rec_t12_') ? 1 : 0;
+  if (aIsT12 !== bIsT12) return aIsT12 - bIsT12;
+  if (a.levelReq !== b.levelReq) return a.levelReq - b.levelReq;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Eliminates exact duplicate Workshop recipes (e.g., `recipe_copper_ingot` vs
+ * `rec_t12_smelting_t1` on Stone Smelter) while preserving all shipped IDs in
+ * `contentRegistry` and `id-manifest.lock.json` for save compatibility.
+ *
+ * When a `skillFilter` is active, prefers the recipe belonging to that skill.
+ */
+export function dedupeWorkshopRecipes(
+  recipes: readonly RecipeDef[],
+  skillFilter?: ContentId | null
+): RecipeDef[] {
+  const bySignature = new Map<string, RecipeDef>();
+  for (const recipe of recipes) {
+    const sig = getRecipeDedupSignature(recipe);
+    const existing = bySignature.get(sig);
+    if (!existing) {
+      bySignature.set(sig, recipe);
+      continue;
+    }
+    if (skillFilter) {
+      const existingMatches = existing.skillId === skillFilter ? 0 : 1;
+      const nextMatches = recipe.skillId === skillFilter ? 0 : 1;
+      if (existingMatches !== nextMatches) {
+        if (nextMatches < existingMatches) {
+          bySignature.set(sig, recipe);
+        }
+        continue;
+      }
+    }
+    if (compareCanonicalRecipePreference(recipe, existing) < 0) {
+      bySignature.set(sig, recipe);
+    }
+  }
+  return Array.from(bySignature.values());
+}
+
 export function WorkshopView({
   saveState,
   activeChar,
@@ -220,6 +282,18 @@ export function WorkshopView({
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  useEffect(() => {
+    setSkillFilter(initialSkillId ?? null);
+    if (initialStationId) {
+      setSelectedStationId(initialStationId);
+    } else if (initialSkillId) {
+      const skillRec = allRecipes.find((r) => r.skillId === initialSkillId && r.stationReq);
+      if (skillRec?.stationReq?.stationId) {
+        setSelectedStationId(skillRec.stationReq.stationId);
+      }
+    }
+  }, [initialSkillId, initialStationId, allRecipes]);
+
   const processingSkills = useMemo(
     () => contentRegistry.skills.all().filter((s) => s.category === 'processing'),
     []
@@ -231,9 +305,22 @@ export function WorkshopView({
   );
 
   const workshopRecipes = useMemo(
-    () => allRecipes.filter((r) => processingSkillIdSet.has(r.skillId)),
-    [allRecipes, processingSkillIdSet]
+    () =>
+      dedupeWorkshopRecipes(
+        allRecipes.filter((r) => processingSkillIdSet.has(r.skillId)),
+        skillFilter
+      ),
+    [allRecipes, processingSkillIdSet, skillFilter]
   );
+
+  const stationRecipeCounts = useMemo(() => {
+    const counts = new Map<ContentId, number>();
+    for (const r of workshopRecipes) {
+      const stId = r.stationReq?.stationId;
+      if (stId) counts.set(stId, (counts.get(stId) ?? 0) + 1);
+    }
+    return counts;
+  }, [workshopRecipes]);
 
   const pinnedIds = useMemo(
     () => new Set(saveState.account.codex?.pinnedIds ?? []),
@@ -802,7 +889,7 @@ export function WorkshopView({
               <button
                 type="button"
                 onClick={() => setSelectedStationId('all')}
-                className={`w-full min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 ${
+                className={`w-full min-h-[44px] lg:min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 ${
                   selectedStationId === 'all'
                     ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold)] font-semibold'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -814,13 +901,13 @@ export function WorkshopView({
                 {allStations.map((st) => {
                   const currentTier = saveState.account.workshopStations[st.id] ?? 0;
                   const isSelected = selectedStationId === st.id;
-                  const stRecipes = contentRegistry.recipes.byStation(st.id).length;
+                  const stRecipes = stationRecipeCounts.get(st.id) ?? 0;
                   return (
                     <button
                       key={st.id}
                       type="button"
                       onClick={() => setSelectedStationId(st.id)}
-                      className={`w-full min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
+                      className={`w-full min-h-[44px] lg:min-h-[34px] px-2.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors ${
                         isSelected
                           ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold)] font-semibold'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]'
@@ -969,65 +1056,240 @@ export function WorkshopView({
             </div>
           ) : (
             <>
-              {/* Station Upgrade Strip (selected station only for crisp density) */}
+              {/* Station Upgrade Card (full visible costs, Bag+Bank counts, prereqs & next-tier bonuses — no hover needed) */}
               {selectedStationDef && (() => {
                 const currentTier = saveState.account.workshopStations[selectedStationDef.id] ?? 0;
                 const nextTierDef = selectedStationDef.tiers.find((t) => t.tier === currentTier + 1);
                 const curTierDef = selectedStationDef.tiers.find((t) => t.tier === currentTier);
                 const canAffordGold =
                   !nextTierDef || activeChar.carriedGold >= nextTierDef.goldCost;
-                const hasMaterials =
-                  !nextTierDef ||
-                  nextTierDef.buildCost.every(
-                    (m) =>
-                      (inventoryCounts.get(m.itemId) ?? 0) + (bankCounts.get(m.itemId) ?? 0) >=
-                      m.quantity
-                  );
-                const canUpgrade = !!nextTierDef && canAffordGold && hasMaterials;
+                const goldDeficit = nextTierDef
+                  ? Math.max(0, nextTierDef.goldCost - activeChar.carriedGold)
+                  : 0;
+                const materialRows = nextTierDef
+                  ? nextTierDef.buildCost.map((m) => {
+                      const carried = inventoryCounts.get(m.itemId) ?? 0;
+                      const inBank = bankCounts.get(m.itemId) ?? 0;
+                      const total = carried + inBank;
+                      const itemDef = contentRegistry.items.get(m.itemId);
+                      const label = itemDef ? contentRegistry.strings.t(itemDef.nameKey) : m.itemId;
+                      return {
+                        itemId: m.itemId,
+                        label,
+                        needed: m.quantity,
+                        carried,
+                        inBank,
+                        total,
+                        met: total >= m.quantity,
+                      };
+                    })
+                  : [];
+                const hasMaterials = materialRows.every((row) => row.met);
+                const tierSkillReq = (
+                  nextTierDef as
+                    | (typeof nextTierDef & { skillReq?: { skillId: ContentId; level: number } })
+                    | undefined
+                )?.skillReq;
+                const playerReqSkillLv = tierSkillReq
+                  ? activeChar.skills[tierSkillReq.skillId]?.level ?? 1
+                  : 0;
+                const meetsSkillReq = !tierSkillReq || playerReqSkillLv >= tierSkillReq.level;
+                const canUpgrade = !!nextTierDef && canAffordGold && hasMaterials && meetsSkillReq;
+                const qsDelta = nextTierDef
+                  ? Number((nextTierDef.qsBonus - (curTierDef?.qsBonus ?? 0)).toFixed(2))
+                  : 0;
+                const speedDelta = nextTierDef
+                  ? (nextTierDef.speedBonusPct ?? 0) - (curTierDef?.speedBonusPct ?? 0)
+                  : 0;
 
                 return (
-                  <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <AssetCrest
-                        imageKey={selectedStationDef.imageKey}
-                        alt={contentRegistry.strings.t(selectedStationDef.nameKey)}
-                        sizeClass="w-9 h-9 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="font-display text-sm font-bold text-[var(--text-primary)]">
-                          {contentRegistry.strings.t(selectedStationDef.nameKey)} · T{currentTier}/
-                          {selectedStationDef.tiers.length}
-                        </div>
-                        <div className="text-xs text-[var(--text-secondary)] font-mono-num">
-                          {curTierDef
-                            ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus} QS${
-                                (curTierDef.speedBonusPct ?? 0) > 0
-                                  ? ` · +${curTierDef.speedBonusPct}% Speed`
-                                  : ''
-                              }`
-                            : 'Not yet built'}
+                  <section
+                    data-testid={`workshop-station-upgrade-card-${selectedStationDef.id}`}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <AssetCrest
+                          imageKey={selectedStationDef.imageKey}
+                          alt={contentRegistry.strings.t(selectedStationDef.nameKey)}
+                          sizeClass="w-10 h-10 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-display text-sm font-bold text-[var(--text-primary)] truncate">
+                            {contentRegistry.strings.t(selectedStationDef.nameKey)} · T{currentTier}/
+                            {selectedStationDef.tiers.length}
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] font-mono-num">
+                            {curTierDef
+                              ? `${contentRegistry.strings.t(curTierDef.nameKey)} · +${curTierDef.qsBonus.toFixed(2)} QS${
+                                  (curTierDef.speedBonusPct ?? 0) > 0
+                                    ? ` · +${curTierDef.speedBonusPct}% Speed`
+                                    : ''
+                                }`
+                              : 'Not yet built'}
+                          </div>
                         </div>
                       </div>
+                      {nextTierDef ? (
+                        <button
+                          type="button"
+                          data-testid={`workshop-station-upgrade-btn-${selectedStationDef.id}`}
+                          disabled={!canUpgrade}
+                          onClick={() =>
+                            sendIntent({
+                              type: 'BUILD_OR_UPGRADE_STATION',
+                              stationId: selectedStationDef.id,
+                            })
+                          }
+                          className="min-h-[44px] w-full sm:w-auto px-4 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          {currentTier === 0
+                            ? `Build T1 (${nextTierDef.goldCost}g)`
+                            : `Upgrade to T${nextTierDef.tier} (${nextTierDef.goldCost}g)`}
+                        </button>
+                      ) : (
+                        <div
+                          data-testid={`workshop-station-max-badge-${selectedStationDef.id}`}
+                          className="min-h-[36px] px-3 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-4 w-4 shrink-0" /> Max Tier
+                        </div>
+                      )}
                     </div>
-                    {nextTierDef ? (
-                      <button
-                        type="button"
-                        disabled={!canUpgrade}
-                        onClick={() =>
-                          sendIntent({
-                            type: 'BUILD_OR_UPGRADE_STATION',
-                            stationId: selectedStationDef.id,
-                          })
-                        }
-                        className="min-h-[38px] px-4 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        {currentTier === 0
-                          ? `Build T1 (${nextTierDef.goldCost}g)`
-                          : `Upgrade to T${nextTierDef.tier} (${nextTierDef.goldCost}g)`}
-                      </button>
-                    ) : (
-                      <div className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 whitespace-nowrap">
-                        <CheckCircle2 className="h-4 w-4" /> Max Tier
+
+                    {nextTierDef && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-[var(--border-hairline)]">
+                        {/* Upgrade Requirements */}
+                        <div
+                          data-testid={`station-upgrade-requirements-${selectedStationDef.id}`}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 p-3 space-y-2 min-w-0"
+                        >
+                          <div className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-secondary)]">
+                            {currentTier === 0
+                              ? 'Build T1 Requirements'
+                              : `Upgrade to T${nextTierDef.tier} Requirements`}
+                          </div>
+
+                          {/* Gold Cost */}
+                          <div
+                            data-testid={`station-upgrade-gold-${selectedStationDef.id}`}
+                            className={`flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num ${
+                              canAffordGold ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5 font-semibold">
+                              <Coins className="h-3.5 w-3.5 shrink-0" />
+                              Gold: {nextTierDef.goldCost}g
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px]">
+                              {canAffordGold ? (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                  Carried {activeChar.carriedGold}g
+                                </>
+                              ) : (
+                                <>
+                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                  Carried {activeChar.carriedGold}g (need +{goldDeficit}g)
+                                </>
+                              )}
+                            </span>
+                          </div>
+
+                          {/* Material Costs */}
+                          <div className="space-y-1.5">
+                            {materialRows.length === 0 ? (
+                              <div
+                                data-testid={`station-upgrade-no-mats-${selectedStationDef.id}`}
+                                className="text-xs text-[var(--text-secondary)] italic"
+                              >
+                                No extra materials required
+                              </div>
+                            ) : (
+                              materialRows.map((row) => (
+                                <div
+                                  key={row.itemId}
+                                  data-testid={`station-upgrade-mat-${selectedStationDef.id}-${row.itemId}`}
+                                  className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs ${
+                                    row.met ? 'text-emerald-300' : 'text-rose-300'
+                                  }`}
+                                >
+                                  <span className="font-semibold min-w-0 truncate">
+                                    {row.needed}× {row.label}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-mono-num shrink-0">
+                                    {row.met ? (
+                                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                    ) : (
+                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                    )}
+                                    {row.total}/{row.needed} (Bag {row.carried} + Bank {row.inBank})
+                                  </span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+
+                          {/* Skill / Level Prerequisite */}
+                          <div
+                            data-testid={`station-upgrade-prereq-${selectedStationDef.id}`}
+                            className={`text-[11px] pt-1 border-t border-[var(--border-hairline)]/60 flex flex-wrap items-center justify-between gap-1 ${
+                              tierSkillReq
+                                ? meetsSkillReq
+                                  ? 'text-emerald-300'
+                                  : 'text-rose-300'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {tierSkillReq ? (
+                              <>
+                                <span>
+                                  Prerequisite: {tierSkillReq.skillId} Lv {tierSkillReq.level}
+                                </span>
+                                <span className="font-mono-num">
+                                  {meetsSkillReq
+                                    ? `Lv ${playerReqSkillLv} (Met)`
+                                    : `Lv ${playerReqSkillLv} (Missing)`}
+                                </span>
+                              </>
+                            ) : (
+                              <span>Skill / Level Prerequisite: None</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Next-Tier Bonus Preview */}
+                        <div
+                          data-testid={`station-upgrade-bonuses-${selectedStationDef.id}`}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 p-3 space-y-2 min-w-0"
+                        >
+                          <div className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent-gold)]">
+                            T{nextTierDef.tier} Bonus Preview ·{' '}
+                            {contentRegistry.strings.t(nextTierDef.nameKey)}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-num">
+                            <span className="text-[var(--text-primary)] font-semibold">
+                              +{nextTierDef.qsBonus.toFixed(2)} QS
+                              {currentTier > 0 && qsDelta > 0 ? ` (+${qsDelta.toFixed(2)})` : ''}
+                            </span>
+                            {(nextTierDef.speedBonusPct ?? 0) > 0 && (
+                              <span className="text-cyan-300 font-semibold">
+                                +{nextTierDef.speedBonusPct}% Speed
+                                {currentTier > 0 && speedDelta > 0 ? ` (+${speedDelta}%)` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {(nextTierDef.perks?.length ?? 0) > 0 && (
+                            <ul className="space-y-1 text-xs text-[var(--text-secondary)]">
+                              {(nextTierDef.perks ?? []).map((perk) => (
+                                <li key={perk} className="flex items-start gap-1.5">
+                                  <Sparkles className="h-3 w-3 text-[var(--accent-gold)] shrink-0 mt-0.5" />
+                                  <span>{perk}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       </div>
                     )}
                   </section>
@@ -1092,7 +1354,7 @@ export function WorkshopView({
                           key={f.id}
                           type="button"
                           onClick={() => setRecipeKindFilter(f.id)}
-                          className={`min-h-[30px] px-2.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          className={`min-h-[44px] lg:min-h-[30px] px-3 lg:px-2.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 ${
                             recipeKindFilter === f.id
                               ? 'bg-[var(--accent-gold)] text-[var(--accent-gold-fg)]'
                               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1106,7 +1368,7 @@ export function WorkshopView({
                     <button
                       type="button"
                       onClick={() => setOnlyCraftable((v) => !v)}
-                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
+                      className={`min-h-[44px] lg:min-h-[32px] px-3 lg:px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
                         onlyCraftable
                           ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -1117,7 +1379,7 @@ export function WorkshopView({
                     <button
                       type="button"
                       onClick={() => setOnlyPinned((v) => !v)}
-                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
+                      className={`min-h-[44px] lg:min-h-[32px] px-3 lg:px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 ${
                         onlyPinned
                           ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -1129,7 +1391,7 @@ export function WorkshopView({
                       aria-label="Filter by World Tier"
                       value={wtFilter}
                       onChange={(e) => setWtFilter(e.target.value as WtFilterMode)}
-                      className="min-h-[32px] px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+                      className="min-h-[44px] lg:min-h-[32px] px-2.5 lg:px-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
                     >
                       <option value="all">All WT</option>
                       <option value="unlocked">Unlocked WT</option>
@@ -1140,7 +1402,7 @@ export function WorkshopView({
                       <button
                         type="button"
                         onClick={() => setSkillFilter(null)}
-                        className="min-h-[32px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--accent-gold)] whitespace-nowrap shrink-0"
+                        className="min-h-[44px] lg:min-h-[32px] px-3 lg:px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--accent-gold)] whitespace-nowrap shrink-0"
                       >
                         Clear {skillFilter}
                       </button>
@@ -1245,7 +1507,7 @@ export function WorkshopView({
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                               <div
                                 data-testid={`workshop-recipe-costs-${rec.id}`}
-                                className="text-[var(--text-secondary)] truncate"
+                                className="text-[var(--text-secondary)] min-w-0 break-words"
                               >
                                 {targetPreview.effectiveInputs
                                   .map((inp) => {

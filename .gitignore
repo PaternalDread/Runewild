@@ -6,3 +6,19 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local Android / Capacitor build outputs & signing secrets
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+
+# Local desktop release outputs
+release-desktop/
+

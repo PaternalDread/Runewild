@@ -9,7 +9,7 @@ import type {
   SkillCategory,
 } from '../types/schema';
 
-export const V100_VERSION = '1.1.0';
+export const V100_VERSION = '1.1.1';
 
 // ============================================================================
 // 1. CANONICAL 7 SKILL CATEGORIES (INTERNAL IDS STABLE; DISPLAY LABELS RENAMED)

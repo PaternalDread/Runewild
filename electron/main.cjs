@@ -89,9 +89,9 @@ try {
 
 const PKG_VERSION = (() => {
   try {
-    return require('../package.json').version || '1.1.0';
+    return require('../package.json').version || '1.1.1';
   } catch {
-    return '1.1.0';
+    return '1.1.1';
   }
 })();
 

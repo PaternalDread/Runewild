@@ -126,10 +126,19 @@ export function SkillsView({
     if (lockedCategory) {
       setSelectedCategory(lockedCategory);
       setSkillSearch('');
+      setSelectedSkillId((prev) => {
+        if (initialSkillId && allSkills.some((s) => s.id === initialSkillId && s.category === lockedCategory)) {
+          return initialSkillId;
+        }
+        if (allSkills.some((s) => s.id === prev && s.category === lockedCategory)) {
+          return prev;
+        }
+        return allSkills.find((s) => s.category === lockedCategory)?.id ?? prev;
+      });
     } else if (initialCategory) {
       setSelectedCategory(initialCategory);
     }
-  }, [lockedCategory, initialCategory]);
+  }, [lockedCategory, initialCategory, initialSkillId, allSkills]);
 
   useEffect(() => {
     if (initialSkillId) {

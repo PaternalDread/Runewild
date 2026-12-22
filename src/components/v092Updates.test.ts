@@ -15,7 +15,7 @@ import {
 
 describe('Runewild v0.9.2 — Single-Source Version Stamp & Clean Release Notes Sanitization', () => {
   it('1. stamps 0.9.2 consistently across package.json, APP_VERSION, CURRENT_CONTENT_VERSION, manifest lock, and GitHub Releases config', () => {
-    expect(packageJson.version).toBe('1.1.0');
+    expect(packageJson.version).toBe('1.1.1');
     expect(APP_VERSION).toBe(packageJson.version);
     expect(CURRENT_CONTENT_VERSION).toBe(packageJson.version);
     expect(manifestLock.contentVersion).toBe(packageJson.version);
@@ -86,7 +86,7 @@ describe('Runewild v0.9.2 — Single-Source Version Stamp & Clean Release Notes 
           onPatchSettings: () => {},
         })
       );
-      expect(webHtml).toContain('v1.1.0');
+      expect(webHtml).toContain('v1.1.1');
       expect(webHtml).toContain('Web/PWA preview — desktop auto-update available in installed Windows app');
       expect(webHtml).toContain('Check for Updates');
       expect(webHtml).toContain('Auto-check on Startup');

@@ -7,13 +7,7 @@ import {
   BookOpen,
   CheckCircle2,
   Coins,
-  Compass,
-  Crown,
-  Dumbbell,
-  Flame,
-  FlaskConical,
   Hammer,
-  Landmark,
   Maximize2,
   Menu,
   Minimize2,
@@ -23,14 +17,10 @@ import {
   Plus,
   ScrollText,
   Settings as SettingsIcon,
-  Shield,
   Sparkles,
   Square,
-  Store,
   Sun,
   Swords,
-  Trees,
-  Trophy,
   User,
   Users,
   X,
@@ -48,9 +38,11 @@ import {
 import { OfflineSummaryModal } from './components/OfflineSummaryModal';
 import { ContextualTipBanner, OnboardingTourModal } from './components/OnboardingTour';
 import {
+  NAV_SIDEBAR_GROUPS,
   OverflowScreenRenderer,
   OverflowSheetModal,
   type OverflowRoute,
+  type SidebarRouteId,
 } from './components/OverflowViews';
 import { DialogueModal } from './components/QuestsAndNpcView';
 import { SkillsView } from './components/SkillsView';
@@ -83,6 +75,7 @@ import { getRegionById, getRegionDisplayName } from './sim/frontier';
 import { getTrackedQuestSummary, resolveQuestObjectiveRoute } from './sim/quests';
 import { createInitialSaveState } from './sim/stateFactory';
 import { formatCompactNumber, formatExactNumber } from './utils/formatters';
+import { getCapacitorAppPlugin, resolveBackAction } from './utils/mobileBackHandler';
 import type {
   CharacterState,
   ContentId,
@@ -196,84 +189,36 @@ const PRIMARY_TABS: {
   { id: 'character', labelKey: 'ui.nav.character', tipKey: 'tip.character', icon: User },
 ];
 
-export type SidebarRouteId =
-  | 'character'
-  | 'party'
-  | 'inventory'
-  | 'bank'
-  | 'shop'
-  | 'stats'
-  | 'achievements'
-  | 'gathering'
-  | 'workshop'
-  | 'magic'
-  | 'guile_trade'
-  | 'lore_exploration'
-  | 'science_medicine'
-  | 'combat_training'
-  | 'map'
-  | 'hunting_grounds'
-  | 'dungeons'
-  | 'infinite_dungeon'
-  | 'raids'
-  | 'quests'
-  | 'factions'
-  | 'endgame'
-  | 'lore';
+export type { SidebarRouteId };
 
-const SIDEBAR_GROUPS: {
-  id: string;
-  label: string;
-  items: { id: SidebarRouteId; label: string; icon: typeof Sparkles }[];
-}[] = [
-  {
-    id: 'character',
-    label: 'Character',
-    items: [
-      { id: 'character', label: 'Character', icon: User },
-      { id: 'party', label: 'Party', icon: Users },
-      { id: 'inventory', label: 'Inventory', icon: Backpack },
-      { id: 'bank', label: 'Bank', icon: Landmark },
-      { id: 'shop', label: 'Shop', icon: Store },
-      { id: 'stats', label: 'Statistics', icon: BarChart3 },
-      { id: 'achievements', label: 'Achievements', icon: Trophy },
-    ],
-  },
-  {
-    id: 'lifeskills',
-    label: 'Lifeskills',
-    items: [
-      { id: 'gathering', label: 'Gathering', icon: Trees },
-      { id: 'workshop', label: 'Workshop', icon: Hammer },
-      { id: 'magic', label: 'Magic', icon: Sparkles },
-      { id: 'guile_trade', label: 'Guile & Trade', icon: Coins },
-      { id: 'lore_exploration', label: 'Lore & Exploration', icon: Compass },
-      { id: 'science_medicine', label: 'Science & Medicine', icon: FlaskConical },
-    ],
-  },
-  {
-    id: 'combat',
-    label: 'Combat',
-    items: [
-      { id: 'combat_training', label: 'Combat Training', icon: Dumbbell },
-      { id: 'map', label: 'World Map', icon: Compass },
-      { id: 'hunting_grounds', label: 'Hunting Grounds', icon: Swords },
-      { id: 'dungeons', label: 'Dungeons', icon: Shield },
-      { id: 'infinite_dungeon', label: 'Infinite Dungeon', icon: Flame },
-      { id: 'raids', label: 'Raids', icon: Crown },
-    ],
-  },
-  {
-    id: 'world_progression',
-    label: 'World & Progression',
-    items: [
-      { id: 'quests', label: 'Quests & NPCs', icon: ScrollText },
-      { id: 'factions', label: 'Factions', icon: Shield },
-      { id: 'endgame', label: 'Endgame & Meta', icon: Sparkles },
-      { id: 'lore', label: 'Lore Codex', icon: BookOpen },
-    ],
-  },
+const SIDEBAR_GROUPS = NAV_SIDEBAR_GROUPS;
+
+const MOBILE_LIFESKILL_QUICK_RAIL: { id: SidebarRouteId; label: string }[] = [
+  { id: 'gathering', label: 'Gathering' },
+  { id: 'workshop', label: 'Workshop' },
+  { id: 'magic', label: 'Magic' },
+  { id: 'guile_trade', label: 'Guile & Trade' },
+  { id: 'lore_exploration', label: 'Lore & Exploration' },
+  { id: 'science_medicine', label: 'Science & Medicine' },
 ];
+
+const MOBILE_COMBAT_QUICK_RAIL: { id: SidebarRouteId; label: string }[] = [
+  { id: 'combat_training', label: 'Training' },
+  { id: 'hunting_grounds', label: 'Hunting' },
+  { id: 'dungeons', label: 'Dungeons' },
+  { id: 'infinite_dungeon', label: 'Infinite' },
+  { id: 'raids', label: 'Raids' },
+  { id: 'map', label: 'World Map' },
+];
+
+interface NavHistoryEntry {
+  activeTab: PrimaryTab;
+  overflowRoute: OverflowRoute | null;
+  invSubTab: InventorySubTab;
+  preferredSkillCategory: SkillCategory;
+  preferredCombatMode: CombatModeTab;
+  preferredWorkshopSubTab: WorkshopSubTab;
+}
 
 export interface ActiveTaskTrackerInfo {
   headerLabel: string;
@@ -812,6 +757,155 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     return () => window.clearInterval(id);
   }, [isRunning, anyBlockingModalOpen, appendEvents]);
 
+  // Mobile / Android hardware back-button history stack (closes modals/drawers before popping views)
+  const routeHistoryRef = useRef<NavHistoryEntry[]>([]);
+  const lastNavKeyRef = useRef<string>('');
+  const suppressHistoryPushRef = useRef<boolean>(false);
+
+  const currentNavSnapshotRef = useRef<NavHistoryEntry>({
+    activeTab,
+    overflowRoute,
+    invSubTab,
+    preferredSkillCategory,
+    preferredCombatMode,
+    preferredWorkshopSubTab,
+  });
+
+  useEffect(() => {
+    const nextEntry: NavHistoryEntry = {
+      activeTab,
+      overflowRoute,
+      invSubTab,
+      preferredSkillCategory,
+      preferredCombatMode,
+      preferredWorkshopSubTab,
+    };
+    const nextKey = `${activeTab}|${overflowRoute ?? ''}|${invSubTab}|${preferredSkillCategory}|${preferredCombatMode}|${preferredWorkshopSubTab}`;
+    if (lastNavKeyRef.current && lastNavKeyRef.current !== nextKey && !suppressHistoryPushRef.current) {
+      routeHistoryRef.current = [...routeHistoryRef.current, currentNavSnapshotRef.current].slice(-30);
+      if (typeof window !== 'undefined' && window.history?.pushState) {
+        try {
+          window.history.pushState({ runewildBack: true }, '');
+        } catch {
+          // Ignore in restricted iframe origins
+        }
+      }
+    }
+    suppressHistoryPushRef.current = false;
+    lastNavKeyRef.current = nextKey;
+    currentNavSnapshotRef.current = nextEntry;
+  }, [
+    activeTab,
+    overflowRoute,
+    invSubTab,
+    preferredSkillCategory,
+    preferredCombatMode,
+    preferredWorkshopSubTab,
+  ]);
+
+  const handleBackNavigation = useCallback(() => {
+    const action = resolveBackAction({
+      overflowSheetOpen,
+      mobileDockOpen,
+      hasActiveDialogue: Boolean(saveStateRef.current.activeDialogue),
+      showCreateModal,
+      showCharSwitcher,
+      hasDeleteTargetChar: deleteTargetChar !== null,
+      hasOfflineSummary: offlineSummary !== null,
+      onboardingReplayOpen,
+      showOverflowModal,
+      historyDepth: routeHistoryRef.current.length,
+    });
+
+    switch (action) {
+      case 'close_drawer':
+        setOverflowSheetOpen(false);
+        return true;
+      case 'close_mobile_dock':
+        setMobileDockOpen(false);
+        return true;
+      case 'close_dialogue':
+        sendIntent({ type: 'CLOSE_DIALOGUE' });
+        return true;
+      case 'close_create_modal':
+        setShowCreateModal(false);
+        return true;
+      case 'close_char_switcher':
+        setShowCharSwitcher(false);
+        return true;
+      case 'close_delete_modal':
+        setDeleteTargetChar(null);
+        return true;
+      case 'close_offline_summary':
+        setOfflineSummary(null);
+        return true;
+      case 'close_onboarding':
+        setOnboardingReplayOpen(false);
+        return true;
+      case 'close_overflow_modal':
+        sendIntent({ type: 'DISMISS_OVERFLOW_MODAL' });
+        return true;
+      case 'pop_route': {
+        const prev = routeHistoryRef.current.pop();
+        if (!prev) return false;
+        suppressHistoryPushRef.current = true;
+        setOverflowRoute(prev.overflowRoute);
+        setActiveTab(prev.activeTab);
+        setInvSubTab(prev.invSubTab);
+        setPreferredSkillCategory(prev.preferredSkillCategory);
+        setPreferredCombatMode(prev.preferredCombatMode);
+        setPreferredWorkshopSubTab(prev.preferredWorkshopSubTab);
+        return true;
+      }
+      case 'exit_or_noop':
+        return false;
+    }
+  }, [
+    overflowSheetOpen,
+    mobileDockOpen,
+    showCreateModal,
+    showCharSwitcher,
+    deleteTargetChar,
+    offlineSummary,
+    onboardingReplayOpen,
+    showOverflowModal,
+    sendIntent,
+  ]);
+
+  // Browser history popstate + optional Capacitor Android hardware Back button wiring
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      handleBackNavigation();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    const capApp = getCapacitorAppPlugin();
+    let capHandle: { remove: () => Promise<void> | void } | null = null;
+    if (capApp?.addListener) {
+      const maybePromise = capApp.addListener('backButton', () => {
+        const handled = handleBackNavigation();
+        if (!handled && capApp.exitApp) {
+          void capApp.exitApp();
+        }
+      });
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
+        void (maybePromise as Promise<{ remove: () => Promise<void> | void }>).then((h) => {
+          capHandle = h;
+        });
+      } else if (maybePromise && typeof (maybePromise as { remove?: () => void }).remove === 'function') {
+        capHandle = maybePromise as { remove: () => void };
+      }
+    }
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (capHandle) {
+        void capHandle.remove();
+      }
+    };
+  }, [handleBackNavigation]);
+
   // PC Keyboard Shortcuts (Esc closes overlays, 1-4 triggers combat abilities, Space toggles pause)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -830,6 +924,8 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
       if (e.key === 'Escape') {
         if (overflowSheetOpen) {
           setOverflowSheetOpen(false);
+        } else if (mobileDockOpen) {
+          setMobileDockOpen(false);
         } else if (saveStateRef.current.activeDialogue) {
           sendIntent({ type: 'CLOSE_DIALOGUE' });
         } else if (showCreateModal) {
@@ -867,6 +963,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     overflowSheetOpen,
+    mobileDockOpen,
     showCreateModal,
     showCharSwitcher,
     deleteTargetChar,
@@ -1188,6 +1285,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
   const selectSidebarRoute = (routeId: SidebarRouteId) => {
     soundEngine.playSfx('ui_tap', settings);
+    setMobileDockOpen(false);
     switch (routeId) {
       case 'character':
         setOverflowRoute(null);
@@ -1219,36 +1317,44 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return;
       case 'gathering':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredSkillCategory('gathering');
         setActiveTab('skills');
         return;
       case 'workshop':
         setOverflowRoute(null);
+        setPreferredStationId(undefined);
+        setPreferredWorkshopSkillId(undefined);
         setPreferredWorkshopSubTab('craft');
         setActiveTab('workshop');
         return;
       case 'magic':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredSkillCategory('magic');
         setActiveTab('skills');
         return;
       case 'guile_trade':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredSkillCategory('rogue');
         setActiveTab('skills');
         return;
       case 'lore_exploration':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredSkillCategory('social');
         setActiveTab('skills');
         return;
       case 'science_medicine':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredSkillCategory('support');
         setActiveTab('skills');
         return;
       case 'combat_training':
         setOverflowRoute(null);
+        setPreferredSkillId(undefined);
         setPreferredCombatMode('training');
         setActiveTab('combat');
         return;
@@ -1330,6 +1436,34 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     }
   };
 
+  const activeSidebarRoute: SidebarRouteId | null = (() => {
+    if (overflowRoute !== null) {
+      return overflowRoute === 'settings' ? null : overflowRoute;
+    }
+    if (activeTab === 'character') return 'character';
+    if (activeTab === 'workshop') return 'workshop';
+    if (activeTab === 'inventory') {
+      if (invSubTab === 'bank') return 'bank';
+      if (invSubTab === 'shop') return 'shop';
+      return 'inventory';
+    }
+    if (activeTab === 'skills') {
+      if (preferredSkillCategory === 'magic') return 'magic';
+      if (preferredSkillCategory === 'rogue') return 'guile_trade';
+      if (preferredSkillCategory === 'social') return 'lore_exploration';
+      if (preferredSkillCategory === 'support') return 'science_medicine';
+      return 'gathering';
+    }
+    if (activeTab === 'combat') {
+      if (preferredCombatMode === 'training') return 'combat_training';
+      if (preferredCombatMode === 'dungeons') return 'dungeons';
+      if (preferredCombatMode === 'infinite') return 'infinite_dungeon';
+      if (preferredCombatMode === 'raids') return 'raids';
+      return 'hunting_grounds';
+    }
+    return null;
+  })();
+
   const activeParty = saveState.account.partyState;
   const activeTaskProgressPct = useMemo(() => {
     if (activeChar.activeTask.kind === 'skill' && activeChar.activeTask.targetId) {
@@ -1377,7 +1511,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
       <div
         id="runewild-app-shell"
-        className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row"
+        className="min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row"
       >
         {/* Widescreen Desktop Navigation Sidebar (>= 1024px) */}
         <aside
@@ -1678,18 +1812,18 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
         {/* Right Column (Mobile Sticky Top Bar + Scrollable Viewport + Mobile Bottom Nav) */}
         <div className="flex-1 flex flex-col min-w-0">
-          {/* Compact Sticky Top Bar (Portrait / Tablet; hidden on widescreen desktop where sidebar leads) */}
-          <header className="lg:hidden sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 backdrop-blur-md pt-safe">
-            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
+          {/* Compact Sticky Top Bar (Portrait / Tablet; zero-overlap on 360-430px with 44px+ tap targets) */}
+          <header className="lg:hidden sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 backdrop-blur-md pt-safe px-safe">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <AssetCrest
                   imageKey={classDef?.imageKey ?? 'race_valeri'}
                   alt="Runewild"
-                  sizeClass="w-9 h-9"
+                  sizeClass="w-8 h-8 sm:w-9 sm:h-9 shrink-0"
                 />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-display text-sm sm:text-base font-bold tracking-wide text-[var(--accent-gold)] shrink-0">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display text-sm sm:text-base font-bold tracking-wide text-[var(--accent-gold)] truncate">
                       {contentRegistry.strings.t('ui.brand.title')}
                     </span>
                     <span className="text-xs text-[var(--text-secondary)] truncate hidden sm:inline">
@@ -1698,29 +1832,33 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate">
                     <span className="sm:hidden font-semibold text-[var(--text-primary)]">
-                      {activeChar.name} ·{' '}
+                      {activeChar.name}
                     </span>
-                    {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId}{' '}
-                    {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} ·{' '}
-                    {regionDisplayName}
+                    <span className="sm:hidden"> · WT{saveState.account.activeWorldTier}</span>
+                    <span className="hidden sm:inline">
+                      {raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId}{' '}
+                      {classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} ·{' '}
+                      {regionDisplayName}
+                    </span>
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                 <div
+                  data-testid="mobile-header-gold-badge"
                   title={`Carried: ${formatExactNumber(activeChar.carriedGold)}g · Bank: ${formatExactNumber(saveState.account.currencies.gold ?? 0)}g`}
-                  className="flex items-center gap-1 text-xs font-mono-num font-bold text-[var(--accent-gold)] px-1.5"
+                  className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs font-mono-num font-bold text-[var(--accent-gold)] max-w-[78px] sm:max-w-none shrink-0"
                 >
-                  <Coins className="h-3.5 w-3.5 shrink-0" />
-                  <span>{formatCompactNumber(totalGold)}g</span>
+                  <Coins className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
+                  <span className="truncate">{formatCompactNumber(totalGold)}g</span>
                 </div>
 
                 <button
                   type="button"
                   aria-label="Toggle Alerts Feed"
                   onClick={() => setMobileDockOpen((v) => !v)}
-                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] relative"
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] relative shrink-0"
                 >
                   <Bell className="h-4 w-4" />
                   {notifications.length > 0 && (
@@ -1734,7 +1872,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                   type="button"
                   aria-label="Quick Character Switcher"
                   onClick={() => setShowCharSwitcher(true)}
-                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="hidden sm:flex min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
                 >
                   <Users className="h-4 w-4" />
                 </button>
@@ -1743,7 +1881,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                   type="button"
                   aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
                   onClick={handleToggleTheme}
-                  className="min-h-[42px] min-w-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  className="hidden sm:flex min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
                 >
                   {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                 </button>
@@ -1752,7 +1890,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                   type="button"
                   aria-label="Open Settings"
                   onClick={() => selectOverflowRoute('settings')}
-                  className={`min-h-[42px] min-w-[42px] rounded-xl border flex items-center justify-center ${
+                  className={`hidden sm:flex min-h-[44px] min-w-[44px] rounded-xl border items-center justify-center shrink-0 ${
                     overflowRoute === 'settings'
                       ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
                       : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
@@ -1763,18 +1901,17 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
                 <button
                   type="button"
-                  aria-label="Open More menu"
+                  data-testid="mobile-menu-drawer-btn"
+                  aria-label="Open Navigation Menu"
                   onClick={() => setOverflowSheetOpen(true)}
-                  className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
-                    overflowRoute !== null && overflowRoute !== 'settings'
+                  className={`min-h-[44px] min-w-[44px] sm:px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 ${
+                    overflowSheetOpen || (overflowRoute !== null && overflowRoute !== 'settings')
                       ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
                       : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                   }`}
                 >
-                  <Menu className="h-4 w-4" />
-                  <span className="hidden sm:inline">
-                    {contentRegistry.strings.t('ui.nav.more')}
-                  </span>
+                  <Menu className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">Menu</span>
                 </button>
               </div>
             </div>
@@ -1786,7 +1923,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                   <button
                     type="button"
                     onClick={() => setNotifications([])}
-                    className="text-[var(--accent-gold)]"
+                    className="min-h-[36px] px-2 text-[var(--accent-gold)] font-semibold"
                   >
                     Clear
                   </button>
@@ -1794,7 +1931,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 {notifications.length === 0 ? (
                   <div className="text-xs text-[var(--text-secondary)]">No recent alerts.</div>
                 ) : (
-                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                  <div className="space-y-1 max-h-32 overflow-y-auto overscroll-contain">
                     {notifications.slice(0, 6).map((item) => (
                       <div key={item.id} className="text-[11px] text-[var(--text-primary)]">
                         • {item.text}
@@ -1804,10 +1941,45 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 )}
               </div>
             )}
+
+            {/* Sticky Horizontally Scrollable Quick-Switch Rail on Mobile (Skills & Combat sibling views) */}
+            {overflowRoute === null && (activeTab === 'skills' || activeTab === 'combat') && (
+              <div
+                data-testid={
+                  activeTab === 'skills'
+                    ? 'mobile-quick-switch-rail-skills'
+                    : 'mobile-quick-switch-rail-combat'
+                }
+                aria-label={activeTab === 'skills' ? 'Skill Categories' : 'Combat Modes'}
+                className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto scrollbar-none"
+              >
+                {(activeTab === 'skills' ? MOBILE_LIFESKILL_QUICK_RAIL : MOBILE_COMBAT_QUICK_RAIL).map(
+                  (railItem) => {
+                    const isRailActive = isSidebarRouteActive(railItem.id);
+                    return (
+                      <button
+                        key={railItem.id}
+                        type="button"
+                        data-testid={`mobile-rail-${railItem.id}`}
+                        aria-current={isRailActive ? 'page' : undefined}
+                        onClick={() => selectSidebarRoute(railItem.id)}
+                        className={`min-h-[44px] px-3.5 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                          isRailActive
+                            ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {railItem.label}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            )}
           </header>
 
           {/* Main Scrollable Viewport */}
-          <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 pt-3 pb-28 lg:pb-10 space-y-4">
+          <main className="flex-1 max-w-6xl w-full min-w-0 mx-auto px-3 sm:px-6 pt-3 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-10 space-y-4">
             {/* Active Seasonal / Holiday World Event Banner */}
             {(saveState.account.eventState?.activeEventIds?.length ?? 0) > 0 && (
               <button
@@ -1840,10 +2012,10 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                 return (
                   <div
                     data-testid="mobile-active-task-strip"
-                    className="lg:hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    className="lg:hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex items-center justify-between gap-2 text-xs min-w-0"
                   >
-                    <div className="min-w-0">
-                      <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent-gold)] mr-1.5">
+                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--accent-gold)] shrink-0">
                         {tracker.mobileTag}
                       </span>
                       <span className="font-semibold truncate">{tracker.detailText}</span>
@@ -1852,7 +2024,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
                       <button
                         type="button"
                         onClick={() => sendIntent(tracker.cancelIntent!)}
-                        className="min-h-[30px] px-2.5 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[11px] font-bold shrink-0"
+                        className="min-h-[44px] min-w-[44px] px-3 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 text-xs font-bold shrink-0"
                       >
                         {tracker.mobileCancelLabel}
                       </button>
@@ -2054,12 +2226,26 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
           </nav>
         </div>
 
-        {/* Overflow Bottom Sheet (Mobile/Tablet) */}
+        {/* Full 4-Group Mobile Navigation Drawer (Parity with Desktop Sidebar) */}
         <OverflowSheetModal
           open={overflowSheetOpen}
           activeRoute={overflowRoute}
+          activeSidebarRoute={activeSidebarRoute}
           onSelect={selectOverflowRoute}
+          onSelectSidebarRoute={selectSidebarRoute}
           onClose={() => setOverflowSheetOpen(false)}
+          onOpenCharSwitcher={() => setShowCharSwitcher(true)}
+          onToggleTheme={handleToggleTheme}
+          isDark={isDark}
+          unreadCodexCount={unreadCodexCount}
+          characterSummary={{
+            name: activeChar.name,
+            subtitle: `${raceDef ? contentRegistry.strings.t(raceDef.nameKey) : activeChar.raceId} ${classDef ? contentRegistry.strings.t(classDef.nameKey) : activeChar.classId} · ${regionDisplayName}`,
+            totalChars: Object.keys(saveState.characters).length,
+            hpText: `HP ${activeChar.hp}/${activeChar.maxHp}`,
+            wtText: `WT${saveState.account.activeWorldTier}`,
+            goldText: `${formatCompactNumber(totalGold)}g`,
+          }}
         />
 
         {/* Light 5-Step Onboarding Tour Modal (skippable, replayable from Settings) */}

@@ -32,19 +32,19 @@ jobs:
       - name: Run TypeScript & Content Linter
         run: npm run lint
 
-      - name: Verify Strict 1.1.0 Version Parity & Combat Lifeskill-Stat Ban
+      - name: Verify Strict 1.1.1 Version Parity & Combat Lifeskill-Stat Ban
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($pkgVer -ne "1.1.0") {
-            throw "package.json version must be 1.1.0, got '$pkgVer'"
+          if ($pkgVer -ne "1.1.1") {
+            throw "package.json version must be 1.1.1, got '$pkgVer'"
           }
           $manifestVer = (Get-Content src/content/id-manifest.lock.json -Raw | ConvertFrom-Json).contentVersion
-          if ($manifestVer -ne "1.1.0") {
-            throw "id-manifest.lock.json contentVersion must be 1.1.0, got '$manifestVer'"
+          if ($manifestVer -ne "1.1.1") {
+            throw "id-manifest.lock.json contentVersion must be 1.1.1, got '$manifestVer'"
           }
-          Write-Host "Strict 1.1.0 parity confirmed (package.json + id-manifest.lock.json)."
+          Write-Host "Strict 1.1.1 parity confirmed (package.json + id-manifest.lock.json)."
 
       - name: Run Full Test Suite
         run: npx vitest run --maxWorkers=2

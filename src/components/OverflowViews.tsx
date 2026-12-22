@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  Backpack,
   BarChart3,
   Bell,
   BookOpen,
@@ -9,10 +10,15 @@ import {
   ChevronUp,
   Coins,
   Compass,
+  Crown,
   Download,
+  Dumbbell,
   Eye,
   Flame,
+  FlaskConical,
+  Hammer,
   HelpCircle,
+  Landmark,
   Map as MapIcon,
   Moon,
   Pause,
@@ -22,11 +28,14 @@ import {
   Settings as SettingsIcon,
   Shield,
   Sparkles,
+  Store,
   Sun,
   Swords,
   Terminal,
+  Trees,
   Trophy,
   Upload,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -70,97 +79,306 @@ export type OverflowRoute =
   | 'stats'
   | 'settings';
 
+export type SidebarRouteId =
+  | 'character'
+  | 'party'
+  | 'inventory'
+  | 'bank'
+  | 'shop'
+  | 'stats'
+  | 'achievements'
+  | 'gathering'
+  | 'workshop'
+  | 'magic'
+  | 'guile_trade'
+  | 'lore_exploration'
+  | 'science_medicine'
+  | 'combat_training'
+  | 'map'
+  | 'hunting_grounds'
+  | 'dungeons'
+  | 'infinite_dungeon'
+  | 'raids'
+  | 'quests'
+  | 'factions'
+  | 'endgame'
+  | 'lore';
+
+export interface NavSidebarGroup {
+  id: string;
+  label: string;
+  items: { id: SidebarRouteId; label: string; icon: typeof Sparkles }[];
+}
+
+export const NAV_SIDEBAR_GROUPS: NavSidebarGroup[] = [
+  {
+    id: 'character',
+    label: 'Character',
+    items: [
+      { id: 'character', label: 'Character', icon: User },
+      { id: 'party', label: 'Party', icon: Users },
+      { id: 'inventory', label: 'Inventory', icon: Backpack },
+      { id: 'bank', label: 'Bank', icon: Landmark },
+      { id: 'shop', label: 'Shop', icon: Store },
+      { id: 'stats', label: 'Statistics', icon: BarChart3 },
+      { id: 'achievements', label: 'Achievements', icon: Trophy },
+    ],
+  },
+  {
+    id: 'lifeskills',
+    label: 'Lifeskills',
+    items: [
+      { id: 'gathering', label: 'Gathering', icon: Trees },
+      { id: 'workshop', label: 'Workshop', icon: Hammer },
+      { id: 'magic', label: 'Magic', icon: Sparkles },
+      { id: 'guile_trade', label: 'Guile & Trade', icon: Coins },
+      { id: 'lore_exploration', label: 'Lore & Exploration', icon: Compass },
+      { id: 'science_medicine', label: 'Science & Medicine', icon: FlaskConical },
+    ],
+  },
+  {
+    id: 'combat',
+    label: 'Combat',
+    items: [
+      { id: 'combat_training', label: 'Combat Training', icon: Dumbbell },
+      { id: 'map', label: 'World Map', icon: Compass },
+      { id: 'hunting_grounds', label: 'Hunting Grounds', icon: Swords },
+      { id: 'dungeons', label: 'Dungeons', icon: Shield },
+      { id: 'infinite_dungeon', label: 'Infinite Dungeon', icon: Flame },
+      { id: 'raids', label: 'Raids', icon: Crown },
+    ],
+  },
+  {
+    id: 'world_progression',
+    label: 'World & Progression',
+    items: [
+      { id: 'quests', label: 'Quests & NPCs', icon: ScrollText },
+      { id: 'factions', label: 'Factions', icon: Shield },
+      { id: 'endgame', label: 'Endgame & Meta', icon: Sparkles },
+      { id: 'lore', label: 'Lore Codex', icon: BookOpen },
+    ],
+  },
+];
+
+const OVERFLOW_ROUTE_SET = new Set<string>([
+  'party',
+  'endgame',
+  'quests',
+  'lore',
+  'map',
+  'factions',
+  'achievements',
+  'stats',
+  'settings',
+]);
+
 interface OverflowSheetProps {
   open: boolean;
   activeRoute: OverflowRoute | null;
+  activeSidebarRoute?: SidebarRouteId | null;
   onSelect: (route: OverflowRoute) => void;
+  onSelectSidebarRoute?: (routeId: SidebarRouteId) => void;
   onClose: () => void;
+  onOpenCharSwitcher?: () => void;
+  onToggleTheme?: () => void;
+  isDark?: boolean;
+  unreadCodexCount?: number;
+  characterSummary?: {
+    name: string;
+    subtitle: string;
+    totalChars: number;
+    hpText: string;
+    wtText: string;
+    goldText: string;
+  };
 }
-
-const OVERFLOW_ITEMS: {
-  id: OverflowRoute;
-  label: string;
-  subtitle: string;
-  icon: typeof ScrollText;
-}[] = [
-  { id: 'party', label: 'Party', subtitle: '8-Member Roster & Leader-Follow Assist', icon: Users },
-  { id: 'endgame', label: 'Endgame & Meta', subtitle: '3-Tier Rebirth, WT1–10 & Events', icon: Sparkles },
-  { id: 'quests', label: 'Quests & NPCs', subtitle: '210+ Story, Side & Daily Quests', icon: ScrollText },
-  { id: 'lore', label: 'Lore Codex', subtitle: 'Kaeldrin & The Runewild', icon: BookOpen },
-  { id: 'map', label: 'World Map', subtitle: 'Atlas & Infinite Frontier', icon: MapIcon },
-  { id: 'factions', label: 'Factions', subtitle: 'Standings & Quartermasters', icon: Shield },
-  { id: 'achievements', label: 'Achievements', subtitle: '72 MMO-Scale Milestones', icon: Trophy },
-  { id: 'stats', label: 'Statistics', subtitle: 'Account & hero records', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', subtitle: 'Theme, saves & tools', icon: SettingsIcon },
-];
 
 export function OverflowSheetModal({
   open,
   activeRoute,
+  activeSidebarRoute,
   onSelect,
+  onSelectSidebarRoute,
   onClose,
+  onOpenCharSwitcher,
+  onToggleTheme,
+  isDark,
+  unreadCodexCount = 0,
+  characterSummary,
 }: OverflowSheetProps) {
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
   if (!open) return null;
+
+  const handleSelectItem = (routeId: SidebarRouteId) => {
+    if (onSelectSidebarRoute) {
+      onSelectSidebarRoute(routeId);
+    } else if (OVERFLOW_ROUTE_SET.has(routeId)) {
+      onSelect(routeId as OverflowRoute);
+    }
+    onClose();
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      data-testid="mobile-nav-drawer"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end"
       role="dialog"
       aria-modal="true"
-      aria-label="More Game Menus"
+      aria-label="Game Navigation Menu"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border-t sm:border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden pb-safe"
+        className="w-full max-w-xs sm:max-w-sm h-full border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl flex flex-col pt-safe pb-safe"
       >
-        <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
-          <div>
-            <h2 className="font-display text-base font-bold">More</h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Explore quests, world codex, regions, factions, and preferences
+        {/* Drawer Header */}
+        <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-bold tracking-wide text-[var(--accent-gold)] truncate">
+              Runewild
+            </h2>
+            <p className="text-[11px] text-[var(--text-secondary)] truncate">
+              {characterSummary ? characterSummary.name : 'All game views & quick controls'}
             </p>
           </div>
           <button
             type="button"
             aria-label="Close menu"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center"
+            className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-center shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="p-4 grid grid-cols-2 gap-2.5">
-          {OVERFLOW_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isSelected = activeRoute === item.id;
-            return (
+        {/* Mobile Quick Utility Row (Character Switch, Theme, Settings) */}
+        <div className="px-4 py-3 border-b border-[var(--border-hairline)] space-y-2.5 shrink-0">
+          {characterSummary && (
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs space-y-1">
+              <div className="text-[var(--text-secondary)] truncate">
+                {characterSummary.subtitle}
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono-num text-[11px]">
+                <span className="text-emerald-400 font-semibold truncate">
+                  {characterSummary.hpText}
+                </span>
+                <span className="text-[var(--text-secondary)] shrink-0">
+                  {characterSummary.wtText}
+                </span>
+                <span className="text-[var(--accent-gold)] font-bold shrink-0">
+                  {characterSummary.goldText}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2">
+            {onOpenCharSwitcher && (
               <button
-                key={item.id}
                 type="button"
-                data-testid={`mobile-overflow-route-${item.id}`}
+                data-testid="mobile-drawer-char-switcher-btn"
                 onClick={() => {
-                  onSelect(item.id);
                   onClose();
+                  onOpenCharSwitcher();
                 }}
-                className={`min-h-[72px] rounded-2xl border p-3.5 text-left transition-colors flex items-start gap-3 ${
-                  isSelected
-                    ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/12'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/55'
-                }`}
+                className="min-h-[44px] px-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 hover:border-[var(--accent-gold)]/55"
               >
-                <Icon className="h-5 w-5 text-[var(--accent-gold)] shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="font-display text-sm font-bold truncate">{item.label}</div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {item.subtitle}
-                  </div>
-                </div>
+                <Users className="h-4 w-4 text-[var(--accent-gold)]" />
+                <span className="truncate">
+                  Hero{characterSummary ? ` (${characterSummary.totalChars})` : ''}
+                </span>
               </button>
-            );
-          })}
+            )}
+            {onToggleTheme && (
+              <button
+                type="button"
+                data-testid="mobile-drawer-theme-btn"
+                onClick={onToggleTheme}
+                className="min-h-[44px] px-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 hover:border-[var(--accent-gold)]/55"
+              >
+                {isDark ? (
+                  <Sun className="h-4 w-4 text-[var(--accent-gold)]" />
+                ) : (
+                  <Moon className="h-4 w-4 text-[var(--accent-gold)]" />
+                )}
+                <span>{isDark ? 'Light' : 'Dark'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="mobile-overflow-route-settings"
+              aria-current={activeRoute === 'settings' ? 'page' : undefined}
+              onClick={() => {
+                onSelect('settings');
+                onClose();
+              }}
+              className={`min-h-[44px] px-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 ${
+                activeRoute === 'settings'
+                  ? 'border-[var(--accent-gold)] bg-[var(--accent-gold)]/15 text-[var(--accent-gold)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/55'
+              }`}
+            >
+              <SettingsIcon className="h-4 w-4 text-[var(--accent-gold)]" />
+              <span>Settings</span>
+            </button>
+          </div>
         </div>
+
+        {/* Full 4-Group Navigation Parity With Desktop Sidebar */}
+        <nav
+          aria-label="Mobile Navigation Groups"
+          className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-4"
+        >
+          {NAV_SIDEBAR_GROUPS.map((group) => (
+            <div
+              key={group.id}
+              data-testid={`mobile-drawer-group-${group.id}`}
+              className="space-y-1"
+            >
+              <div className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-bold text-[var(--text-secondary)]">
+                {group.label}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isSelected = activeSidebarRoute
+                  ? activeSidebarRoute === item.id
+                  : activeRoute === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`mobile-overflow-route-${item.id}`}
+                    aria-current={isSelected ? 'page' : undefined}
+                    onClick={() => handleSelectItem(item.id)}
+                    className={`w-full min-h-[44px] px-3 rounded-xl text-sm font-semibold flex items-center justify-between gap-2 transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--accent-gold)]/15 border border-[var(--accent-gold)]/55 text-[var(--accent-gold)]'
+                        : 'border border-transparent text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.id === 'lore' && unreadCodexCount > 0 && (
+                      <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] shrink-0">
+                        {unreadCodexCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
       </div>
     </div>
   );

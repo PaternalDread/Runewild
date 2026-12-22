@@ -255,7 +255,7 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         onPatchSettings: () => {},
       })
     );
-    expect(updatesHtml).toContain('v1.1.0');
+    expect(updatesHtml).toContain('v1.1.1');
     expect(updatesHtml).toContain('Web / PWA');
     expect(updatesHtml).toContain('https://github.com/paternaldread/runewild/releases');
     expect(updatesHtml).toContain('Check for Updates');
@@ -269,15 +269,15 @@ describe('v0.7.0-final UI — Codex Duplicate Key Regression, 13-Slot Equipment 
         readSlot: () => null,
         writeSlot: () => true,
         deleteSlot: () => true,
-        getAppVersion: async () => '1.1.0',
+        getAppVersion: async () => '1.1.1',
         getUpdateStatus: async () => ({
           state: 'idle',
-          currentVersion: '1.1.0',
+          currentVersion: '1.1.1',
           message: 'Ready',
         }),
         checkForUpdates: async () => ({
           state: 'up_to_date',
-          currentVersion: '1.1.0',
+          currentVersion: '1.1.1',
           message: 'Up to date',
         }),
         installUpdate: async () => true,

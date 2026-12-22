@@ -1,0 +1,177 @@
+# Builds Runewild Android APKs via Capacitor (com.runewild.app, webDir: dist).
+# - Always produces a Debug APK artifact (app-debug.apk).
+# - Builds a Signed Release APK (app-release.apk) when all 4 ANDROID_KEYSTORE_* / ANDROID_KEY_*
+#   repository secrets are configured.
+name: Build Runewild Android (Capacitor APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup Java (JDK 21 for Capacitor Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run TypeScript & Content Linter
+        run: npm run lint
+
+      - name: Verify Strict 1.1.1 Parity & Capacitor Config
+        id: version
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const manifest = JSON.parse(fs.readFileSync('src/content/id-manifest.lock.json', 'utf8'));
+            const cap = fs.readFileSync('capacitor.config.ts', 'utf8');
+            if (pkg.version !== '1.1.1') throw new Error('package.json version must be 1.1.1, got ' + pkg.version);
+            if (manifest.contentVersion !== '1.1.1') throw new Error('id-manifest.lock.json contentVersion must be 1.1.1, got ' + manifest.contentVersion);
+            if (!cap.includes(\"appId: 'com.runewild.app'\")) throw new Error('capacitor.config.ts missing appId com.runewild.app');
+            if (!cap.includes(\"appName: 'Runewild'\")) throw new Error('capacitor.config.ts missing appName Runewild');
+            if (!cap.includes(\"webDir: 'dist'\")) throw new Error('capacitor.config.ts missing webDir dist');
+            const [maj, min, pat] = pkg.version.split('.').map(Number);
+            const versionCode = maj * 10000 + min * 100 + pat;
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version_name=' + pkg.version + '\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version_code=' + versionCode + '\n');
+            console.log('Verified parity:', pkg.version, '-> versionCode', versionCode);
+          "
+
+      - name: Install Capacitor Android Dependencies (if missing)
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const all = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+            const missingRuntime = ['@capacitor/core', '@capacitor/app'].filter((p) => !all[p]);
+            const missingDev = ['@capacitor/cli', '@capacitor/android'].filter((p) => !all[p]);
+            fs.writeFileSync('/tmp/cap_runtime.txt', missingRuntime.join(' '));
+            fs.writeFileSync('/tmp/cap_dev.txt', missingDev.join(' '));
+          "
+          RUNTIME_PKGS="$(cat /tmp/cap_runtime.txt)"
+          DEV_PKGS="$(cat /tmp/cap_dev.txt)"
+          if [ -n "$RUNTIME_PKGS" ]; then
+            npm install --no-save --legacy-peer-deps $RUNTIME_PKGS
+          fi
+          if [ -n "$DEV_PKGS" ]; then
+            npm install --no-save --legacy-peer-deps -D $DEV_PKGS
+          fi
+
+      - name: Build Web Bundle for Capacitor (relative paths)
+        env:
+          BUILD_TARGET: desktop
+        run: npm run build
+
+      - name: Bootstrap Android Project (if absent) & Sync
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Set & Verify Android versionName / versionCode Parity (1.1.1 / 10101)
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const gradlePath = 'android/app/build.gradle';
+            if (!fs.existsSync(gradlePath)) {
+              throw new Error('Missing ' + gradlePath);
+            }
+            let src = fs.readFileSync(gradlePath, 'utf8');
+            const vName = process.env.VERSION_NAME;
+            const vCode = process.env.VERSION_CODE;
+            if (!/versionCode\s+\d+/.test(src)) throw new Error('versionCode not found in ' + gradlePath);
+            if (!/versionName\s+\"[^\"]+\"/.test(src)) throw new Error('versionName not found in ' + gradlePath);
+            src = src.replace(/versionCode\s+\d+/, 'versionCode ' + vCode);
+            src = src.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"' + vName + '\"');
+            fs.writeFileSync(gradlePath, src);
+            const verified = fs.readFileSync(gradlePath, 'utf8');
+            if (!verified.includes('versionCode ' + vCode) || !verified.includes('versionName \"' + vName + '\"')) {
+              throw new Error('Failed to verify Android versionName/versionCode parity');
+            }
+            console.log('Verified android/app/build.gradle -> versionName', vName, 'versionCode', vCode);
+          "
+
+      - name: Build Debug APK (assembleDebug)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: Runewild-Android-Debug-APK-v${{ steps.version.outputs.version_name }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Check Signed Release Keystore Configuration
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "All 4 Android signing secrets detected; signed release APK will be built."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Android signing secrets not fully configured; skipping signed release APK (debug APK artifact still uploaded)."
+          fi
+
+      - name: Decode Release Keystore & Build Signed Release APK (assembleRelease)
+        if: steps.signing.outputs.configured == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/runewild-release.jks"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="${RUNNER_TEMP}/runewild-release.jks" \
+            -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
+            -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
+            -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}"
+
+      - name: Remove Temporary Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/runewild-release.jks"
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.signing.outputs.configured == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: Runewild-Android-Release-APK-v${{ steps.version.outputs.version_name }}
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
