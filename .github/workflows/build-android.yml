@@ -26,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup Java (JDK 21 for Capacitor Android)
         uses: actions/setup-java@v4
@@ -71,7 +71,13 @@ jobs:
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
             const declared = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-            const required = ['@capacitor/core', '@capacitor/app', '@capacitor/cli', '@capacitor/android'];
+            const pinned = {
+              '@capacitor/core': '9.2.0',
+              '@capacitor/app': '9.0.3',
+              '@capacitor/cli': '9.2.0',
+              '@capacitor/android': '9.2.0',
+            };
+            const required = Object.keys(pinned);
             const missing = required.filter((name) => {
               const hasManifest = fs.existsSync('node_modules/' + name + '/package.json');
               return !declared[name] || !hasManifest;
@@ -79,15 +85,17 @@ jobs:
             if (missing.length === 0) {
               process.stdout.write('');
             } else {
-              // Install all 4 together when any --no-save package is missing so npm never prunes previously installed Capacitor packages.
-              const coreSpec = declared['@capacitor/core'];
-              const majorMatch = typeof coreSpec === 'string' ? coreSpec.match(/(\d+)/) : null;
-              const tag = majorMatch ? '@' + majorMatch[1] : '';
-              process.stdout.write(required.map((name) => declared[name] ? '' : name + tag).filter(Boolean).join(' '));
+              // Install all missing pinned Capacitor 9.x packages in a single command so npm never prunes --no-save installs or drifts across majors.
+              process.stdout.write(
+                required
+                  .map((name) => (declared[name] ? '' : name + '@' + pinned[name]))
+                  .filter(Boolean)
+                  .join(' ')
+              );
             }
           ")"
           if [ -n "$PKGS_TO_INSTALL" ]; then
-            echo "Installing Capacitor packages in a single command: $PKGS_TO_INSTALL"
+            echo "Installing pinned Capacitor packages in a single command: $PKGS_TO_INSTALL"
             npm install --no-save --legacy-peer-deps $PKGS_TO_INSTALL
           else
             echo "All Capacitor packages already declared and present in node_modules."
@@ -117,6 +125,14 @@ jobs:
                     versions[name]
                 );
               }
+            }
+            if (
+              versions['@capacitor/cli'] !== versions['@capacitor/core'] ||
+              versions['@capacitor/android'] !== versions['@capacitor/core']
+            ) {
+              throw new Error(
+                'Capacitor core/cli/android exact version mismatch: ' + JSON.stringify(versions)
+              );
             }
             if (!fs.existsSync('node_modules/.bin/cap')) {
               throw new Error('Missing Capacitor CLI binary at node_modules/.bin/cap');
