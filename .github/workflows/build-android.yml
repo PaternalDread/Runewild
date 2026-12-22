@@ -60,37 +60,83 @@ jobs:
             console.log('Verified parity:', pkg.version, '-> versionCode', versionCode);
           "
 
-      - name: Install Capacitor Android Dependencies (if missing)
-        run: |
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            const all = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-            const missingRuntime = ['@capacitor/core', '@capacitor/app'].filter((p) => !all[p]);
-            const missingDev = ['@capacitor/cli', '@capacitor/android'].filter((p) => !all[p]);
-            fs.writeFileSync('/tmp/cap_runtime.txt', missingRuntime.join(' '));
-            fs.writeFileSync('/tmp/cap_dev.txt', missingDev.join(' '));
-          "
-          RUNTIME_PKGS="$(cat /tmp/cap_runtime.txt)"
-          DEV_PKGS="$(cat /tmp/cap_dev.txt)"
-          if [ -n "$RUNTIME_PKGS" ]; then
-            npm install --no-save --legacy-peer-deps $RUNTIME_PKGS
-          fi
-          if [ -n "$DEV_PKGS" ]; then
-            npm install --no-save --legacy-peer-deps -D $DEV_PKGS
-          fi
-
       - name: Build Web Bundle for Capacitor (relative paths)
         env:
           BUILD_TARGET: desktop
         run: npm run build
 
+      - name: Install & Verify Capacitor Android Dependencies
+        run: |
+          PKGS_TO_INSTALL="$(node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const declared = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+            const required = ['@capacitor/core', '@capacitor/app', '@capacitor/cli', '@capacitor/android'];
+            const missing = required.filter((name) => {
+              const hasManifest = fs.existsSync('node_modules/' + name + '/package.json');
+              return !declared[name] || !hasManifest;
+            });
+            if (missing.length === 0) {
+              process.stdout.write('');
+            } else {
+              // Install all 4 together when any --no-save package is missing so npm never prunes previously installed Capacitor packages.
+              const coreSpec = declared['@capacitor/core'];
+              const majorMatch = typeof coreSpec === 'string' ? coreSpec.match(/(\d+)/) : null;
+              const tag = majorMatch ? '@' + majorMatch[1] : '';
+              process.stdout.write(required.map((name) => declared[name] ? '' : name + tag).filter(Boolean).join(' '));
+            }
+          ")"
+          if [ -n "$PKGS_TO_INSTALL" ]; then
+            echo "Installing Capacitor packages in a single command: $PKGS_TO_INSTALL"
+            npm install --no-save --legacy-peer-deps $PKGS_TO_INSTALL
+          else
+            echo "All Capacitor packages already declared and present in node_modules."
+          fi
+          node -e "
+            const fs = require('fs');
+            const required = ['@capacitor/core', '@capacitor/app', '@capacitor/cli', '@capacitor/android'];
+            const versions = {};
+            for (const name of required) {
+              const p = 'node_modules/' + name + '/package.json';
+              if (!fs.existsSync(p)) {
+                throw new Error('Missing expected Capacitor package manifest: ' + p);
+              }
+              versions[name] = JSON.parse(fs.readFileSync(p, 'utf8')).version;
+            }
+            console.log('Verified Capacitor versions:', versions);
+            const major = (v) => String(v).split('.')[0];
+            const coreMajor = major(versions['@capacitor/core']);
+            for (const name of ['@capacitor/cli', '@capacitor/android', '@capacitor/app']) {
+              if (major(versions[name]) !== coreMajor) {
+                throw new Error(
+                  'Capacitor major version mismatch: @capacitor/core=' +
+                    versions['@capacitor/core'] +
+                    ' vs ' +
+                    name +
+                    '=' +
+                    versions[name]
+                );
+              }
+            }
+            if (!fs.existsSync('node_modules/.bin/cap')) {
+              throw new Error('Missing Capacitor CLI binary at node_modules/.bin/cap');
+            }
+          "
+
       - name: Bootstrap Android Project (if absent) & Sync
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
+          test -f node_modules/@capacitor/core/package.json || {
+            echo "ERROR: node_modules/@capacitor/core/package.json not found before Capacitor sync."
+            exit 1
+          }
+          if [ -d "android" ] && { [ ! -f "android/app/build.gradle" ] || [ ! -f "android/gradlew" ] || [ ! -f "android/settings.gradle" ]; }; then
+            echo "Detected partial/incomplete android/ directory; removing before re-bootstrap."
+            rm -rf android
           fi
-          npx cap sync android
+          if [ ! -d "android" ]; then
+            ./node_modules/.bin/cap add android
+          fi
+          ./node_modules/.bin/cap sync android
 
       - name: Set & Verify Android versionName / versionCode Parity (1.1.1 / 10101)
         env:
