@@ -685,11 +685,11 @@ describe('Runewild v1.1.0 — Part 5 of 6 Verification Suite', () => {
 
   it('8. Workshop, Reforge & Vendor WT lock badge UI, zero catalyst spend on blocked crafts, 0 console errors/warnings, and strict v1.1.0 parity', () => {
     // Version parity strictly 1.1.0
-    expect(pkg.version).toBe('1.3.0');
-    expect(APP_VERSION).toBe('1.3.0');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
-    expect(V100_VERSION).toBe('1.3.0');
-    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.3.0');
+    expect(pkg.version).toBe('1.4.0');
+    expect(APP_VERSION).toBe('1.4.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.4.0');
+    expect(V100_VERSION).toBe('1.4.0');
+    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.4.0');
 
     // Workshop WT5 / WT8 lock badges & zero catalyst consumption
     const state = createInitialSaveState({ seed: 7777 });

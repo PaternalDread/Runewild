@@ -170,7 +170,7 @@ describe('Runewild v1.0.0 — Persistent 8-Member Party, Gathering Aura, Wipe Re
 
   it('3. applies Party Wipe 15% durability penalty and restores paused alts so remaining offline ticks resume alt queues', () => {
     let state = createInitialSaveState({
-      seed: 10300,
+      seed: 10400,
       characterName: 'WipeLeader',
       skipFirstRunModal: true,
     });
@@ -248,7 +248,7 @@ describe('Runewild v1.0.0 — Persistent 8-Member Party, Gathering Aura, Wipe Re
     const mig = migrateSaveState(v092, contentRegistry);
     expect(mig.ok).toBe(true);
     expect(mig.state!.contentVersion).toBe(CURRENT_CONTENT_VERSION);
-    expect(mig.state!.contentVersion).toBe('1.3.0');
+    expect(mig.state!.contentVersion).toBe('1.4.0');
     expect(mig.state!.characters[charId].carriedGold).toBe(4321);
     expect(mig.state!.account.legacyPoints).toBe(77);
     expect(mig.state!.account.heirloomVault).toBeDefined();

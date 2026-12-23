@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AssetCrest } from './AssetCrest';
+import { RarityMarker } from '../utils/rarityMarkers';
 import {
   AffixAndHeirloomPanel,
   LoadoutAndRepairBar,
@@ -1127,8 +1128,9 @@ export function InventoryGearView({
                         {def ? contentRegistry.strings.t(def.nameKey) : inst.itemId} ×
                         {formatCompactNumber(inst.quantity)}
                       </div>
-                      <div className="text-[10px] font-mono-num" style={{ color: tierDef?.colorHex }}>
-                        {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
+                      <div className="text-[10px] font-mono-num flex items-center gap-1" style={{ color: tierDef?.colorHex }}>
+                        <RarityMarker tier={inst.tier} />
+                        <span>{tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}</span>
                       </div>
                     </div>
                     <button
@@ -1446,8 +1448,9 @@ export function InventoryGearView({
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-num">
                           {tierDef && (
-                            <span style={{ color: tierDef.colorHex }}>
-                              {contentRegistry.strings.t(tierDef.nameKey)}
+                            <span className="inline-flex items-center gap-1" style={{ color: tierDef.colorHex }}>
+                              <RarityMarker tier={inst.tier} />
+                              <span>{contentRegistry.strings.t(tierDef.nameKey)}</span>
                             </span>
                           )}
                           <span
@@ -2460,8 +2463,9 @@ export function BankAndShopView({
                           </span>
                         </div>
                         <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
-                          <span style={{ color: tierDef?.colorHex }}>
-                            {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
+                          <span className="inline-flex items-center gap-1" style={{ color: tierDef?.colorHex }}>
+                            <RarityMarker tier={inst.tier} />
+                            <span>{tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}</span>
                           </span>{' '}
                           · {unitVal}g ea
                           {inst.legacyClamped && (
@@ -2711,8 +2715,9 @@ export function BankAndShopView({
                             ×{formatCompactNumber(inst.quantity)}
                           </span>
                         </div>
-                        <div className="text-[10px] font-mono-num" style={{ color: tierDef?.colorHex }}>
-                          {tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}
+                        <div className="text-[10px] font-mono-num flex items-center gap-1" style={{ color: tierDef?.colorHex }}>
+                          <RarityMarker tier={inst.tier} />
+                          <span>{tierDef ? contentRegistry.strings.t(tierDef.nameKey) : inst.tier}</span>
                           {inst.legacyClamped && (
                             <span
                               title={LEGACY_CLAMPED_BANK_DEPOSIT_REASON}

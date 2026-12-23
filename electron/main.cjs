@@ -137,9 +137,9 @@ try {
 
 const PKG_VERSION = (() => {
   try {
-    return require('../package.json').version || '1.3.0';
+    return require('../package.json').version || '1.4.0';
   } catch {
-    return '1.3.0';
+    return '1.4.0';
   }
 })();
 

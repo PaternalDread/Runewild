@@ -96,7 +96,7 @@ for (const [oldId, newId] of Object.entries(ALL_V110_RETIRED_ALIASES)) {
   };
 }
 
-lock.contentVersion = '1.3.0';
+lock.contentVersion = '1.4.0';
 fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n', 'utf8');
 console.log(
   `Manifest append-only sync complete: +${addedTotal} new shipped IDs, +${retiredAdded} retiredIds entries (total retiredIds=${Object.keys(lock.retiredIds).length}).`

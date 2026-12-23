@@ -1188,7 +1188,7 @@ export function SettingsView({
                 {contentRegistry.strings.t('settings.audio.title')}
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
-                Pure Web Audio API synth SFX &amp; ambient drones (zero external files)
+                Pure Web Audio API synth SFX · Cooldown-gated &amp; suppressed at 10–20x speed or reduced motion
               </p>
             </div>
           </div>

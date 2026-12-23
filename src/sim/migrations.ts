@@ -36,6 +36,8 @@ import {
 import { sanitizeCharacterTalentsInPlace } from './talents';
 import { resolveEnemyAlias } from '../content/enemies/v100Enemies';
 import { applyRetroactiveClassTrialGrantsInPlace } from './quests';
+import { normalizeActiveMutators } from './ascensionMutators';
+import { sanitizeCharacterSkillMutations } from './skillMutations';
 
 export const SAVE_MIGRATION_TARGET_VERSION = CURRENT_CONTENT_VERSION;
 
@@ -1180,6 +1182,30 @@ export function runV110MigrationPipelineInPlace(
       }
     }
     state.account.infiniteCheckpointsUnlocked = Array.from(validCps).sort((a, b) => a - b);
+  }
+  // v1.4.0 Ascension mutators, cosmetic titles & skill mutations sanitization (idempotent)
+  if (state.account.activeAscensionMutators !== undefined) {
+    state.account.activeAscensionMutators = normalizeActiveMutators(
+      state.account.activeAscensionMutators
+    );
+  }
+  if (Array.isArray(state.account.unlockedAscensionTitles)) {
+    state.account.unlockedAscensionTitles = Array.from(
+      new Set(
+        state.account.unlockedAscensionTitles.filter(
+          (t): t is string => typeof t === 'string' && t.trim().length > 0
+        )
+      )
+    );
+  }
+  for (const ch of Object.values(state.characters)) {
+    if (!ch || ch.skillMutations === undefined) continue;
+    const cleaned = sanitizeCharacterSkillMutations(ch.skillMutations);
+    if (Object.keys(cleaned).length > 0) {
+      ch.skillMutations = cleaned;
+    } else {
+      delete ch.skillMutations;
+    }
   }
   return state;
 }

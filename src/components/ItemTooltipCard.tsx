@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react';
+import type { ItemTierId } from '../types/schema';
+import { ALL_RARITY_TIERS, RarityMarker } from '../utils/rarityMarkers';
 
 export interface ItemTooltipCardProps {
   /** Layer 1: Header & micro-tags (title, tier/rarity, category tags). */
   title: string;
   tags?: string[];
   accentClass?: string;
+  tier?: ItemTierId;
   /** Layer 2: Mechanics, stats, costs, and concrete effects. */
   mechanics: ReactNode;
   /** Layer 3: Single italicized Kaeldrin lore flavor line (optional). */
@@ -45,10 +48,14 @@ export function ItemTooltipCard({
   title,
   tags = [],
   accentClass = 'text-[var(--text-primary)]',
+  tier,
   mechanics,
   flavorLine,
 }: ItemTooltipCardProps) {
   const cleanFlavor = sanitizeKaeldrinFlavor(flavorLine);
+  const detectedTier =
+    tier ??
+    ALL_RARITY_TIERS.find((t) => tags.some((tag) => tag.toLowerCase() === t));
   return (
     <div
       data-testid="three-layer-tooltip-card"
@@ -56,8 +63,9 @@ export function ItemTooltipCard({
     >
       {/* Layer 1: Header & Tags */}
       <div className="space-y-1">
-        <div className={`font-display text-sm font-bold leading-snug ${accentClass}`}>
-          {title}
+        <div className={`font-display text-sm font-bold leading-snug flex items-center gap-1.5 ${accentClass}`}>
+          {detectedTier && <RarityMarker tier={detectedTier} />}
+          <span>{title}</span>
         </div>
         {tags.length > 0 && (
           <div className="flex flex-wrap gap-1">

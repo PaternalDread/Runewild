@@ -27,6 +27,7 @@ import {
   type CodexEntrySummary,
 } from '../content/lore/codexUnified';
 import { getRegionById } from '../sim/frontier';
+import { ALL_RARITY_TIERS, RarityMarker } from '../utils/rarityMarkers';
 import { formatPassiveActivityRequirement } from '../sim/passives';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
@@ -512,9 +513,14 @@ export function MasterLoreCodex({
                         >
                           {entry.title}
                         </span>
-                        <span className="text-[10px] font-mono-num text-[var(--text-secondary)] shrink-0">
+                        <span className="text-[10px] font-mono-num text-[var(--text-secondary)] shrink-0 inline-flex items-center gap-1">
                           {entry.pinned && '★ '}
-                          {entry.unread ? 'NEW' : entry.tierLabel ?? ''}
+                          {!entry.unread &&
+                            entry.tierLabel &&
+                            ALL_RARITY_TIERS.includes(entry.tierLabel.toLowerCase() as any) && (
+                              <RarityMarker tier={entry.tierLabel.toLowerCase()} />
+                            )}
+                          <span>{entry.unread ? 'NEW' : entry.tierLabel ?? ''}</span>
                         </span>
                       </div>
                       <div className="text-[11px] text-[var(--text-secondary)] truncate capitalize">

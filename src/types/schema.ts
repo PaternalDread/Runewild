@@ -1570,6 +1570,8 @@ export interface CharacterState {
   subclassId?: ContentId;
   /** v1.3.0 swap cooldown tick timestamp after changing subclass. */
   subclassSwapCooldownUntilTick?: TickCount;
+  /** v1.4.0 Unlocked 3-tier skill mutation node IDs keyed by skillId. */
+  skillMutations?: Record<ContentId, string[]>;
   classLevels: Record<ContentId, { level: number; xp: number }>;
   skills: Record<ContentId, { level: number; xp: number }>;
   hp: number;
@@ -1682,8 +1684,14 @@ export interface AccountState {
   caravanPurchasesByWindow?: Record<string, Record<string, number>>;
   /** v1.3.0 Guaranteed Infinite Dungeon checkpoint floors (every 25/50 floors). */
   infiniteCheckpointsUnlocked?: number[];
+  /** v1.4.0 Active optional Rebirth/Ascension mutators. */
+  activeAscensionMutators?: AscensionMutatorId[];
+  /** v1.4.0 Cosmetic titles unlocked by completing Rebirths under mutators. */
+  unlockedAscensionTitles?: string[];
   stats?: AccountStats;
 }
+
+export type AscensionMutatorId = 'ironman' | 'scarcity' | 'frenzy';
 
 export interface RebirthCharacterLoadoutSnapshot {
   activeDomain: 'combat' | 'lifeskill';
@@ -3061,4 +3069,17 @@ export type GameIntent =
   | {
       type: 'BUY_CARAVAN_ITEM';
       offerId: string;
+    }
+  | {
+      type: 'TOGGLE_ASCENSION_MUTATOR';
+      mutatorId: AscensionMutatorId;
+    }
+  | {
+      type: 'UNLOCK_SKILL_MUTATION';
+      skillId: ContentId;
+      nodeId: string;
+    }
+  | {
+      type: 'RESPEC_SKILL_MUTATIONS';
+      skillId?: ContentId;
     };

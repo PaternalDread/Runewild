@@ -42,14 +42,14 @@ import {
 
 describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Target Craft Rarity, OOC Regen & Economy', () => {
   it('1. stamps 1.0.3 across every version surface and migrates 1.0.2 -> 1.0.3 losslessly with strict domain isolation', () => {
-    expect(packageJson.version).toBe('1.3.0');
-    expect(APP_VERSION).toBe('1.3.0');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
-    expect(V100_VERSION).toBe('1.3.0');
-    expect(manifestLock.contentVersion).toBe('1.3.0');
+    expect(packageJson.version).toBe('1.4.0');
+    expect(APP_VERSION).toBe('1.4.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.4.0');
+    expect(V100_VERSION).toBe('1.4.0');
+    expect(manifestLock.contentVersion).toBe('1.4.0');
 
     // Construct a 1.0.2 save with mixed combat + Pathfinder gear equipped & missing v1.0.3 fields
-    const v102 = createInitialSaveState({ seed: 103001, skipFirstRunModal: true });
+    const v102 = createInitialSaveState({ seed: 104001, skipFirstRunModal: true });
     v102.contentVersion = '1.0.2';
     const charId = v102.activeCharacterId;
     const ch = v102.characters[charId];
@@ -81,7 +81,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
     const mig = res.state!;
     const mCh = mig.characters[charId];
 
-    expect(mig.contentVersion).toBe('1.3.0');
+    expect(mig.contentVersion).toBe('1.4.0');
     expect(mCh.carriedGold).toBe(9999);
     expect(mCh.maxInventorySlots).toBe(BASE_INVENTORY_SLOTS);
     expect(mCh.inventoryUpgradesPurchased).toBe(0);
@@ -99,7 +99,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
 
   it('2. Item 3: tracks Echoes of the First Lattice (item_copper_ingot) and Class Trial: Warlock (item_birch_sap) across crafting, byproducts, any rarity, bank reconciliation & party assist', () => {
     let state = createInitialSaveState({
-      seed: 103002,
+      seed: 104002,
       classId: 'warlock',
       skipFirstRunModal: true,
     });
@@ -180,7 +180,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
   });
 
   it('3. Item 6: supports target crafting rarity (with scaled inputs, no Poor craftable, fixed-rarity lock) and unblocks Workshop when Bag is full but Bank has space', () => {
-    let state = createInitialSaveState({ seed: 103003, skipFirstRunModal: true });
+    let state = createInitialSaveState({ seed: 104003, skipFirstRunModal: true });
     const charId = state.activeCharacterId;
     const ch = state.characters[charId];
     state.account.workshopStations.station_forge = 2;
@@ -309,7 +309,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
 
   it('5. Item 10: expands Carried Inventory (40 -> 500 cap) and uncapped Shared Bank with +5/+10/+25/+50 packs cleanly', () => {
     expect(SLOT_EXPANSION_PACK_SIZES).toEqual([5, 10, 25, 50]);
-    let state = createInitialSaveState({ seed: 103005, skipFirstRunModal: true });
+    let state = createInitialSaveState({ seed: 104005, skipFirstRunModal: true });
     const charId = state.activeCharacterId;
     state.characters[charId].carriedGold = 50_000_000;
 
@@ -361,7 +361,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
   });
 
   it('6. Item 11: enforces strict Combat vs Lifeskill loadout isolation, explicit SET_ACTIVE_LOADOUT, Lv 1 unlocked Auto-Equip, and atomic Repair All', () => {
-    let state = createInitialSaveState({ seed: 103006, skipFirstRunModal: true });
+    let state = createInitialSaveState({ seed: 104006, skipFirstRunModal: true });
     const charId = state.activeCharacterId;
     const ch = state.characters[charId];
     ch.carriedGold = 5000;
@@ -438,7 +438,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
   });
 
   it('7. Item 12: regenerates HP deterministically out of combat (1-tick === multi-tick parity), pauses during combat/death, and works during offline catch-up', () => {
-    const base = createInitialSaveState({ seed: 103007, skipFirstRunModal: true });
+    const base = createInitialSaveState({ seed: 104007, skipFirstRunModal: true });
     const charId = base.activeCharacterId;
     base.characters[charId].maxHp = 200;
     base.characters[charId].hp = 40;
@@ -480,7 +480,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
     expect(REBIRTH_TIER_RULES[2].minTotalSkillLevel).toBe(15_000);
     expect(REBIRTH_TIER_RULES[3].minTotalSkillLevel).toBe(30_000);
 
-    const state = createInitialSaveState({ seed: 103008, skipFirstRunModal: true });
+    const state = createInitialSaveState({ seed: 104008, skipFirstRunModal: true });
     const ch = state.characters[state.activeCharacterId];
     state.account.accountLevel = 120;
 
@@ -550,7 +550,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
     expect(f100Party.resonanceBase).toBeLessThan(f100Solo.resonanceBase);
 
     // Endgame Vendor escalating cost & per-Rebirth cap (offer_resonance_tome: cap 10, +35% escalation)
-    let state = createInitialSaveState({ seed: 103009, skipFirstRunModal: true });
+    let state = createInitialSaveState({ seed: 104009, skipFirstRunModal: true });
     state.account.currencies.resonance = 10_000;
     const offer = getEndgameVendorOffer('offer_resonance_tome')!;
     expect(offer).toBeDefined();

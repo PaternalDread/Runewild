@@ -9,6 +9,7 @@ import {
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
 import type {
   AccountState,
+  AscensionMutatorId,
   BulkActionFilter,
   CharacterState,
   ContentId,
@@ -19,6 +20,11 @@ import type {
   SaveState,
   SimEvent,
 } from '../types/schema';
+import {
+  computeAscensionMutatorLpMultiplier,
+  getMutatorTitlesForSet,
+  normalizeActiveMutators,
+} from './ascensionMutators';
 import { routeItemWithSpillover } from './inventoryRules';
 import {
   PASSIVE_SLOT_UNLOCK_RULES,
@@ -565,6 +571,9 @@ export interface RebirthPreview {
   baseLp: number;
   skillBandLp: number;
   tierMultiplier: number;
+  mutatorMultiplier: number;
+  activeMutators: AscensionMutatorId[];
+  unlockedTitlesFromMutators: string[];
   totalLp: number;
   liquidGoldBefore: number;
   goldCarryover: number;
@@ -710,10 +719,15 @@ export function computeRebirthPreview(
     deepestInfiniteFloor: state.account.deepestInfiniteDungeonFloor ?? 0,
   });
 
+  const activeMutators = normalizeActiveMutators(state.account.activeAscensionMutators);
+  const mutatorMultiplier = computeAscensionMutatorLpMultiplier(activeMutators);
+  const unlockedTitlesFromMutators = getMutatorTitlesForSet(activeMutators);
+
   // Fresh save / ineligible rebirth strictly reports 0 projected LP!
-  const totalLp = eligibility.eligible
+  const baseTotalLp = eligibility.eligible
     ? computeRebirthTotalLp({ baseLp, skillBandLp, tier })
     : 0;
+  const totalLp = eligibility.eligible ? Math.round(baseTotalLp * mutatorMultiplier) : 0;
 
   let liquidGoldBefore = state.account.currencies.gold ?? 0;
   for (const ch of Object.values(state.characters)) {
@@ -736,6 +750,9 @@ export function computeRebirthPreview(
     baseLp,
     skillBandLp,
     tierMultiplier: rule.lpMultiplier,
+    mutatorMultiplier,
+    activeMutators,
+    unlockedTitlesFromMutators,
     totalLp,
     liquidGoldBefore,
     goldCarryover,
@@ -802,6 +819,12 @@ export function performRebirthOnDraft(params: {
   else if (tier === 3) {
     state.account.rebirthTierCounts.tier3 += 1;
     state.account.paragonUnlocked = true;
+  }
+
+  if (preview.unlockedTitlesFromMutators.length > 0) {
+    const titleSet = new Set(state.account.unlockedAscensionTitles ?? []);
+    for (const t of preview.unlockedTitlesFromMutators) titleSet.add(t);
+    state.account.unlockedAscensionTitles = Array.from(titleSet);
   }
 
   if (!state.account.heirloomVault) {

@@ -185,9 +185,9 @@ describe('Runewild v1.1.0 — Mobile Navigation Parity, Quick-Switch Rail & Back
     const manifest = JSON.parse(
       readFileSync(resolve(process.cwd(), 'src/content/id-manifest.lock.json'), 'utf8')
     );
-    expect(pkg.version).toBe('1.3.0');
-    expect(APP_VERSION).toBe('1.3.0');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
-    expect(manifest.contentVersion).toBe('1.3.0');
+    expect(pkg.version).toBe('1.4.0');
+    expect(APP_VERSION).toBe('1.4.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.4.0');
+    expect(manifest.contentVersion).toBe('1.4.0');
   });
 });

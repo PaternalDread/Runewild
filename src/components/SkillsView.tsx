@@ -32,6 +32,14 @@ import {
 import { getEffectiveMasteryLevel, xpForLevel } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import { sortByLevelTierName, warnIfOutOfLevelOrder } from '../utils/sortHelpers';
+import {
+  CROSS_CLASS_ECHO_DEFS,
+  computeCrossClassEchoes,
+  getMutationPointsAvailable,
+  getMutationPointsTotal,
+  getSkillMutationNodes,
+  getUnlockedMutationIds,
+} from '../sim/skillMutations';
 import type {
   CharacterState,
   ContentId,
@@ -1001,6 +1009,131 @@ export function SkillsView({
         queueStopValue={queueStopValue}
         onChangeQueueStopValue={setQueueStopValue}
       />
+
+      {/* v1.4.0 Skill Mutations (3-Tier) & Account-Wide Cross-Class Echoes */}
+      {(() => {
+        const skillLv = activeChar.skills[effectiveSkillId]?.level ?? 1;
+        const nodes = getSkillMutationNodes(effectiveSkillId);
+        const unlockedIds = new Set(getUnlockedMutationIds(activeChar, effectiveSkillId));
+        const ptsAvail = getMutationPointsAvailable(activeChar, effectiveSkillId);
+        const ptsTotal = getMutationPointsTotal(skillLv);
+        const echoes = computeCrossClassEchoes(saveState);
+        return (
+          <section
+            data-testid="skill-mutations-and-echoes-panel"
+            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 space-y-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold">
+                  Skill Mutations ({contentRegistry.skills.get(effectiveSkillId)?.nameKey ?? effectiveSkillId})
+                </h3>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  3-tier nodes unlock every 25 skill levels · Points:{' '}
+                  <span className="font-mono-num tabular-nums text-[var(--text-primary)] font-semibold">
+                    {ptsAvail}/{ptsTotal}
+                  </span>
+                </p>
+              </div>
+              {unlockedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    sendIntent({ type: 'RESPEC_SKILL_MUTATIONS', skillId: effectiveSkillId })
+                  }
+                  className="min-h-[32px] px-3 rounded-lg border border-amber-500/45 bg-amber-500/12 text-amber-200 font-semibold"
+                >
+                  Respec &amp; Refund
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              {nodes.map((node) => {
+                const isUnlocked = unlockedIds.has(node.id);
+                const prereqMet =
+                  !node.prerequisiteNodeId || unlockedIds.has(node.prerequisiteNodeId);
+                const levelMet = skillLv >= node.requiredSkillLevel;
+                const canUnlock = !isUnlocked && prereqMet && levelMet && ptsAvail >= node.pointCost;
+                return (
+                  <div
+                    key={node.id}
+                    className={`rounded-xl border p-2.5 space-y-1.5 ${
+                      isUnlocked
+                        ? 'border-emerald-500/55 bg-emerald-500/10'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">
+                        T{node.tier}: {node.name}
+                      </span>
+                      <span className="font-mono-num text-[10px] text-[var(--text-secondary)]">
+                        {isUnlocked ? 'Unlocked' : `${node.pointCost} pt`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {node.description}
+                    </div>
+                    <div className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                      Req: Lv {node.requiredSkillLevel}
+                      {node.prerequisiteNodeId ? ` · T${node.tier - 1}` : ''}
+                    </div>
+                    {!isUnlocked && (
+                      <button
+                        type="button"
+                        disabled={!canUnlock}
+                        onClick={() =>
+                          sendIntent({
+                            type: 'UNLOCK_SKILL_MUTATION',
+                            skillId: effectiveSkillId,
+                            nodeId: node.id,
+                          })
+                        }
+                        className="w-full min-h-[30px] rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold text-[11px] disabled:opacity-45"
+                      >
+                        Unlock
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="border-t border-[var(--border-hairline)]/60 pt-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Account Cross-Class Echoes ({echoes.totalUnlocked}/{CROSS_CLASS_ECHO_DEFS.length})
+                </span>
+                <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                  HP +{echoes.maxHpPct}% · Crit +{echoes.critPct}% · XP +{echoes.allXpPct}%
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                {CROSS_CLASS_ECHO_DEFS.map((def) => {
+                  const active = echoes.unlockedEchoIds.includes(def.id);
+                  return (
+                    <div
+                      key={def.id}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${
+                        active
+                          ? 'border-sky-500/45 bg-sky-500/10 text-sky-100'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{def.name}</span>
+                        <span className="font-mono-num">{def.sourceLabel}</span>
+                      </div>
+                      <div className="truncate opacity-85">{def.description}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {onOpenWorkshopPassives && (
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">

@@ -61,6 +61,9 @@ import {
 } from './encounterMeter';
 import { processAbilityComboInPlace } from './partyCombos';
 import { getSubclassSignaturePassive } from './subclassPassives';
+import { getMutatorRuntimeMultipliers } from './ascensionMutators';
+import { type CrossClassEchoSummary } from './skillMutations';
+import type { AscensionMutatorId } from '../types/schema';
 import {
   MAX_PARTY_SIZE,
   appendActivityFeedEntry,
@@ -297,7 +300,11 @@ const ALL_DAMAGE_TYPES: readonly DamageType[] = [
 
 export function computeCombatDerivedStats(
   character: CharacterState,
-  registry: ContentRegistry = contentRegistry
+  registry: ContentRegistry = contentRegistry,
+  v140Options?: {
+    mutators?: readonly AscensionMutatorId[];
+    echoes?: CrossClassEchoSummary;
+  }
 ): CombatDerivedStats {
   const constitutionLv = character.skills.constitution?.level ?? 1;
   const attackLv = character.skills.attack?.level ?? 1;
@@ -425,7 +432,17 @@ export function computeCombatDerivedStats(
   );
   const setCs = activeSetBonuses.combatStats;
 
-  const maxHp = 100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp + setCs.maxHp;
+  const mutRuntime =
+    v140Options?.mutators && v140Options.mutators.length > 0
+      ? getMutatorRuntimeMultipliers(v140Options.mutators)
+      : null;
+  const echoHpMult = v140Options?.echoes ? 1 + v140Options.echoes.maxHpPct / 100 : 1;
+  const rawMaxHp =
+    100 + Math.max(0, constitutionLv - 1) * 5 + bonusMaxHp + rcBonus.maxHp + setCs.maxHp;
+  const maxHp = Math.max(
+    1,
+    Math.round(rawMaxHp * echoHpMult * (mutRuntime?.playerMaxHpMult ?? 1))
+  );
   const attack = attackLv + bonusAttack + rcBonus.attack + setCs.attack;
   const strength = strengthLv + bonusStrength + rcBonus.strength + setCs.strength;
   const defense = defenseLv + bonusDefense + rcBonus.defense + setCs.defense;
@@ -504,6 +521,9 @@ export function computeCombatDerivedStats(
     if (subPassive.armorPct > 0) {
       armor = Math.round(armor * (1 + subPassive.armorPct / 100));
     }
+  }
+  if (v140Options?.echoes) {
+    critChancePct += v140Options.echoes.critPct;
   }
 
   resistances.poison += specBonus.poisonResistPct;
@@ -3831,6 +3851,10 @@ export function advanceCombatInPlace(params: {
                 Math.max(0.2, 1 - pResist / 100)
             )
           );
+          if (state.account.activeAscensionMutators?.length) {
+            const m = getMutatorRuntimeMultipliers(state.account.activeAscensionMutators);
+            abDmg = Math.max(1, Math.round(abDmg * m.enemyDamageMult));
+          }
           if (state.settings.devCheats?.godMode) {
             abDmg = 0;
           } else if (cs.playerShield > 0) {
@@ -3944,6 +3968,10 @@ export function advanceCombatInPlace(params: {
                   Math.max(0.2, 1 - pResist / 100)
               )
             );
+            if (state.account.activeAscensionMutators?.length) {
+              const m = getMutatorRuntimeMultipliers(state.account.activeAscensionMutators);
+              eDmg = Math.max(1, Math.round(eDmg * m.enemyDamageMult));
+            }
             if (state.settings.devCheats?.godMode) {
               eDmg = 0;
             } else if (cs.playerShield > 0) {

@@ -42,6 +42,12 @@ import {
 import { computeNetGoldPerHour } from '../sim/economyTelemetry';
 import { getCaravanStatus } from '../sim/caravanMerchant';
 import {
+  ALL_ASCENSION_MUTATOR_IDS,
+  ASCENSION_MUTATOR_DEFS,
+  computeAscensionMutatorLpMultiplier,
+  normalizeActiveMutators,
+} from '../sim/ascensionMutators';
+import {
   evaluateAccountRarityGate,
   evaluateConsumableWtGate,
 } from '../sim/worldTierRules';
@@ -322,6 +328,65 @@ export function EndgameView({
                         </span>
                       </div>
                     </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* v1.4.0 Optional Ascension / Rebirth Mutators */}
+            {(() => {
+              const activeMutators = normalizeActiveMutators(saveState.account.activeAscensionMutators);
+              const mutMult = computeAscensionMutatorLpMultiplier(activeMutators);
+              const earnedTitles = saveState.account.unlockedAscensionTitles ?? [];
+              return (
+                <div
+                  data-testid="ascension-mutators-panel"
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold">Ascension Mutators</div>
+                    <div className="flex flex-wrap items-center gap-2 font-mono-num tabular-nums text-[11px]">
+                      <span className="text-[var(--accent-gold)] font-bold">
+                        LP Multiplier: {mutMult.toFixed(2)}x
+                      </span>
+                      {earnedTitles.length > 0 && (
+                        <span className="text-emerald-300">
+                          Titles: {earnedTitles.join(' · ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {ALL_ASCENSION_MUTATOR_IDS.map((mId) => {
+                      const def = ASCENSION_MUTATOR_DEFS[mId];
+                      const active = activeMutators.includes(mId);
+                      return (
+                        <button
+                          key={mId}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            sendIntent({ type: 'TOGGLE_ASCENSION_MUTATOR', mutatorId: mId })
+                          }
+                          className={`rounded-xl border p-2.5 text-left transition-colors space-y-1 ${
+                            active
+                              ? def.bannerClass
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold">{def.name}</span>
+                            <span className="text-[10px] font-mono-num uppercase px-1.5 py-0.5 rounded border border-current/30">
+                              {def.badge}
+                            </span>
+                          </div>
+                          <div className="text-[11px] opacity-90">{def.summary}</div>
+                          <div className="text-[10px] font-mono-num opacity-80">
+                            Title: {def.title} · {active ? 'Active' : 'Inactive'}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               );

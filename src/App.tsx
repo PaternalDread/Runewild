@@ -36,6 +36,7 @@ import {
   type InventorySubTab,
 } from './components/InventoryAndBankViews';
 import { OfflineSummaryModal } from './components/OfflineSummaryModal';
+import { HotkeysHelpModal } from './components/HotkeysHelpModal';
 import { ContextualTipBanner, OnboardingTourModal } from './components/OnboardingTour';
 import {
   NAV_SIDEBAR_GROUPS,
@@ -73,6 +74,7 @@ import {
   OFFLINE_MIN_ELAPSED_MS,
   computeOfflineSummary,
 } from './sim/offlineSummary';
+import { advanceStateChunkedAsync, DEFAULT_OFFLINE_CHUNK_TICKS } from './sim/offlineChunker';
 import type { CodexNavigationTarget } from './components/MasterLoreCodex';
 import type { CodexCategoryId } from './content/lore/codexUnified';
 import { getRegionById, getRegionDisplayName } from './sim/frontier';
@@ -347,6 +349,8 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const [offlineSummary, setOfflineSummary] = useState<OfflineSummary | null>(
     () => initialBootRef.current!.offlineSummary
   );
+  const [showHotkeysModal, setShowHotkeysModal] = useState(false);
+  const [offlineCatchupPct, setOfflineCatchupPct] = useState<number | null>(null);
   const [undoToast, setUndoToast] = useState<{
     label: string;
     item: ItemInstance;
@@ -1044,7 +1048,9 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
       }
 
       if (e.key === 'Escape') {
-        if (overflowSheetOpen) {
+        if (showHotkeysModal) {
+          setShowHotkeysModal(false);
+        } else if (overflowSheetOpen) {
           setOverflowSheetOpen(false);
         } else if (mobileDockOpen) {
           setMobileDockOpen(false);
@@ -1064,7 +1070,13 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return;
       }
 
-      if (anyBlockingModalOpen) return;
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setShowHotkeysModal((v) => !v);
+        return;
+      }
+
+      if (anyBlockingModalOpen || showHotkeysModal || e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.key === ' ' && !e.repeat) {
         e.preventDefault();
@@ -1079,11 +1091,39 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         if (ch.combatState && abilityId) {
           sendIntent({ type: 'TRIGGER_ABILITY', abilityId });
         }
+        return;
+      }
+
+      if (e.repeat) return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'g') {
+        setOverflowRoute(null);
+        setActiveTab('skills');
+      } else if (lower === 'c') {
+        setOverflowRoute(null);
+        setActiveTab('combat');
+      } else if (lower === 'i' || lower === 'b') {
+        setOverflowRoute(null);
+        setActiveTab('inventory');
+        if (lower === 'b') setInvSubTab('bank');
+      } else if (lower === 'w') {
+        setOverflowRoute(null);
+        setActiveTab('workshop');
+      } else if (lower === 'p') {
+        setOverflowRoute('party');
+      } else if (lower === 'e') {
+        setOverflowRoute('endgame');
+      } else if (lower === 'f') {
+        setOverflowRoute('factions');
+      } else if (lower === 'm') {
+        const curAudio = saveStateRef.current.settings.audioEnabled;
+        sendIntent({ type: 'UPDATE_SETTINGS', patch: { audioEnabled: !curAudio } });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    showHotkeysModal,
     overflowSheetOpen,
     mobileDockOpen,
     showCreateModal,
@@ -1130,21 +1170,52 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const handleSimulateOffline = useCallback(
     (ticks: number) => {
       const cur = saveStateRef.current;
-      const stepped = advanceState(cur, ticks, contentRegistry, { isOffline: true });
-      saveStateRef.current = stepped.state;
-      setSaveState(stepped.state);
-      appendEvents(stepped.events);
-      persistNow(stepped.state);
-      setOfflineSummary(
-        computeOfflineSummary({
-          beforeState: cur,
-          afterState: stepped.state,
-          events: stepped.events,
-          elapsedTicks: ticks,
-          elapsedMs: ticks * 100,
-          wasCapped48h: ticks >= OFFLINE_MAX_TICKS,
+      const safeTicks = Math.max(0, Math.floor(ticks));
+      if (safeTicks <= DEFAULT_OFFLINE_CHUNK_TICKS) {
+        const stepped = advanceState(cur, safeTicks, contentRegistry, { isOffline: true });
+        saveStateRef.current = stepped.state;
+        setSaveState(stepped.state);
+        appendEvents(stepped.events);
+        persistNow(stepped.state);
+        setOfflineSummary(
+          computeOfflineSummary({
+            beforeState: cur,
+            afterState: stepped.state,
+            events: stepped.events,
+            elapsedTicks: safeTicks,
+            elapsedMs: safeTicks * 100,
+            wasCapped48h: safeTicks >= OFFLINE_MAX_TICKS,
+          })
+        );
+        return;
+      }
+      setOfflineCatchupPct(0);
+      void advanceStateChunkedAsync(cur, safeTicks, contentRegistry, {
+        isOffline: true,
+        chunkSize: DEFAULT_OFFLINE_CHUNK_TICKS,
+        onProgress: (done, total) => {
+          setOfflineCatchupPct(Math.min(100, Math.round((done / Math.max(1, total)) * 100)));
+        },
+      })
+        .then((stepped) => {
+          saveStateRef.current = stepped.state;
+          setSaveState(stepped.state);
+          appendEvents(stepped.events);
+          persistNow(stepped.state);
+          setOfflineSummary(
+            computeOfflineSummary({
+              beforeState: cur,
+              afterState: stepped.state,
+              events: stepped.events,
+              elapsedTicks: safeTicks,
+              elapsedMs: safeTicks * 100,
+              wasCapped48h: safeTicks >= OFFLINE_MAX_TICKS,
+            })
+          );
         })
-      );
+        .finally(() => {
+          setOfflineCatchupPct(null);
+        });
     },
     [appendEvents, persistNow]
   );
@@ -2516,6 +2587,23 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
             pushNotification('Repaired worn gear and tools.', 'info');
           }}
         />
+
+        {/* v1.4.0 Desktop Keyboard Shortcuts Help Overlay */}
+        <HotkeysHelpModal
+          open={showHotkeysModal}
+          onClose={() => setShowHotkeysModal(false)}
+        />
+
+        {/* v1.4.0 Non-blocking Chunked Offline Catch-Up Progress Indicator */}
+        {offlineCatchupPct !== null && (
+          <div
+            data-testid="offline-catchup-progress"
+            className="fixed bottom-4 right-4 z-50 rounded-xl border border-[var(--accent-gold)]/60 bg-[var(--bg-surface)] px-4 py-2.5 shadow-xl text-xs font-mono-num tabular-nums flex items-center gap-2.5"
+          >
+            <span>Catching up offline ticks…</span>
+            <span className="font-bold text-[var(--accent-gold)]">{offlineCatchupPct}%</span>
+          </div>
+        )}
 
         {/* Subtle Jump-to-Active-Task Pill when viewing another tab */}
         {activeChar.activeTask.kind !== 'idle' &&

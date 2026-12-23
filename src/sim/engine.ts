@@ -18,6 +18,11 @@ import {
 } from './economyTelemetry';
 import { turnInFactionBountyOnDraft } from './factionBounties';
 import { buyCaravanOfferOnDraft } from './caravanMerchant';
+import { toggleAscensionMutatorOnDraft } from './ascensionMutators';
+import {
+  respecSkillMutationsOnDraft,
+  unlockSkillMutationOnDraft,
+} from './skillMutations';
 import { getStationSpeedBonusPct } from './itemTiers';
 import {
   advanceCombatInPlace,
@@ -4483,6 +4488,36 @@ export function dispatchIntent(
         events,
       });
       if (!res.ok) return { state, events: [] };
+      return { state: draft, events };
+    }
+
+    case 'TOGGLE_ASCENSION_MUTATOR': {
+      const res = toggleAscensionMutatorOnDraft({
+        account: draft.account,
+        mutatorId: intent.mutatorId,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      return { state: draft, events };
+    }
+
+    case 'UNLOCK_SKILL_MUTATION': {
+      const res = unlockSkillMutationOnDraft({
+        character: char,
+        skillId: intent.skillId,
+        nodeId: intent.nodeId,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'RESPEC_SKILL_MUTATIONS': {
+      respecSkillMutationsOnDraft({
+        character: char,
+        skillId: intent.skillId,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
 

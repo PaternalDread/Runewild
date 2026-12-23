@@ -114,6 +114,65 @@ const AMBIENT_SCALES: Record<AmbientContext, readonly number[]> = {
   dungeon: [220.0, 261.63, 293.66, 329.63, 392.0, 440.0],
 };
 
+export const SFX_COOLDOWNS_MS: Record<SfxKind, number> = {
+  ui_tap: 65,
+  level_up: 350,
+  craft_complete: 180,
+  tier_reveal: 240,
+  combat_hit: 180,
+  combat_crit: 220,
+  combat_miss: 200,
+  ability_use: 180,
+  loot_drop: 200,
+  food_eat: 220,
+  quest_complete: 350,
+  death: 500,
+  blocked: 260,
+};
+
+const MAJOR_ONLY_SFX = new Set<SfxKind>(['level_up', 'quest_complete', 'death']);
+const NOISY_COMBAT_SFX = new Set<SfxKind>([
+  'combat_hit',
+  'combat_crit',
+  'combat_miss',
+  'ability_use',
+  'loot_drop',
+  'craft_complete',
+]);
+
+export const GLOBAL_SFX_WINDOW_MS = 500;
+export const GLOBAL_SFX_MAX_PER_WINDOW = 4;
+
+/**
+ * Pure audio restraint gate honoring mute, volume, high-speed (10x-20x), and reduced-motion.
+ */
+export function shouldAllowSfxForSettings(
+  kind: SfxKind,
+  settings: Partial<
+    Pick<
+      SettingsState,
+      'audioEnabled' | 'masterVolume' | 'sfxVolume' | 'reducedMotion' | 'simSpeedMultiplier'
+    >
+  >
+): { allowed: boolean; cooldownMs: number } {
+  if (!settings.audioEnabled) return { allowed: false, cooldownMs: Infinity };
+  const volume = Math.max(0, Math.min(1, (settings.masterVolume ?? 1) * (settings.sfxVolume ?? 1)));
+  if (volume <= 0.005) return { allowed: false, cooldownMs: Infinity };
+
+  const speed = Math.max(1, Math.min(20, Math.floor(settings.simSpeedMultiplier ?? 1)));
+  const baseCd = SFX_COOLDOWNS_MS[kind] ?? 180;
+
+  if (speed >= 10 && !MAJOR_ONLY_SFX.has(kind)) {
+    return { allowed: false, cooldownMs: baseCd };
+  }
+  if (settings.reducedMotion && NOISY_COMBAT_SFX.has(kind)) {
+    return { allowed: false, cooldownMs: baseCd * 2 };
+  }
+  const cooldownMs =
+    speed >= 10 ? Math.max(1000, baseCd * 2) : settings.reducedMotion ? baseCd * 2 : baseCd;
+  return { allowed: true, cooldownMs };
+}
+
 class RunewildSoundEngine {
   private ctx: AudioContext | null = null;
   private ambientTimer: ReturnType<typeof setInterval> | null = null;
@@ -121,6 +180,7 @@ class RunewildSoundEngine {
   private currentContext: AmbientContext | null = null;
   private ambientStep = 0;
   private lastPlayedAt: Partial<Record<SfxKind, number>> = {};
+  private recentTimestamps: number[] = [];
 
   private getAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -143,16 +203,26 @@ class RunewildSoundEngine {
 
   public playSfx(
     kind: SfxKind,
-    settings: Pick<SettingsState, 'audioEnabled' | 'masterVolume' | 'sfxVolume'>
+    settings: Pick<SettingsState, 'audioEnabled' | 'masterVolume' | 'sfxVolume'> &
+      Partial<Pick<SettingsState, 'reducedMotion' | 'simSpeedMultiplier'>>
   ): boolean {
-    if (!settings.audioEnabled) return false;
+    const gate = shouldAllowSfxForSettings(kind, settings);
+    if (!gate.allowed) return false;
     const volume = Math.max(0, Math.min(1, settings.masterVolume * settings.sfxVolume));
-    if (volume <= 0.005) return false;
 
     const nowMs = Date.now();
     const prev = this.lastPlayedAt[kind] ?? 0;
-    if (nowMs - prev < 55) return false; // Prevent rapid audio pileup during fast batches
+    if (nowMs - prev < gate.cooldownMs) return false;
+
+    // Sliding global window cap prevents audio pileup during rapid salvage/combat bursts
+    this.recentTimestamps = this.recentTimestamps.filter(
+      (ts) => nowMs - ts < GLOBAL_SFX_WINDOW_MS
+    );
+    if (this.recentTimestamps.length >= GLOBAL_SFX_MAX_PER_WINDOW && !MAJOR_ONLY_SFX.has(kind)) {
+      return false;
+    }
     this.lastPlayedAt[kind] = nowMs;
+    this.recentTimestamps.push(nowMs);
 
     const ctx = this.getAudioContext();
     if (!ctx) return false;

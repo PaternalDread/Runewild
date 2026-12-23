@@ -43,6 +43,7 @@ import {
 import { getCanonicalRarityForItem } from './v100Formulas';
 import { getAccountMaxCraftOrShopRarity } from './worldTierRules';
 import { computeTalentSkillBonuses } from './talents';
+import { getSkillMutationBonuses } from './skillMutations';
 import {
   computeRaceClassSkillBonuses,
   getDweorgMasterSmithUpgradeChance,
@@ -336,6 +337,12 @@ export function computeSkillBonusesInto(
   // Evaluate v1.1.0 Part 4 Tree 3 Signature/Mastery dynamic talent skill bonuses
   const talentSkillBonus = computeTalentSkillBonuses(character, skillId, registry);
 
+  const mutBonus = getSkillMutationBonuses(character, skillId);
+  const mutXpPct = (mutBonus.xpMult - 1) * 100;
+  speedPct += mutBonus.speedBonusPct;
+  yieldPct += mutBonus.yieldBonusPct;
+  const mutQsBonus = mutBonus.qualityBonusPct / 100;
+
   speedPct +=
     evtBonus.speedPct + setSkillBonus.speedPct + partySpeedPct + buffSpeedPct + talentSkillBonus.speedPct;
   yieldPct +=
@@ -353,7 +360,8 @@ export function computeSkillBonusesInto(
     evtBonus.xpPct +
     setSkillBonus.xpPct +
     buffXpPct +
-    talentSkillBonus.xpPct;
+    talentSkillBonus.xpPct +
+    mutXpPct;
   const legacyXpMult = computeLegacyUpgradeXpMult(account.legacyUpgrades);
   const rebirthXpMult = computeRebirthPrestigeXpMult(getEffectiveRebirthPrestigeCount(account));
   const combinedXpMult = Math.max(0.1, 1 + otherXpPct / 100) * legacyXpMult * rebirthXpMult;
@@ -374,7 +382,8 @@ export function computeSkillBonusesInto(
     setSkillBonus.qsBonus +
     partyQsBonus +
     buffQsBonus +
-    talentSkillBonus.qsBonus;
+    talentSkillBonus.qsBonus +
+    mutQsBonus;
   out.classQsBonus = raceClassBonus.classQsBonus;
   return out;
 }

@@ -11,7 +11,7 @@ import { buildDebugSnapshot } from '../persistence/debugSnapshot';
 import { OfflineSummaryModal } from '../components/OfflineSummaryModal';
 import { ItemTooltipCard } from '../components/ItemTooltipCard';
 
-describe('Runewild v1.3.0 — Offline Debrief, Salvage Rulesets, QoL Intents & Privacy Snapshot', () => {
+describe('Runewild v1.4.0 — Offline Debrief, Salvage Rulesets, QoL Intents & Privacy Snapshot', () => {
   it('detects bank_cap, missing_tool, empty_food, and repair_wear bottlenecks in Offline Debrief', () => {
     const before = createInitialSaveState({ seed: 11310, skipFirstRunModal: true });
     const after = structuredClone(before);
@@ -166,8 +166,8 @@ describe('Runewild v1.3.0 — Offline Debrief, Salvage Rulesets, QoL Intents & P
 
   it('builds a privacy-safe Debug Snapshot with zero PII and strips filler openers in ItemTooltipCard', () => {
     const state = createInitialSaveState({ seed: 11330, skipFirstRunModal: true });
-    const snap = buildDebugSnapshot(state, '1.3.0');
-    expect(snap.appVersion).toBe('1.3.0');
+    const snap = buildDebugSnapshot(state, '1.4.0');
+    expect(snap.appVersion).toBe('1.4.0');
     expect(snap.tickRateHz).toBe(10);
     expect('username' in snap).toBe(false);
     expect('characterName' in snap).toBe(false);
