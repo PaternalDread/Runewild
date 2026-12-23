@@ -17,6 +17,7 @@ import {
 import { AssetCrest } from './AssetCrest';
 import { contentRegistry } from '../registry/contentRegistry';
 import { getRecipeBlockingStatus } from '../sim/crafting';
+import { computeRecipePrerequisitePlan } from '../sim/craftingDag';
 import { canStartAction } from '../sim/skills';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
 import type {
@@ -1076,6 +1077,30 @@ export function CraftingDagViewer({
                 </button>
                 <button
                   type="button"
+                  data-testid="dag-queue-chain-btn"
+                  disabled={
+                    !computeRecipePrerequisitePlan({
+                      recipeId: focusedNode.recipe!.id,
+                      quantity: 1,
+                      state: saveState,
+                      character: activeChar,
+                      registry: contentRegistry,
+                    })?.canQueueAll
+                  }
+                  onClick={() =>
+                    sendIntent({
+                      type: 'ENQUEUE_RECIPE_CHAIN',
+                      recipeId: focusedNode.recipe!.id,
+                      quantity: 1,
+                    })
+                  }
+                  className="min-h-[44px] px-3.5 rounded-xl border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <ListTree className="h-4 w-4" />
+                  Queue Prerequisite Chain
+                </button>
+                <button
+                  type="button"
                   onClick={() => setViewMode('list')}
                   className="min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold"
                 >
@@ -1083,6 +1108,66 @@ export function CraftingDagViewer({
                 </button>
               </>
             )}
+            {focusedNode.recipe && (() => {
+              const plan = computeRecipePrerequisitePlan({
+                recipeId: focusedNode.recipe!.id,
+                quantity: 1,
+                state: saveState,
+                character: activeChar,
+                registry: contentRegistry,
+              });
+              if (!plan) return null;
+              return (
+                <div
+                  data-testid="dag-prerequisite-plan"
+                  className="w-full mt-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 space-y-2 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--text-primary)]">
+                      Prerequisite Chain ({plan.steps.filter((s) => s.craftRuns > 0).length} craft step
+                      {plan.steps.filter((s) => s.craftRuns > 0).length === 1 ? '' : 's'})
+                    </span>
+                    <span className="font-mono-num tabular-nums text-[var(--text-secondary)]">
+                      Est. {plan.totalEstDurationSec.toFixed(1)}s
+                      {plan.slowestStep
+                        ? ` · Slowest: ${plan.slowestStep.skillId} (${plan.slowestStep.estDurationSec.toFixed(1)}s)`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {plan.steps.map((s) => (
+                      <div
+                        key={s.recipeId}
+                        className={`rounded-lg border px-2 py-1 font-mono-num tabular-nums ${
+                          plan.slowestStep?.recipeId === s.recipeId
+                            ? 'border-amber-500/50 bg-amber-500/12 text-amber-200'
+                            : s.craftRuns > 0
+                              ? 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]'
+                              : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                        }`}
+                      >
+                        {s.stageLabel}: {s.itemName} ×{s.craftRuns} (Bag {s.ownedInventory} · Bank {s.ownedBank} · Stash {s.ownedOverflow})
+                      </div>
+                    ))}
+                  </div>
+                  {plan.rawDeficits.some((r) => r.deficitQty > 0) && (
+                    <div className="text-amber-300 font-mono-num tabular-nums">
+                      Raw deficits:{' '}
+                      {plan.rawDeficits
+                        .filter((r) => r.deficitQty > 0)
+                        .slice(0, 4)
+                        .map((r) => `${r.itemName} -${r.deficitQty}`)
+                        .join(', ')}
+                    </div>
+                  )}
+                  {plan.blockedSummary.length > 0 && (
+                    <div className="text-rose-300 font-mono-num">
+                      Blocked: {plan.blockedSummary.slice(0, 3).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {!focusedNode.recipe && focusedNode.gatherAction && (
               <button
                 type="button"

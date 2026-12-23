@@ -18,14 +18,14 @@ import { V100_VERSION } from './v100Formulas';
 
 describe('Runewild v1.0.2 — Leader-Follow Assist Engine, Unified Loadouts/equipDomain & Lossless Migration', () => {
   it('1. enforces 1.0.2 version parity and lossless 1.0.0 / 1.0.1 -> 1.0.2 migration backfilling equipDomain, party states, presets, and loadoutConfig', () => {
-    expect(packageJson.version).toBe('1.1.2');
-    expect(APP_VERSION).toBe('1.1.2');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
-    expect(V100_VERSION).toBe('1.1.2');
-    expect(manifestLock.contentVersion).toBe('1.1.2');
+    expect(packageJson.version).toBe('1.3.0');
+    expect(APP_VERSION).toBe('1.3.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
+    expect(V100_VERSION).toBe('1.3.0');
+    expect(manifestLock.contentVersion).toBe('1.3.0');
 
     // Simulate a frozen v1.0.1 save missing v1.0.2 fields (equipDomain, party member state/standby, partyPresets, loadoutConfig)
-    let fixture = createInitialSaveState({ seed: 102001, skipFirstRunModal: true });
+    let fixture = createInitialSaveState({ seed: 103001, skipFirstRunModal: true });
     const charId = fixture.activeCharacterId;
     fixture = dispatchIntent(
       fixture,
@@ -72,7 +72,7 @@ describe('Runewild v1.0.2 — Leader-Follow Assist Engine, Unified Loadouts/equi
     }
 
     const migrated = migrate_v1_0_x_to_v1_0_2(raw, contentRegistry);
-    expect(migrated.contentVersion).toBe('1.1.2');
+    expect(migrated.contentVersion).toBe('1.3.0');
     expect(Array.isArray(migrated.account.partyPresets)).toBe(true);
     expect(migrated.characters[charId].loadoutConfig?.activeDomain).toBe('combat');
     expect(migrated.characters[altId].loadoutConfig?.activeDomain).toBe('combat');
@@ -97,12 +97,12 @@ describe('Runewild v1.0.2 — Leader-Follow Assist Engine, Unified Loadouts/equi
     raw.contentVersion = '1.0.0';
     const res = migrateSaveState(raw, contentRegistry);
     expect(res.ok).toBe(true);
-    expect(res.state?.contentVersion).toBe('1.1.2');
+    expect(res.state?.contentVersion).toBe('1.3.0');
   });
 
   it('2. drives Leader-Follow Assist across all 6 modes and all 5 explicit member states (LEADING, ASSISTING, IN_COMBAT, PAUSED_IN_PARTY, STANDBY) with leader transfer, standby, settings, and presets', () => {
     let state = createInitialSaveState({
-      seed: 102002,
+      seed: 103002,
       characterName: 'Vanguard',
       classId: 'warrior',
       skipFirstRunModal: true,
@@ -266,7 +266,7 @@ describe('Runewild v1.0.2 — Leader-Follow Assist Engine, Unified Loadouts/equi
 
   it('3. applies Crafting & Gathering Assist Auras cleanly without double-spending inputs, without pausing alts, and keeps 48h offline < 500ms', () => {
     let state = createInitialSaveState({
-      seed: 102003,
+      seed: 103003,
       characterName: 'MasterSmith',
       skipFirstRunModal: true,
     });
@@ -356,7 +356,7 @@ describe('Runewild v1.0.2 — Leader-Follow Assist Engine, Unified Loadouts/equi
 
   it('4. enforces canonical equipDomain separation, alt-equipment isolation, Abyssal swap lock, affix-preserving spillover, concise summary, and atomic Repair All', () => {
     let state = createInitialSaveState({
-      seed: 102004,
+      seed: 103004,
       characterName: 'Quartermaster',
       classId: 'warrior',
       skipFirstRunModal: true,

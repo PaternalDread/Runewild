@@ -9,9 +9,12 @@ import {
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
 import type {
   AccountState,
+  BulkActionFilter,
   CharacterState,
   ContentId,
   CurrencyId,
+  RebirthAccountBlueprint,
+  RebirthCharacterLoadoutSnapshot,
   RecipeDef,
   SaveState,
   SimEvent,
@@ -1507,3 +1510,99 @@ export function buyEndgameVendorOfferOnDraft(params: {
   });
   return true;
 }
+
+/**
+ * v1.2.0 Account-wide Rebirth Blueprint: captures party formations, character loadouts,
+ * tool belts, ability bars, flex slots, and optional salvage preset across Prestige/Rebirth.
+ */
+export function saveRebirthAccountBlueprintOnDraft(params: {
+  state: SaveState;
+  label?: string;
+  salvageRuleFilter?: BulkActionFilter;
+}): RebirthAccountBlueprint {
+  const { state, label, salvageRuleFilter } = params;
+  const characterLoadouts: Record<string, RebirthCharacterLoadoutSnapshot> = {};
+
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    characterLoadouts[ch.id] = {
+      activeDomain: ch.loadoutConfig?.activeDomain ?? 'combat',
+      combatSlotItemIds: { ...(ch.loadoutConfig?.combatSlotItemIds ?? {}) },
+      lifeskillSlotItemIds: { ...(ch.loadoutConfig?.lifeskillSlotItemIds ?? {}) },
+      toolSlotItemIds: { ...(ch.loadoutConfig?.toolSlotItemIds ?? {}) },
+      slottedAbilityIds: [...ch.slottedAbilityIds],
+      flexAbilityId: ch.flexAbilityId ?? null,
+    };
+  }
+
+  const blueprint: RebirthAccountBlueprint = {
+    savedAtTick: state.totalTicks,
+    label: label?.trim().slice(0, 48) || 'Rebirth Account Blueprint',
+    partyPresets: structuredClone(state.account.partyPresets ?? []),
+    characterLoadouts,
+    salvageRuleFilter: salvageRuleFilter ? structuredClone(salvageRuleFilter) : undefined,
+  };
+  state.account.rebirthAccountBlueprint = blueprint;
+  return blueprint;
+}
+
+export function applyRebirthAccountBlueprintOnDraft(params: {
+  state: SaveState;
+  registry?: ContentRegistry;
+}): {
+  ok: boolean;
+  restoredPresets: number;
+  restoredCharacters: number;
+  salvageRuleFilter?: BulkActionFilter;
+} {
+  const { state } = params;
+  const registry = params.registry ?? contentRegistry;
+  const bp = state.account.rebirthAccountBlueprint;
+  if (!bp) {
+    return { ok: false, restoredPresets: 0, restoredCharacters: 0 };
+  }
+
+  state.account.partyPresets = structuredClone(bp.partyPresets ?? []);
+  let restoredCharacters = 0;
+
+  for (const [charId, snap] of Object.entries(bp.characterLoadouts ?? {})) {
+    const ch = state.characters[charId];
+    if (!ch) continue;
+    ch.loadoutConfig = {
+      activeDomain: snap.activeDomain,
+      combatSlotItemIds: { ...snap.combatSlotItemIds },
+      lifeskillSlotItemIds: { ...snap.lifeskillSlotItemIds },
+      toolSlotItemIds: { ...snap.toolSlotItemIds },
+      lastUpdatedTick: state.totalTicks,
+    };
+    if (Array.isArray(snap.slottedAbilityIds) && snap.slottedAbilityIds.length > 0) {
+      const nextBar: (ContentId | null)[] = [];
+      for (let i = 0; i < 4; i++) {
+        const abId = snap.slottedAbilityIds[i] ?? null;
+        nextBar.push(abId && registry.abilities.get(abId) ? abId : null);
+      }
+      ch.slottedAbilityIds = nextBar;
+    }
+    if (snap.flexAbilityId !== undefined) {
+      ch.flexAbilityId =
+        snap.flexAbilityId && registry.abilities.get(snap.flexAbilityId)
+          ? snap.flexAbilityId
+          : null;
+    }
+    restoredCharacters += 1;
+  }
+
+  return {
+    ok: true,
+    restoredPresets: state.account.partyPresets.length,
+    restoredCharacters,
+    salvageRuleFilter: bp.salvageRuleFilter ? structuredClone(bp.salvageRuleFilter) : undefined,
+  };
+}
+
+export function clearRebirthAccountBlueprintOnDraft(state: SaveState): boolean {
+  if (!state.account.rebirthAccountBlueprint) return false;
+  delete state.account.rebirthAccountBlueprint;
+  return true;
+}
+

@@ -18,11 +18,11 @@ import { V100_VERSION } from './v100Formulas';
 
 describe('Runewild v1.0.2 Hotfix 1 — Salvaging Skill & Mastery XP Across All Salvage Paths', () => {
   it('1. keeps EVERY version surface strictly locked at 1.0.2 (no bump)', () => {
-    expect(pkg.version).toBe('1.1.2');
-    expect(APP_VERSION).toBe('1.1.2');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
-    expect(V100_VERSION).toBe('1.1.2');
-    expect(idManifest.contentVersion).toBe('1.1.2');
+    expect(pkg.version).toBe('1.3.0');
+    expect(APP_VERSION).toBe('1.3.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
+    expect(V100_VERSION).toBe('1.3.0');
+    expect(idManifest.contentVersion).toBe('1.3.0');
   });
 
   it('2. single-item salvage across T1–T12 items grants Salvaging skill XP + per-action mastery XP, triggers level-ups, never grants to smithing, and matches preview 1-for-1', () => {

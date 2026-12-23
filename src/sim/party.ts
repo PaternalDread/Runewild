@@ -11,7 +11,9 @@ import type {
   PartyMemberState,
   PartyMode,
   PartyPreset,
+  PartyPresetMemberSnapshot,
   PartyRole,
+  PartyTemplateTag,
   PersistentPartyState,
   SaveState,
   SimEvent,
@@ -622,16 +624,35 @@ export function savePartyPresetOnDraft(params: {
   state: SaveState;
   name: string;
   presetId?: string;
+  templateTag?: PartyTemplateTag;
+  description?: string;
 }): PartyPreset | null {
-  const { state, name, presetId } = params;
+  const { state, name, presetId, templateTag, description } = params;
   const party = state.account.partyState;
   if (!party || !party.active) return null;
 
   const trimmed = name.trim().slice(0, 32) || `Party Preset ${(state.account.partyPresets?.length ?? 0) + 1}`;
   const presets = [...(state.account.partyPresets ?? [])];
   const roles: Record<string, PartyRole> = {};
+  const memberSnapshots: Record<string, PartyPresetMemberSnapshot> = {};
+
   for (const m of party.members) {
     roles[m.characterId] = m.role;
+    const ch = state.characters[m.characterId];
+    if (!ch) continue;
+    const loadoutKey = ch.loadoutConfig?.activeDomain ?? 'combat';
+    const activeTalents = ch.talents?.activeByLoadout?.[loadoutKey];
+    memberSnapshots[m.characterId] = {
+      role: m.role,
+      activeDomain: loadoutKey,
+      combatSlotItemIds: { ...(ch.loadoutConfig?.combatSlotItemIds ?? {}) },
+      lifeskillSlotItemIds: { ...(ch.loadoutConfig?.lifeskillSlotItemIds ?? {}) },
+      toolSlotItemIds: { ...(ch.loadoutConfig?.toolSlotItemIds ?? {}) },
+      slottedAbilityIds: [...ch.slottedAbilityIds],
+      flexAbilityId: ch.flexAbilityId ?? null,
+      talentLoadoutKey: loadoutKey,
+      talentAllocation: activeTalents ? { ...activeTalents } : undefined,
+    };
   }
 
   const id = presetId ?? `preset_${state.totalTicks}_${presets.length + 1}`;
@@ -645,6 +666,9 @@ export function savePartyPresetOnDraft(params: {
     lootPolicy: party.lootPolicy ?? 'leader_bag',
     requireReadyCheck: party.requireReadyCheck ?? true,
     autoFollowLeader: party.autoFollowLeader ?? true,
+    templateTag: templateTag ?? 'custom',
+    description: description?.trim().slice(0, 120) || undefined,
+    memberSnapshots,
   };
 
   const existingIdx = presets.findIndex((p) => p.id === id);
@@ -677,6 +701,43 @@ export function applyPartyPresetOnDraft(params: {
   const memberIds = preset.memberIds.filter(
     (id) => id !== leaderId && Boolean(state.characters[id])
   );
+
+  // Restore bundled member loadouts, tool belts, ability bars, flex slot, and talent snapshots safely
+  if (preset.memberSnapshots) {
+    for (const [charId, snap] of Object.entries(preset.memberSnapshots)) {
+      const ch = state.characters[charId];
+      if (!ch) continue;
+      ch.loadoutConfig = {
+        activeDomain: snap.activeDomain,
+        combatSlotItemIds: { ...snap.combatSlotItemIds },
+        lifeskillSlotItemIds: { ...snap.lifeskillSlotItemIds },
+        toolSlotItemIds: { ...snap.toolSlotItemIds },
+        lastUpdatedTick: state.totalTicks,
+      };
+      // Restore ability bar (validated against registry)
+      if (Array.isArray(snap.slottedAbilityIds) && snap.slottedAbilityIds.length > 0) {
+        const nextBar: (ContentId | null)[] = [];
+        for (let i = 0; i < 4; i++) {
+          const abId = snap.slottedAbilityIds[i] ?? null;
+          nextBar.push(abId && registry.abilities.get(abId) ? abId : null);
+        }
+        ch.slottedAbilityIds = nextBar;
+      }
+      if (snap.flexAbilityId !== undefined) {
+        ch.flexAbilityId =
+          snap.flexAbilityId && registry.abilities.get(snap.flexAbilityId)
+            ? snap.flexAbilityId
+            : null;
+      }
+      if (snap.talentAllocation && ch.talents && snap.talentLoadoutKey) {
+        const validMap: Record<ContentId, number> = {};
+        for (const [nodeId, ranks] of Object.entries(snap.talentAllocation)) {
+          if (ranks > 0) validMap[nodeId] = Math.floor(ranks);
+        }
+        ch.talents.activeByLoadout[snap.talentLoadoutKey] = validMap;
+      }
+    }
+  }
 
   return formPartyOnDraft({
     state,

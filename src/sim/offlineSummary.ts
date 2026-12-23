@@ -3,6 +3,7 @@ import type {
   CharacterState,
   ContentId,
   ItemTierId,
+  OfflineBottleneck,
   OfflineSummary,
   SaveState,
   SimEvent,
@@ -205,6 +206,84 @@ export function computeOfflineSummary(params: {
   const goldAfter =
     (afterChar?.carriedGold ?? 0) + (afterState.account.currencies.gold ?? 0);
 
+  const bottlenecks: OfflineBottleneck[] = [];
+  if (
+    overflowStashAddedCount > 0 ||
+    pausedLabelsSet.size > 0 ||
+    afterState.sharedBank.items.length >= afterState.sharedBank.maxSlots
+  ) {
+    bottlenecks.push({
+      id: 'bank_cap',
+      label: 'Storage Capacity',
+      detail:
+        overflowStashAddedCount > 0
+          ? `${overflowStashAddedCount} items spilled into Overflow Stash (Bag & Bank full).`
+          : pausedLabelsSet.size > 0
+            ? `Paused tasks waiting for free space: ${[...pausedLabelsSet].slice(0, 3).join(', ')}.`
+            : `Shared Bank at capacity (${afterState.sharedBank.items.length}/${afterState.sharedBank.maxSlots}).`,
+    });
+  }
+
+  if (afterChar) {
+    const missingToolSlots: string[] = [];
+    if (afterChar.activeTask.pausedReason?.includes('tool')) {
+      missingToolSlots.push(afterChar.activeTask.label ?? afterChar.activeTask.targetId ?? 'Active Task');
+    }
+    for (const slot of afterChar.passiveSlots) {
+      if (slot.passiveId && slot.pausedReason?.includes('tool')) {
+        missingToolSlots.push(`Passive Slot ${slot.slotIndex + 1}`);
+      }
+    }
+    if (missingToolSlots.length > 0) {
+      bottlenecks.push({
+        id: 'missing_tool',
+        label: 'Missing X-Tier Tool',
+        detail: `Upgrade or equip required tools for: ${missingToolSlots.join(', ')}.`,
+      });
+    }
+
+    const hasFoodInBag = afterChar.inventory.some((inst) => {
+      const def = registry.items.get(inst.itemId);
+      return def?.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
+    });
+    if ((combatKills > 0 || deaths > 0) && !hasFoodInBag) {
+      bottlenecks.push({
+        id: 'empty_food',
+        label: 'Food Supplies Empty',
+        detail:
+          deaths > 0
+            ? `Ran out of healing food during combat (${deaths} offline death${deaths === 1 ? '' : 's'}).`
+            : 'No healing food left in your Carried Bag for auto-eat.',
+      });
+    }
+
+    let wornCount = 0;
+    const gearLists = [
+      Object.values(afterChar.equipment),
+      Object.values(afterChar.toolBelt ?? {}),
+      Object.values(afterChar.lifeskillEquipment ?? {}),
+    ];
+    for (const list of gearLists) {
+      for (const inst of list) {
+        if (
+          inst &&
+          inst.maxDurability &&
+          inst.maxDurability > 0 &&
+          (inst.durability ?? inst.maxDurability) / inst.maxDurability <= 0.25
+        ) {
+          wornCount += 1;
+        }
+      }
+    }
+    if (wornCount > 0) {
+      bottlenecks.push({
+        id: 'repair_wear',
+        label: 'Repair Wear',
+        detail: `${wornCount} equipped gear/tool piece${wornCount === 1 ? '' : 's'} at or below 25% durability.`,
+      });
+    }
+  }
+
   return {
     elapsedTicks,
     elapsedMs,
@@ -221,5 +300,6 @@ export function computeOfflineSummary(params: {
     spilledToBankCount,
     overflowStashAddedCount,
     pausedSlotLabels: [...pausedLabelsSet],
+    bottlenecks,
   };
 }

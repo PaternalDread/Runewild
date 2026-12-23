@@ -66,7 +66,7 @@ function cloneBundle(): ContentBundle {
 
 describe('Runewild v1.1.0 — Part 1 of 6: Version Parity, Migration Scaffold, Manifest Retirement, WT 1-10 Matrix & Clamp Pipeline', () => {
   it('1. enforces strict 1.1.0 version parity across package.json, APP_VERSION, CURRENT_CONTENT_VERSION, V100_VERSION, manifestLock, migration target, Electron fallback, and UpdatesPanel UI', () => {
-    const expected = '1.1.2';
+    const expected = '1.3.0';
     const mainCjs = readFileSync(resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
 
     expect(packageJson.version).toBe(expected);
@@ -76,8 +76,8 @@ describe('Runewild v1.1.0 — Part 1 of 6: Version Parity, Migration Scaffold, M
     expect(manifestLock.contentVersion).toBe(expected);
     expect(SAVE_MIGRATION_TARGET_VERSION).toBe(expected);
     expect(CURRENT_SCHEMA_VERSION).toBe(2);
-    expect(mainCjs).toContain("require('../package.json').version || '1.1.2'");
-    expect(mainCjs).toContain("return '1.1.2';");
+    expect(mainCjs).toContain("require('../package.json').version || '1.3.0'");
+    expect(mainCjs).toContain("return '1.3.0';");
 
     const fresh = createInitialSaveState({ seed: 110001, skipFirstRunModal: true });
     expect(fresh.contentVersion).toBe(expected);
@@ -91,7 +91,7 @@ describe('Runewild v1.1.0 — Part 1 of 6: Version Parity, Migration Scaffold, M
           onPatchSettings: () => {},
         })
       );
-      expect(html).toContain('v1.1.2');
+      expect(html).toContain('v1.3.0');
       expect(errSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
@@ -718,7 +718,7 @@ describe('Runewild v1.1.0 — Part 1 of 6: Version Parity, Migration Scaffold, M
       const first = migrateSaveState(raw, contentRegistry);
       expect(first.ok).toBe(true);
       const s1 = first.state!;
-      expect(s1.contentVersion).toBe('1.1.2');
+      expect(s1.contentVersion).toBe('1.3.0');
       expect(s1.account.profile?.title).toBe('Victor of WT 7 — Cataclysm');
       expect(s1.account.partyPresets?.[0]?.name).toBe('WT 10 — Abyssal Squad');
       expect(s1.account.currencies.gold).toBe(12345);

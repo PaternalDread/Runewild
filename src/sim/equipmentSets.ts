@@ -477,6 +477,19 @@ export function calculateActiveSetBonuses(
       }
     }
 
+    // v1.3.0 High-tier 2pc / 4pc mastery bonus scaling for Tier 6+ combat sets
+    if (!isUnifiedNonCombat && (setDef.tierIndex ?? 0) >= 6) {
+      if (effectivePieces >= 2) {
+        summary.combatStats.allDamagePct += 4;
+        summary.combatStats.maxHp += (setDef.tierIndex ?? 6) * 20;
+      }
+      if (effectivePieces >= 4) {
+        summary.combatStats.allDamagePct += 6;
+        summary.combatStats.critChancePct += 3;
+        summary.combatStats.cooldownReductionPct += 4;
+      }
+    }
+
     summary.sets.push({
       setId,
       setDef,

@@ -17,16 +17,16 @@ import {
 
 describe('Runewild v1.0.0 — Slice 1: Version Parity, Schemas & Lossless Migration', () => {
   it('enforces 1.0.0 version parity across package.json, APP_VERSION, CURRENT_CONTENT_VERSION, and id-manifest.lock.json', () => {
-    expect(packageJson.version).toBe('1.1.2');
-    expect(APP_VERSION).toBe('1.1.2');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
-    expect(manifestLock.contentVersion).toBe('1.1.2');
+    expect(packageJson.version).toBe('1.3.0');
+    expect(APP_VERSION).toBe('1.3.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
+    expect(manifestLock.contentVersion).toBe('1.3.0');
     expect(CURRENT_SCHEMA_VERSION).toBe(2);
   });
 
   it('initializes fresh v1.0.0 saves with clean state (0 LP, 0 prestige, empty legacy upgrades, initialized v1.0.0 fields)', () => {
     const fresh = createInitialSaveState({ seed: 100100 });
-    expect(fresh.contentVersion).toBe('1.1.2');
+    expect(fresh.contentVersion).toBe('1.3.0');
     expect(fresh.account.legacyPoints).toBe(0);
     expect(fresh.account.accountPrestigeCount).toBe(0);
     expect(Object.keys(fresh.account.legacyUpgrades)).toHaveLength(0);
@@ -125,7 +125,7 @@ describe('Runewild v1.0.0 — Slice 1: Version Parity, Schemas & Lossless Migrat
     };
 
     const migrated = migrate_v0_9_2_to_v1_0_0(raw, contentRegistry);
-    expect(migrated.contentVersion).toBe('1.1.2');
+    expect(migrated.contentVersion).toBe('1.3.0');
     expect(migrated.account.bankUpgradesPurchased).toBe(3);
     expect(migrated.account.accountPrestigeCount).toBe(2);
     const rtc = migrated.account.rebirthTierCounts!;
@@ -172,7 +172,7 @@ describe('Runewild v1.0.0 — Slice 1: Version Parity, Schemas & Lossless Migrat
     // Also works via migrateSaveState entrypoint
     const res = migrateSaveState(raw, contentRegistry);
     expect(res.ok).toBe(true);
-    expect(res.state?.contentVersion).toBe('1.1.2');
+    expect(res.state?.contentVersion).toBe('1.3.0');
   });
 
   it('uses all 7 canonical skill categories across the 150 registered skills', () => {

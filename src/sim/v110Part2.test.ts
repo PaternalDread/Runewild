@@ -37,12 +37,12 @@ import type { ItemInstance, SkillCategory } from '../types/schema';
 describe('Runewild v1.1.0 — Part 2 of 6: Gear Consolidation (693 -> 252), Aliasing, Migration Remap, Set Bonus Engine & Legacy-Clamped Shared Bank Rule', () => {
   it('1. consolidates registry to exactly 252 sets (240 Base Class T1-T12 + 12 Pathfinder Artisan T1-T12), keeps zero armor-weight locks, and holds version lock at 1.1.0', () => {
     // Version parity lock (strictly 1.1.0 across all surfaces)
-    expect(pkgJson.version).toBe('1.1.2');
-    expect(APP_VERSION).toBe('1.1.2');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
-    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.2');
-    expect(V100_VERSION).toBe('1.1.2');
-    expect(manifestLock.contentVersion).toBe('1.1.2');
+    expect(pkgJson.version).toBe('1.3.0');
+    expect(APP_VERSION).toBe('1.3.0');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.3.0');
+    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.3.0');
+    expect(V100_VERSION).toBe('1.3.0');
+    expect(manifestLock.contentVersion).toBe('1.3.0');
 
     const allSets = contentRegistry.sets.all();
     expect(allSets.length).toBe(252);
@@ -276,7 +276,7 @@ describe('Runewild v1.1.0 — Part 2 of 6: Gear Consolidation (693 -> 252), Alia
       const migrated = migrateSaveState(raw, contentRegistry);
       expect(migrated.ok).toBe(true);
       const s1 = migrated.state!;
-      expect(s1.contentVersion).toBe('1.1.2');
+      expect(s1.contentVersion).toBe('1.3.0');
 
       const migChar = s1.characters[seedSave.activeCharacterId];
 

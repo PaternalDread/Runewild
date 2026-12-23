@@ -39,6 +39,8 @@ import {
   computeWorldTierActiveGoldMult,
   type RebirthTierNumber,
 } from '../sim/v100Formulas';
+import { computeNetGoldPerHour } from '../sim/economyTelemetry';
+import { getCaravanStatus } from '../sim/caravanMerchant';
 import {
   evaluateAccountRarityGate,
   evaluateConsumableWtGate,
@@ -243,6 +245,87 @@ export function EndgameView({
                 )}
               </div>
             </div>
+
+            {/* v1.2.0 Account Rebirth Blueprint & Effective Net Gold/hr */}
+            {(() => {
+              const bp = account.rebirthAccountBlueprint;
+              const econ = computeNetGoldPerHour(account, saveState.totalTicks);
+              return (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  <div
+                    data-testid="rebirth-account-blueprint-card"
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">Account Rebirth Blueprint</span>
+                      <span className="font-mono-num text-[10px] text-[var(--text-secondary)]">
+                        {bp
+                          ? `${bp.partyPresets.length} formations · ${Object.keys(bp.characterLoadouts).length} loadouts`
+                          : 'Not saved yet'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Preserves party formations, gear/tool loadouts, ability bars, flex slots, and salvage preset across Prestige.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => sendIntent({ type: 'SAVE_REBIRTH_ACCOUNT_BLUEPRINT' })}
+                        className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold"
+                      >
+                        Save Blueprint
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!bp}
+                        onClick={() => sendIntent({ type: 'APPLY_REBIRTH_ACCOUNT_BLUEPRINT' })}
+                        className="min-h-[34px] px-3 rounded-lg border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-[11px] font-bold disabled:opacity-45"
+                      >
+                        Apply Blueprint
+                      </button>
+                      {bp && (
+                        <button
+                          type="button"
+                          onClick={() => sendIntent({ type: 'CLEAR_REBIRTH_ACCOUNT_BLUEPRINT' })}
+                          className="min-h-[34px] px-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-300 text-[11px] font-semibold"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    data-testid="net-gold-per-hour-card"
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">Effective Net Gold/hr</span>
+                      <span
+                        className={`font-mono-num tabular-nums text-sm font-bold ${
+                          econ.netPerHr >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {econ.netPerHr.toLocaleString()} g/hr
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[10px] font-mono-num tabular-nums text-[var(--text-secondary)]">
+                      <div>
+                        Gross: <span className="text-[var(--text-primary)]">{econ.grossPerHr.toLocaleString()}</span>
+                      </div>
+                      <div>
+                        Tax: <span className="text-amber-300">-{econ.vendorTaxPerHr.toLocaleString()}</span>
+                      </div>
+                      <div>
+                        Repair/Burn:{' '}
+                        <span className="text-rose-300">
+                          -{(econ.repairWearPerHr + econ.consumableBurnPerHr).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 7 Canonical Category Readiness Grid */}
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
@@ -730,6 +813,60 @@ export function EndgameView({
                 Sync Device Calendar
               </button>
             </div>
+
+            {/* v1.3.0 Calendar-Linked Traveling Caravan Merchant */}
+            {(() => {
+              const caravan = getCaravanStatus(saveState, contentRegistry);
+              return (
+                <div
+                  data-testid="traveling-caravan-card"
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-amber-200">
+                      Traveling Caravan Merchant —{' '}
+                      {caravan.present
+                        ? `Docked in ${caravan.regionName} (Departs Day ${caravan.departsDay})`
+                        : `In Transit (Arrives Day ${caravan.nextArrivalDay})`}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-amber-300">
+                      {caravan.windowKey}
+                    </span>
+                  </div>
+                  {caravan.present && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                      {caravan.offers.map((offer) => {
+                        const totalGold = activeChar.carriedGold + account.currencies.gold;
+                        const canBuy = offer.remainingStock > 0 && totalGold >= offer.costGold;
+                        return (
+                          <div
+                            key={offer.id}
+                            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 flex flex-col justify-between gap-2"
+                          >
+                            <div>
+                              <div className="font-semibold text-[11px] truncate">{offer.label}</div>
+                              <div className="text-[10px] font-mono-num tabular-nums text-[var(--text-secondary)]">
+                                {offer.costGold.toLocaleString()}g · Stock {offer.remainingStock}/{offer.maxStock}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!canBuy}
+                              onClick={() =>
+                                sendIntent({ type: 'BUY_CARAVAN_ITEM', offerId: offer.id })
+                              }
+                              className="min-h-[28px] rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-45"
+                            >
+                              {offer.remainingStock <= 0 ? 'Sold Out' : `Buy (${offer.costGold}g)`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {contentRegistry.worldEvents.all().map((evt) => {

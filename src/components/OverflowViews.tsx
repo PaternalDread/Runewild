@@ -50,7 +50,8 @@ import { MasterLoreCodex, type CodexNavigationTarget } from './MasterLoreCodex';
 import { PartyView } from './PartyView';
 import { QuestsAndNpcView } from './QuestsAndNpcView';
 import { StatsView } from './StatsView';
-import { UpdatesPanel } from './UpdatesPanel';
+import { APP_VERSION, UpdatesPanel } from './UpdatesPanel';
+import { serializeDebugSnapshot } from '../persistence/debugSnapshot';
 import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { AchievementCategory } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
@@ -67,6 +68,7 @@ import { contentRegistry } from '../registry/contentRegistry';
 import { lintContentBundle } from '../registry/linter';
 import { getAchievementProgressList } from '../sim/achievements';
 import { getFactionRankInfo, getFactionVendorOffers } from '../sim/factions';
+import { getActiveFactionBounties, isFactionBountyCompleted } from '../sim/factionBounties';
 import type {
   CharacterState,
   ContentId,
@@ -450,10 +452,12 @@ export function WorldMapView({
 }
 
 export function FactionsView({
+  saveState,
   activeChar,
   sendIntent,
   onOpenInCodex,
 }: {
+  saveState: SaveState;
   activeChar: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   onOpenInCodex?: (entryId: ContentId, category?: CodexCategoryId) => void;
@@ -653,6 +657,54 @@ export function FactionsView({
             </div>
           </div>
         )}
+
+        {/* v1.3.0 Rotating Regional Faction Bounties */}
+        <div
+          data-testid="faction-bounties-section"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5 mt-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold">
+              Daily Faction Bounties (Day {saveState.world.inWorldDay})
+            </h3>
+            <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+              Turn in surplus materials for Rep, Tokens &amp; Blueprints
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {getActiveFactionBounties(saveState.world.inWorldDay, contentRegistry).map((b) => {
+              const done = isFactionBountyCompleted(saveState, b.id, saveState.world.inWorldDay);
+              const invQty = activeChar.inventory
+                .filter((i) => i.itemId === b.requiredItemId && !i.locked)
+                .reduce((s, i) => s + i.quantity, 0);
+              const bankQty = saveState.sharedBank.items
+                .filter((i) => i.itemId === b.requiredItemId && !i.locked)
+                .reduce((s, i) => s + i.quantity, 0);
+              const owned = invQty + bankQty;
+              return (
+                <div
+                  key={b.id}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 space-y-1.5 text-xs"
+                >
+                  <div className="font-bold truncate">{b.title}</div>
+                  <div className="text-[10px] font-mono-num tabular-nums text-[var(--text-secondary)]">
+                    Have {owned}/{b.requiredQty} · +{b.rewardRep} Rep · +{b.rewardTokens} Tokens
+                  </div>
+                  <button
+                    type="button"
+                    disabled={done || owned < b.requiredQty}
+                    onClick={() =>
+                      sendIntent({ type: 'TURN_IN_FACTION_BOUNTY', bountyId: b.id })
+                    }
+                    className="w-full min-h-[30px] rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-[11px] font-bold disabled:opacity-45"
+                  >
+                    {done ? 'Completed' : 'Turn In'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </section>
     </div>
   );
@@ -1055,6 +1107,70 @@ export function SettingsView({
               Auto-sell junk when full
             </label>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-2 border-t border-[var(--border-hairline)]/50">
+            <label className="space-y-1">
+              <span className="font-semibold text-[var(--text-secondary)] block">
+                Auto-Repair Durability Threshold
+              </span>
+              <select
+                aria-label="Auto-Repair durability threshold"
+                data-testid="settings-auto-repair-threshold"
+                value={settings.autoRepairThresholdPct ?? 0}
+                onChange={(e) =>
+                  patchSettings({ autoRepairThresholdPct: Number(e.target.value) })
+                }
+                className="w-full min-h-[42px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-mono-num tabular-nums"
+              >
+                <option value={0}>Off (Manual Repair)</option>
+                <option value={25}>Below 25% Durability</option>
+                <option value={50}>Below 50% Durability</option>
+                <option value={75}>Below 75% Durability</option>
+              </select>
+            </label>
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 flex flex-col justify-center">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                Current Repair Estimate
+              </div>
+              {(() => {
+                let wornItems = 0;
+                let estCost = 0;
+                const eqLists = [
+                  Object.values(activeChar.equipment),
+                  Object.values(activeChar.toolBelt ?? {}),
+                  Object.values(activeChar.lifeskillEquipment ?? {}),
+                ];
+                for (const list of eqLists) {
+                  for (const inst of list) {
+                    if (inst && inst.maxDurability && (inst.durability ?? inst.maxDurability) < inst.maxDurability) {
+                      wornItems += 1;
+                      const missing = inst.maxDurability - (inst.durability ?? 0);
+                      estCost += Math.max(1, Math.round(missing * 0.5));
+                    }
+                  }
+                }
+                return (
+                  <div className="text-xs font-mono-num tabular-nums mt-0.5 flex items-center justify-between gap-2">
+                    <span>
+                      {wornItems === 0 ? 'All gear pristine' : `${wornItems} worn · ~${estCost.toLocaleString()}g`}
+                    </span>
+                    {wornItems > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sendIntent({ type: 'REPAIR_ALL_GEAR' });
+                          sendIntent({ type: 'REPAIR_ALL_TOOLS' });
+                        }}
+                        className="text-[11px] font-bold text-[var(--accent-gold)] underline"
+                      >
+                        Repair All
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1313,6 +1429,26 @@ export function SettingsView({
             />
             Larger Tap Targets (48px+)
           </label>
+          <label className="min-h-[38px] inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="settings-compact-density"
+              checked={!!settings.compactDensity}
+              onChange={(e) => patchSettings({ compactDensity: e.target.checked })}
+              className="accent-[var(--accent-gold)] h-4 w-4"
+            />
+            Compact Density Mode
+          </label>
+          <label className="min-h-[38px] inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="settings-wake-lock"
+              checked={!!settings.wakeLockEnabled}
+              onChange={(e) => patchSettings({ wakeLockEnabled: e.target.checked })}
+              className="accent-[var(--accent-gold)] h-4 w-4"
+            />
+            Keep Screen Awake (Mobile)
+          </label>
         </div>
       </section>
 
@@ -1461,6 +1597,37 @@ export function SettingsView({
               Restore pre-import backup
             </button>
           )}
+          <button
+            type="button"
+            data-testid="copy-debug-snapshot-btn"
+            onClick={() => {
+              const json = serializeDebugSnapshot(saveState, APP_VERSION);
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(json).then(
+                  () => {
+                    setImportStatusMsg({
+                      tone: 'ok',
+                      text: `Copied privacy-safe Debug Snapshot (v${APP_VERSION}, schema v${saveState.schemaVersion}).`,
+                    });
+                  },
+                  () => {
+                    setImportStatusMsg({
+                      tone: 'info',
+                      text: `Debug Snapshot ready: v${APP_VERSION}, schema v${saveState.schemaVersion}, WT${saveState.account.activeWorldTier ?? 1}.`,
+                    });
+                  }
+                );
+              } else {
+                setImportStatusMsg({
+                  tone: 'info',
+                  text: `Debug Snapshot ready: v${APP_VERSION}, schema v${saveState.schemaVersion}, WT${saveState.account.activeWorldTier ?? 1}.`,
+                });
+              }
+            }}
+            className="underline underline-offset-2 text-sky-300 hover:text-sky-200"
+          >
+            Copy Debug Snapshot
+          </button>
         </div>
 
         {legacyPasteOpen && (
@@ -1755,6 +1922,7 @@ export function OverflowScreenRenderer({
   if (route === 'factions') {
     return (
       <FactionsView
+        saveState={saveState}
         activeChar={activeChar}
         sendIntent={sendIntent}
         onOpenInCodex={onOpenInCodex}

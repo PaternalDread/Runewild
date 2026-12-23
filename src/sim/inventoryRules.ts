@@ -61,6 +61,52 @@ export const BULK_FILTER_PRESETS: Record<
   },
 };
 
+export const SALVAGE_RULESET_PRESETS: {
+  id: string;
+  label: string;
+  description: string;
+  filter: BulkActionFilter;
+}[] = [
+  {
+    id: 'safe_low_tier',
+    label: 'Safe: Poor & Common Gear',
+    description: 'Protects Uncommon+, locks, quest items, and Heirloom Vault.',
+    filter: { categories: ['gear'], tiers: ['poor', 'common'] },
+  },
+  {
+    id: 'protect_class_and_affixes',
+    label: 'Keep Class & Affix Gear',
+    description: 'Salvages <= Uncommon gear except matching class, lifeskill, or affixed items.',
+    filter: {
+      categories: ['gear'],
+      tiers: ['poor', 'common', 'uncommon'],
+      minAffixCountToProtect: 1,
+      protectMatchingClassGear: true,
+      protectLifeskillGear: true,
+    },
+  },
+  {
+    id: 'uncommon_tools_spare',
+    label: 'Spare Tools <= Uncommon',
+    description: 'Salvages unlocked <= Uncommon tools while keeping lifeskill gear safe.',
+    filter: {
+      categories: ['tool'],
+      tiers: ['poor', 'common', 'uncommon'],
+      protectLifeskillGear: true,
+    },
+  },
+  {
+    id: 'overflow_keep_rare',
+    label: 'Overflow: Keep Rare+',
+    description: 'Clears unlocked Poor/Common/Uncommon gear & tools; preserves Rare+ and affixes.',
+    filter: {
+      categories: ['gear', 'tool'],
+      tiers: ['poor', 'common', 'uncommon'],
+      minAffixCountToProtect: 1,
+    },
+  },
+];
+
 export const AUTO_EQUIP_AUTOMATION_ID = 'auto_equip_best_gear';
 // v1.0.3: Legacy Smithing Lv 20 + Combat Lv 20 + 250g unlock gate removed; Auto-Equip is free & immediately available.
 export const AUTO_EQUIP_UNLOCK_REQUIREMENTS = {
@@ -1049,10 +1095,41 @@ export interface BulkSalvagePreview {
   matchedInstanceIds: string[];
   totalItemCount: number;
   totalStackCount: number;
+  keptCount: number;
   totalXp: number;
+  projectedGold: number;
+  projectedShards: number;
   returnedTotals: { itemId: ContentId; tier: ItemTierId; quantity: number }[];
   skippedProtectedCount: number;
   blockedByCapacity: boolean;
+}
+
+function isProtectedBySalvageRules(
+  inst: ItemInstance,
+  itemDef: ItemDef,
+  filter: BulkActionFilter,
+  activeClassId?: ContentId
+): boolean {
+  const minAffixes = filter.minAffixCountToProtect ?? 0;
+  if (minAffixes > 0) {
+    const affixCount = (inst.affixes?.length ?? 0) + (inst.enchantmentIds?.length ?? 0);
+    if (affixCount >= minAffixes) return true;
+  }
+  if (filter.protectMatchingClassGear && activeClassId && itemDef.kind === 'equipment') {
+    const classReq = itemDef.equipSlot ? itemDef.allowedClassIds : undefined;
+    if (!classReq || classReq.length === 0 || classReq.includes(activeClassId)) {
+      return true;
+    }
+  }
+  if (filter.protectLifeskillGear) {
+    const isLifeskillTag = itemDef.tags.some((t) =>
+      ['lifeskill', 'gathering', 'crafting', 'profession', 'tool'].includes(t)
+    );
+    if (itemDef.equipDomain === 'lifeskill' || isLifeskillTag) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function previewBulkSalvage(params: {
@@ -1060,6 +1137,7 @@ export function previewBulkSalvage(params: {
   source: 'inventory' | 'bank' | 'overflow';
   maxSlots: number;
   filter: BulkActionFilter;
+  activeClassId?: ContentId;
   computeSalvage: (
     itemDef: ItemDef,
     tier: ItemTierId,
@@ -1068,7 +1146,7 @@ export function previewBulkSalvage(params: {
   computeXp?: (itemDef: ItemDef, tier: ItemTierId, quantity: number, reg: ContentRegistry) => number;
   registry?: ContentRegistry;
 }): BulkSalvagePreview {
-  const { items, maxSlots, filter, computeSalvage, computeXp } = params;
+  const { items, maxSlots, filter, activeClassId, computeSalvage, computeXp } = params;
   const registry = params.registry ?? contentRegistry;
   const tierSet = new Set(filter.tiers);
   const matchedInstanceIds: string[] = [];
@@ -1076,21 +1154,36 @@ export function previewBulkSalvage(params: {
   const returnMap = new Map<string, { itemId: ContentId; tier: ItemTierId; quantity: number }>();
   const groupedLines = new Map<string, BulkSalvagePreviewLine>();
   let totalItemCount = 0;
+  let keptCount = 0;
   let totalXp = 0;
+  let projectedGold = 0;
+  let projectedShards = 0;
   let skippedProtectedCount = 0;
 
   for (let i = 0; i < items.length; i++) {
     const inst = items[i];
     const itemDef = registry.items.get(inst.itemId);
-    if (!tierSet.has(inst.tier)) continue;
-    if (!matchesBulkCategory(inst, itemDef, filter.categories)) continue;
-    if (isItemProtectedFromBulk(inst, itemDef)) {
-      skippedProtectedCount += 1;
+    if (!tierSet.has(inst.tier) || !matchesBulkCategory(inst, itemDef, filter.categories)) {
+      keptCount += inst.quantity;
       continue;
     }
-    if (!itemDef) continue;
+    if (
+      isItemProtectedFromBulk(inst, itemDef) ||
+      (itemDef && isProtectedBySalvageRules(inst, itemDef, filter, activeClassId))
+    ) {
+      skippedProtectedCount += 1;
+      keptCount += inst.quantity;
+      continue;
+    }
+    if (!itemDef) {
+      keptCount += inst.quantity;
+      continue;
+    }
     const salv = computeSalvage(itemDef, inst.tier, registry);
-    if (salv.returnedItems.length === 0) continue;
+    if (salv.returnedItems.length === 0) {
+      keptCount += inst.quantity;
+      continue;
+    }
 
     matchedInstanceIds.push(inst.instanceId);
     matchedSet.add(inst.instanceId);
@@ -1099,16 +1192,25 @@ export function previewBulkSalvage(params: {
       ? computeXp(itemDef, inst.tier, inst.quantity, registry)
       : salv.xpGained * inst.quantity;
     totalXp += lineXp;
+    const tierMult = registry.itemTiers.get(inst.tier)?.valueMult ?? 1;
     for (const r of salv.returnedItems) {
+      const qtyAdded = r.quantity * inst.quantity;
+      const rDef = registry.items.get(r.itemId);
+      if (rDef) {
+        projectedGold += Math.round((rDef.baseValue ?? 0) * tierMult * qtyAdded);
+        if (r.itemId.includes('shard') || rDef.tags.includes('shard')) {
+          projectedShards += qtyAdded;
+        }
+      }
       const rKey = `${r.itemId}::${inst.tier}`;
       const prev = returnMap.get(rKey);
       if (prev) {
-        prev.quantity += r.quantity * inst.quantity;
+        prev.quantity += qtyAdded;
       } else {
         returnMap.set(rKey, {
           itemId: r.itemId,
           tier: inst.tier,
-          quantity: r.quantity * inst.quantity,
+          quantity: qtyAdded,
         });
       }
     }
@@ -1147,7 +1249,10 @@ export function previewBulkSalvage(params: {
     matchedInstanceIds,
     totalItemCount,
     totalStackCount: matchedInstanceIds.length,
+    keptCount,
     totalXp,
+    projectedGold,
+    projectedShards,
     returnedTotals,
     skippedProtectedCount,
     blockedByCapacity: matchedInstanceIds.length > 0 && !fits,

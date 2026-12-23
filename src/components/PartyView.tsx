@@ -29,6 +29,7 @@ import type {
   PartyMemberActivityState,
   PartyMode,
   PartyRole,
+  PartyTemplateTag,
   SaveState,
 } from '../types/schema';
 
@@ -99,6 +100,7 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
       : allChars.filter((c) => c.id !== activeChar.id).slice(0, MAX_PARTY_SIZE - 1).map((c) => c.id)
   );
   const [presetName, setPresetName] = useState('');
+  const [presetTemplateTag, setPresetTemplateTag] = useState<PartyTemplateTag>('dungeon_push');
 
   const effectiveMode: PartyMode = party?.mode ?? draftMode;
   const effectiveLeaderId = party?.leaderId ?? activeChar.id;
@@ -528,6 +530,42 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
                             </button>
                           </>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cur = Boolean(party.heroAiThresholds?.[ch.id]?.holdBurstForEliteOrBoss);
+                            sendIntent({
+                              type: 'SET_HERO_AI_THRESHOLD',
+                              characterId: ch.id,
+                              patch: { holdBurstForEliteOrBoss: !cur },
+                            });
+                          }}
+                          className={`min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold ${
+                            party.heroAiThresholds?.[ch.id]?.holdBurstForEliteOrBoss
+                              ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          Hold Burst
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cur = Boolean(party.heroAiThresholds?.[ch.id]?.prioritizeDispels);
+                            sendIntent({
+                              type: 'SET_HERO_AI_THRESHOLD',
+                              characterId: ch.id,
+                              patch: { prioritizeDispels: !cur },
+                            });
+                          }}
+                          className={`min-h-[28px] px-2 rounded-lg border text-[10px] font-semibold ${
+                            party.heroAiThresholds?.[ch.id]?.prioritizeDispels
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          Dispel First
+                        </button>
                       </div>
                     </>
                   ) : (
@@ -574,46 +612,84 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
-              placeholder="Preset name (e.g. Raid Core, Gathering Squad)"
-              className="flex-1 min-h-[36px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
+              placeholder="Formation name (e.g. Speed Farm, Dungeon Push, Gathering Crew)"
+              className="flex-1 min-w-[180px] min-h-[36px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs"
             />
+            <select
+              aria-label="Party formation template"
+              value={presetTemplateTag}
+              onChange={(e) => setPresetTemplateTag(e.target.value as PartyTemplateTag)}
+              className="min-h-[36px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-xs"
+            >
+              <option value="speed_farm">Speed Farm</option>
+              <option value="dungeon_push">Dungeon Push</option>
+              <option value="gathering_crew">Gathering Crew</option>
+              <option value="custom">Custom</option>
+            </select>
             <button
               type="button"
               data-testid="save-party-preset-btn"
               disabled={!party}
               onClick={() => {
                 sendIntent({
-                  type: 'SAVE_PARTY_PRESET',
-                  name: presetName.trim() || `${effectiveMode.toUpperCase()} Squad`,
+                  type: 'SAVE_PARTY_PRESET_EXTENDED',
+                  name:
+                    presetName.trim() ||
+                    (presetTemplateTag === 'speed_farm'
+                      ? 'Speed Farm'
+                      : presetTemplateTag === 'dungeon_push'
+                        ? 'Dungeon Push'
+                        : presetTemplateTag === 'gathering_crew'
+                          ? 'Gathering Crew'
+                          : `${effectiveMode.toUpperCase()} Squad`),
+                  templateTag: presetTemplateTag,
                 });
                 setPresetName('');
               }}
               className="min-h-[36px] px-3.5 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold disabled:opacity-45"
             >
-              Save Current
+              Save Formation
             </button>
           </div>
 
           {presets.length === 0 ? (
             <div className="text-xs text-[var(--text-secondary)] italic">
-              No presets saved yet. Form a party above and save a preset for quick switching.
+              No formations saved yet. Form a party above to bundle roles, gear/tool loadouts, bars &amp; talents.
             </div>
           ) : (
             <div className="space-y-1.5">
-              {presets.map((p) => (
+              {presets.map((p) => {
+                const snapCount = p.memberSnapshots ? Object.keys(p.memberSnapshots).length : 0;
+                const tagLabel =
+                  p.templateTag === 'speed_farm'
+                    ? 'Speed Farm'
+                    : p.templateTag === 'dungeon_push'
+                      ? 'Dungeon Push'
+                      : p.templateTag === 'gathering_crew'
+                        ? 'Gathering Crew'
+                        : null;
+                return (
                 <div
                   key={p.id}
                   className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="font-bold truncate">{p.name}</div>
+                    <div className="font-bold truncate flex items-center gap-1.5">
+                      <span className="truncate">{p.name}</span>
+                      {tagLabel && (
+                        <span className="text-[10px] font-mono-num uppercase tracking-wider text-[var(--accent-gold)] shrink-0">
+                          [{tagLabel}]
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[10px] font-mono-num text-[var(--text-secondary)] capitalize">
                       {p.mode} · {p.memberIds.length} members · {p.lootPolicy.replace('_', ' ')}
+                      {snapCount > 0 ? ` · ${snapCount} loadout/bar/talent snapshots` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -634,7 +710,8 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

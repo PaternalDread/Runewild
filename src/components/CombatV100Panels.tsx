@@ -510,6 +510,23 @@ export function InfiniteDungeonPanel({
             {floorPreview.enemyHpMult}x HP · {floorPreview.enemyDmgMult}x Dmg · {floorPreview.rewardMult}x Rewards
           </span>
         </div>
+        {(saveState.account.infiniteCheckpointsUnlocked?.length ?? 0) > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)] font-semibold">
+              Checkpoints:
+            </span>
+            {saveState.account.infiniteCheckpointsUnlocked!.map((cp) => (
+              <button
+                key={cp}
+                type="button"
+                onClick={() => setStartFloor(cp)}
+                className="min-h-[26px] px-2 rounded-lg border border-amber-500/45 bg-amber-500/12 text-amber-200 text-[10px] font-mono-num font-bold"
+              >
+                Floor {cp}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <button

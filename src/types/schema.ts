@@ -489,6 +489,12 @@ export type BulkItemCategory = 'junk' | 'gear' | 'tool' | 'material' | 'consumab
 export interface BulkActionFilter {
   categories: BulkItemCategory[];
   tiers: ItemTierId[];
+  /** Optional rule-based protection: protect gear with at least this many affixes/enchantments. */
+  minAffixCountToProtect?: number;
+  /** Optional rule-based protection: protect gear usable by the active character's class. */
+  protectMatchingClassGear?: boolean;
+  /** Optional rule-based protection: protect lifeskill/gathering/crafting gear & tools. */
+  protectLifeskillGear?: boolean;
 }
 
 export interface ShopStockEntry {
@@ -1188,6 +1194,20 @@ export interface PartyMemberState {
   manualRedeployRequired?: boolean;
 }
 
+export type PartyTemplateTag = 'speed_farm' | 'dungeon_push' | 'gathering_crew' | 'custom';
+
+export interface PartyPresetMemberSnapshot {
+  role: PartyRole;
+  activeDomain: 'combat' | 'lifeskill';
+  combatSlotItemIds: Record<string, string | null>;
+  lifeskillSlotItemIds: Record<string, string | null>;
+  toolSlotItemIds: Record<string, string | null>;
+  slottedAbilityIds: (ContentId | null)[];
+  flexAbilityId?: ContentId | null;
+  talentLoadoutKey?: TalentLoadoutKey;
+  talentAllocation?: TalentAllocationMap;
+}
+
 export interface PartyPreset {
   id: string;
   name: string;
@@ -1198,6 +1218,17 @@ export interface PartyPreset {
   lootPolicy: PartyLootPolicy;
   requireReadyCheck?: boolean;
   autoFollowLeader?: boolean;
+  /** v1.2.0 optional template tag and bundled loadout/bar/talent snapshots. */
+  templateTag?: PartyTemplateTag;
+  description?: string;
+  memberSnapshots?: Record<string, PartyPresetMemberSnapshot>;
+}
+
+export interface HeroAiThresholdConfig {
+  holdBurstForEliteOrBoss?: boolean;
+  aoeMinTargets?: number;
+  prioritizeDispels?: boolean;
+  healThresholdPct?: number;
 }
 
 export interface PersistentPartyState {
@@ -1215,6 +1246,8 @@ export interface PersistentPartyState {
   autoFollowLeader?: boolean;
   leaderFollowAuto?: boolean;
   pendingAutoPartyMode?: PartyMode;
+  /** v1.3.0 per-hero role-aware auto-cast AI thresholds. */
+  heroAiThresholds?: Record<string, HeroAiThresholdConfig>;
   active: boolean;
 }
 
@@ -1402,6 +1435,53 @@ export interface ActiveEventState {
   lastDeviceDay?: number;
 }
 
+export interface EncounterMemberMeter {
+  characterId: string;
+  name: string;
+  role: PartyRole;
+  damageDealt: number;
+  healingDone: number;
+  damageTaken: number;
+  activeTicks: number;
+  totalResourceTicks: number;
+  overcappedResourceTicks: number;
+  dryResourceTicks: number;
+  castsByAbility: Record<string, number>;
+  damageByAbility: Record<string, number>;
+}
+
+export interface EncounterMeterState {
+  encounterKind: 'open_world' | 'dungeon' | 'raid' | 'infinite';
+  label: string;
+  startedAtTick: TickCount;
+  elapsedTicks: number;
+  members: Record<string, EncounterMemberMeter>;
+  missedInterruptCount?: number;
+  peakSingleHitTaken?: number;
+  wipeCause?: string | null;
+  wipeDiagnosticDetail?: string | null;
+}
+
+export type ComboTag = 'Sunder' | 'Mark' | 'Hex' | 'Bleed' | 'Shock' | 'Ward';
+
+export interface ActiveComboPrimer {
+  tag: ComboTag;
+  sourceCharId: string;
+  sourceName: string;
+  expiresAtTick: TickCount;
+}
+
+export interface ComboTriggerFlash {
+  name: string;
+  primerTag: ComboTag;
+  detonatorTag: ComboTag;
+  kind: 'stagger' | 'burst' | 'shield';
+  bonusValue: number;
+  triggeredAtTick: TickCount;
+  sourceName: string;
+  chainLength: number;
+}
+
 export interface CombatRuntimeState {
   regionId: ContentId;
   enemyId: ContentId;
@@ -1427,6 +1507,14 @@ export interface CombatRuntimeState {
   usedOncePerCombatAbilityIds?: ContentId[];
   nextLogSeq?: number;
   summaryLog: CombatLogEntry[];
+  /** v1.2.0 Encounter DPS meter & wipe diagnostics. */
+  encounterMeter?: EncounterMeterState;
+  lastWipeCause?: string | null;
+  lastWipeDetail?: string | null;
+  lastWipeTick?: TickCount;
+  /** v1.3.0 Primer / Detonator party combo state. */
+  activeComboPrimer?: ActiveComboPrimer | null;
+  lastComboTrigger?: ComboTriggerFlash | null;
 }
 
 export interface RacialChoiceState {
@@ -1480,6 +1568,8 @@ export interface CharacterState {
   pactUsedDay?: number;
   classId: ContentId;
   subclassId?: ContentId;
+  /** v1.3.0 swap cooldown tick timestamp after changing subclass. */
+  subclassSwapCooldownUntilTick?: TickCount;
   classLevels: Record<ContentId, { level: number; xp: number }>;
   skills: Record<ContentId, { level: number; xp: number }>;
   hp: number;
@@ -1487,6 +1577,8 @@ export interface CharacterState {
   foodCooldownTicks?: number;
   resources: Partial<Record<ResourceId, number>>;
   slottedAbilityIds: (ContentId | null)[];
+  /** v1.2.0 higher-tier Flex cross-class ability slot (unlocked at Class Lv 50, WT2+, or Prestige 1+). */
+  flexAbilityId?: ContentId | null;
   combatAutoCastMode?: CombatAutoCastMode;
   equipment: Record<string, ItemInstance | null>;
   combatEquipment?: Record<string, ItemInstance | null>;
@@ -1580,7 +1672,42 @@ export interface AccountState {
   pendingActivityFeedEntries?: string[];
   consumableMigrationApplied?: boolean;
   consumableMigrationSummary?: string;
+  /** v1.2.0 Account-wide Rebirth Blueprint (party formations, loadouts, tool belts, salvage preset). */
+  rebirthAccountBlueprint?: RebirthAccountBlueprint;
+  /** v1.2.0 Rolling gold economy telemetry for effective Net Gold/hr. */
+  goldTelemetry?: GoldEconomyTelemetry;
+  /** v1.3.0 Rotating faction bounty completions by in-world day. */
+  completedBountiesByDay?: Record<string, string[]>;
+  /** v1.3.0 Traveling caravan merchant purchase counts by weekly window. */
+  caravanPurchasesByWindow?: Record<string, Record<string, number>>;
+  /** v1.3.0 Guaranteed Infinite Dungeon checkpoint floors (every 25/50 floors). */
+  infiniteCheckpointsUnlocked?: number[];
   stats?: AccountStats;
+}
+
+export interface RebirthCharacterLoadoutSnapshot {
+  activeDomain: 'combat' | 'lifeskill';
+  combatSlotItemIds: Record<string, string | null>;
+  lifeskillSlotItemIds: Record<string, string | null>;
+  toolSlotItemIds: Record<string, string | null>;
+  slottedAbilityIds: (ContentId | null)[];
+  flexAbilityId?: ContentId | null;
+}
+
+export interface RebirthAccountBlueprint {
+  savedAtTick: TickCount;
+  label?: string;
+  partyPresets: PartyPreset[];
+  characterLoadouts: Record<string, RebirthCharacterLoadoutSnapshot>;
+  salvageRuleFilter?: BulkActionFilter;
+}
+
+export interface GoldEconomyTelemetry {
+  windowStartTick: TickCount;
+  grossGoldEarned: number;
+  vendorTaxPaid: number;
+  repairWearGold: number;
+  consumableBurnGold: number;
 }
 
 export interface WorldState {
@@ -1629,6 +1756,12 @@ export interface SettingsState {
   autoCastEnabled?: boolean;
   simSpeedMultiplier?: number;
   autoCheckUpdates?: boolean;
+  /** v1.1.3 QoL: auto-repair equipped gear/tools below this durability % (0 = off). */
+  autoRepairThresholdPct?: number;
+  /** v1.1.3 QoL: tighter list/card padding density mode. */
+  compactDensity?: boolean;
+  /** v1.1.3 QoL: optional Screen Wake Lock for mobile play. */
+  wakeLockEnabled?: boolean;
   devCheats?: DevCheatFlags;
   notifications: Record<string, boolean>;
   onboardingCompleted: boolean;
@@ -1674,6 +1807,14 @@ export interface OfflineSummary {
   spilledToBankCount: number;
   overflowStashAddedCount: number;
   pausedSlotLabels: string[];
+  /** v1.1.3 Offline Debrief bottleneck telemetry. */
+  bottlenecks?: OfflineBottleneck[];
+}
+
+export interface OfflineBottleneck {
+  id: 'bank_cap' | 'missing_tool' | 'empty_food' | 'repair_wear';
+  label: string;
+  detail: string;
 }
 
 export type SimEvent =
@@ -2867,4 +3008,57 @@ export type GameIntent =
     }
   | {
       type: 'SALVAGE_ALL_LEGACY_GEAR';
+    }
+  | {
+      type: 'COMPACT_ALL_STACKS';
+      source?: 'inventory' | 'bank' | 'both';
+    }
+  | {
+      type: 'REFILL_FOOD_FROM_BANK';
+    }
+  | {
+      type: 'UNDO_LAST_SINGLE_DISPOSITION';
+      item: ItemInstance;
+      goldDelta: number;
+    }
+  | {
+      type: 'ENQUEUE_RECIPE_CHAIN';
+      recipeId: ContentId;
+      quantity?: number;
+    }
+  | {
+      type: 'SET_FLEX_ABILITY';
+      characterId?: string;
+      abilityId: ContentId | null;
+    }
+  | {
+      type: 'SAVE_REBIRTH_ACCOUNT_BLUEPRINT';
+      label?: string;
+      salvageRuleFilter?: BulkActionFilter;
+    }
+  | {
+      type: 'APPLY_REBIRTH_ACCOUNT_BLUEPRINT';
+    }
+  | {
+      type: 'CLEAR_REBIRTH_ACCOUNT_BLUEPRINT';
+    }
+  | {
+      type: 'SAVE_PARTY_PRESET_EXTENDED';
+      name: string;
+      presetId?: string;
+      templateTag?: PartyTemplateTag;
+      description?: string;
+    }
+  | {
+      type: 'SET_HERO_AI_THRESHOLD';
+      characterId: string;
+      patch: Partial<HeroAiThresholdConfig>;
+    }
+  | {
+      type: 'TURN_IN_FACTION_BOUNTY';
+      bountyId: string;
+    }
+  | {
+      type: 'BUY_CARAVAN_ITEM';
+      offerId: string;
     };

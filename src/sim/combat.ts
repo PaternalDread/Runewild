@@ -51,6 +51,17 @@ import {
   type DropEncounterSource,
 } from './worldTierRules';
 import {
+  createEncounterMeter,
+  diagnoseWipeCause,
+  recordEncounterDamage,
+  recordEncounterDamageTaken,
+  recordEncounterHealing,
+  recordEncounterMissedInterrupt,
+  tickEncounterMeter,
+} from './encounterMeter';
+import { processAbilityComboInPlace } from './partyCombos';
+import { getSubclassSignaturePassive } from './subclassPassives';
+import {
   MAX_PARTY_SIZE,
   appendActivityFeedEntry,
   evaluateRaidReadinessGate,
@@ -485,6 +496,16 @@ export function computeCombatDerivedStats(
   blockPct += specBonus.blockPct;
   armor += specBonus.armorBonus;
   damageMultPct += specBonus.damageMultPct;
+  // v1.3.0 Subclass signature passive bonus
+  const subPassive = getSubclassSignaturePassive(character.subclassId);
+  if (subPassive) {
+    critChancePct += subPassive.critChancePct;
+    damageMultPct += subPassive.damageMultPct;
+    if (subPassive.armorPct > 0) {
+      armor = Math.round(armor * (1 + subPassive.armorPct / 100));
+    }
+  }
+
   resistances.poison += specBonus.poisonResistPct;
 
   // Active status modifiers on player
@@ -2062,6 +2083,56 @@ export function setSlottedAbilityOnDraft(params: {
   return true;
 }
 
+export const FLEX_ABILITY_UNLOCK_CLASS_LEVEL = 50;
+
+export function isFlexSlotUnlocked(
+  character: CharacterState,
+  account: AccountState
+): boolean {
+  const maxClassLv = Math.max(
+    character.classLevels[character.classId]?.level ?? 1,
+    ...Object.values(character.classLevels).map((c) => c?.level ?? 1)
+  );
+  if (maxClassLv >= FLEX_ABILITY_UNLOCK_CLASS_LEVEL) return true;
+  if ((account.activeWorldTier ?? 1) >= 2 || (account.highestWorldTierUnlocked ?? 1) >= 2) {
+    return true;
+  }
+  if ((account.accountPrestigeCount ?? 0) >= 1) return true;
+  return false;
+}
+
+export function setFlexAbilityOnDraft(params: {
+  character: CharacterState;
+  account: AccountState;
+  abilityId: ContentId | null;
+  registry: ContentRegistry;
+  ignoreRequirements?: boolean;
+}): { ok: boolean; reason?: string } {
+  const { character, account, abilityId, registry, ignoreRequirements } = params;
+  if (abilityId === null) {
+    character.flexAbilityId = null;
+    return { ok: true };
+  }
+  if (!ignoreRequirements && !isFlexSlotUnlocked(character, account)) {
+    return {
+      ok: false,
+      reason: `Unlocks at Class Lv ${FLEX_ABILITY_UNLOCK_CLASS_LEVEL}, World Tier 2+, or Prestige 1+.`,
+    };
+  }
+  const abDef = registry.abilities.get(abilityId);
+  if (!abDef) return { ok: false, reason: 'Ability not found.' };
+  // Disallow race signature abilities in the cross-class Flex slot
+  const isRaceSignature = registry.races.all().some((r) => r.signatureAbilityId === abilityId);
+  if (isRaceSignature) {
+    return { ok: false, reason: 'Racial signature abilities cannot occupy the Flex slot.' };
+  }
+  if (character.slottedAbilityIds.includes(abilityId)) {
+    return { ok: false, reason: 'Already slotted in your core 1–4 ability bar.' };
+  }
+  character.flexAbilityId = abilityId;
+  return { ok: true };
+}
+
 const ONCE_PER_COMBAT_ABILITIES = new Set([
   'ab_valeri_adapt',
   'ab_lumen_lucky_dodge',
@@ -2170,6 +2241,7 @@ function executePlayerAbilityInCombat(params: {
   if (ability.healCoeff && ability.healCoeff > 0) {
     healed = Math.max(1, Math.round(stats.maxHp * ability.healCoeff * (1 + subBoostHealPct / 100)));
     character.hp = Math.min(stats.maxHp, character.hp + healed);
+    recordEncounterHealing(cs.encounterMeter, character.id, character.name, 'dps', healed, ability.id);
   }
 
   if (ability.damageCoeff > 0 && ability.targeting !== 'self') {
@@ -2231,6 +2303,31 @@ function executePlayerAbilityInCombat(params: {
     }
     cs.enemyHp = Math.max(0, cs.enemyHp - dmgDealt);
     recordDamageDealtStatInPlace(character, dmgDealt);
+    recordEncounterDamage(cs.encounterMeter, character.id, character.name, 'dps', dmgDealt, ability.id);
+  }
+  // v1.3.0 Primer / Detonator party combo resolution
+  {
+    const comboRes = processAbilityComboInPlace({
+      cs,
+      character,
+      ability,
+      baseDamageDealt: dmgDealt,
+      currentTick,
+      partySize: 1 + (cs.partyMembers?.length ?? 0),
+    });
+    if (comboRes.triggered && comboRes.bonusDamage > 0 && cs.enemyHp > 0) {
+      cs.enemyHp = Math.max(0, cs.enemyHp - comboRes.bonusDamage);
+      recordDamageDealtStatInPlace(character, comboRes.bonusDamage);
+      recordEncounterDamage(
+        cs.encounterMeter,
+        character.id,
+        character.name,
+        'dps',
+        comboRes.bonusDamage,
+        ability.id
+      );
+      dmgDealt += comboRes.bonusDamage;
+    }
   }
   recordAbilityCastStatInPlace(character);
 
@@ -2288,7 +2385,10 @@ export function triggerAbilityOnDraft(params: {
   if (!cs || (character.activeTask.kind !== 'combat' && character.activeTask.kind !== 'dungeon')) {
     return false;
   }
-  if (!character.slottedAbilityIds.includes(abilityId)) return false;
+  const isSlotted =
+    character.slottedAbilityIds.includes(abilityId) ||
+    character.flexAbilityId === abilityId;
+  if (!isSlotted) return false;
 
   const ability = registry.abilities.get(abilityId);
   const enemy = registry.enemies.get(cs.enemyId);
@@ -2712,6 +2812,22 @@ function handleEnemyDefeatedInCombat(params: {
       });
       grantAccountXpOnDraft(state, 25 + clearedFloor * 8, events);
       syncUnlockedWorldTiersInPlace(state);
+      // v1.3.0 Guaranteed checkpoint room unlock every 25 / 50 floors
+      if (clearedFloor % 25 === 0) {
+        const cps = new Set(state.account.infiniteCheckpointsUnlocked ?? []);
+        cps.add(clearedFloor);
+        state.account.infiniteCheckpointsUnlocked = Array.from(cps).sort((a, b) => a - b);
+        appendCombatLog(
+          cs,
+          character.id,
+          state.account,
+          currentTick,
+          'dungeon',
+          'Infinite Checkpoint',
+          `Checkpoint Room unlocked at Floor ${clearedFloor}!`,
+          true
+        );
+      }
       events.push({
         type: 'INFINITE_FLOOR_CLEARED',
         characterId: character.id,
@@ -3139,6 +3255,55 @@ export function advanceCombatInPlace(params: {
     return;
   }
 
+  // v1.2.0 Encounter DPS Meter (lightweight, O(partySize))
+  if (!cs.encounterMeter) {
+    const kind = cs.infiniteDungeonRun
+      ? 'infinite'
+      : cs.dungeonRun
+      ? (registry.dungeons.get(cs.dungeonRun.dungeonId)?.isRaid ? 'raid' : 'dungeon')
+      : 'open_world';
+    const label = cs.infiniteDungeonRun
+      ? `Infinite Floor ${cs.infiniteDungeonRun.floor}`
+      : cs.dungeonRun
+      ? registry.strings.t(registry.dungeons.get(cs.dungeonRun.dungeonId)?.nameKey ?? cs.dungeonRun.dungeonId)
+      : registry.strings.t(enemy.nameKey);
+    cs.encounterMeter = createEncounterMeter(kind, label, Math.max(0, currentTick - step + 1));
+  }
+  {
+    const cDef = registry.classes.get(character.classId);
+    const primRes = cDef?.resources?.[0];
+    const primVal = primRes ? character.resources[primRes] : undefined;
+    const primRatio = primVal !== undefined ? Math.min(1, Math.max(0, primVal / 100)) : undefined;
+    const parts: {
+      characterId: string;
+      name: string;
+      role: 'tank' | 'healer' | 'dps' | 'support' | 'hybrid';
+      alive: boolean;
+      primaryResourceRatio?: number;
+    }[] = [
+      {
+        characterId: character.id,
+        name: character.name,
+        role: 'dps',
+        alive: character.hp > 0,
+        primaryResourceRatio: primRatio,
+      },
+    ];
+    if (cs.partyMembers && cs.partyMembers.length > 0) {
+      for (const pm of cs.partyMembers) {
+        const mChar = state.characters[pm.characterId];
+        if (!mChar || mChar.id === character.id) continue;
+        parts.push({
+          characterId: pm.characterId,
+          name: mChar.name,
+          role: pm.role ?? 'dps',
+          alive: pm.alive && pm.hp > 0,
+        });
+      }
+    }
+    tickEncounterMeter(cs.encounterMeter, parts, step);
+  }
+
   // 3. Status Effects DoTs / HoTs / Expirations
   for (let i = cs.enemyStatuses.length - 1; i >= 0; i--) {
     const se = cs.enemyStatuses[i];
@@ -3279,8 +3444,11 @@ export function advanceCombatInPlace(params: {
     let bestPriority = -1;
     let bestScore = -1;
 
-    for (let i = 0; i < character.slottedAbilityIds.length; i++) {
-      const abId = character.slottedAbilityIds[i];
+    const castableSlots: (ContentId | null)[] = character.flexAbilityId
+      ? [...character.slottedAbilityIds, character.flexAbilityId]
+      : character.slottedAbilityIds;
+    for (let i = 0; i < castableSlots.length; i++) {
+      const abId = castableSlots[i];
       if (!abId) continue;
       if ((cs.abilityCooldowns[abId] ?? 0) > 0) continue;
       if (
@@ -3313,15 +3481,41 @@ export function advanceCombatInPlace(params: {
         selfStatus !== undefined &&
         !cs.playerStatuses.some((ps) => ps.statusId === selfStatus.statusId);
 
+      const aiCfg = state.account.partyState?.heroAiThresholds?.[character.id];
+      const isEliteOrBoss =
+        enemy.tier === 'boss' ||
+        enemy.tier === 'world_boss' ||
+        enemy.tier === 'elite' ||
+        Boolean(enemy.isInstancedBoss) ||
+        Boolean(enemy.isElite) ||
+        Boolean(cs.infiniteDungeonRun?.isBossFloor) ||
+        Boolean(cs.dungeonRun);
+      const isBurstAbility = abDef.damageCoeff >= 2.0;
+      const isDispel =
+        abDef.id.includes('dispel') ||
+        abDef.id.includes('cleanse') ||
+        abDef.id.includes('purge');
+      const playerHasDebuff = cs.playerStatuses.some((ps) => {
+        const def = registry.statusEffects.get(ps.statusId);
+        return def && (def.kind === 'dot' || def.kind === 'debuff');
+      });
+
+      const healThresh = (aiCfg?.healThresholdPct ?? 55) / 100;
       let priority = -1;
       let score = 0;
-      if ((hasHeal || isShield) && hpRatio < 0.55) {
+      if (aiCfg?.prioritizeDispels && isDispel && playerHasDebuff) {
+        priority = 4;
+        score = 200;
+      } else if ((hasHeal || isShield) && hpRatio < healThresh) {
         priority = 3;
         score = (abDef.healCoeff ?? 0) * 100 + (isShield ? 30 : 0);
       } else if (selfBuffMissing && abDef.targeting === 'self' && !hasHeal) {
         priority = 2;
         score = 10 + (abDef.damageCoeff ?? 0);
       } else if (abDef.damageCoeff > 0 && abDef.targeting !== 'self') {
+        if (aiCfg?.holdBurstForEliteOrBoss && isBurstAbility && !isEliteOrBoss) {
+          continue;
+        }
         priority = 1;
         score = abDef.damageCoeff;
       }
@@ -3441,6 +3635,7 @@ export function advanceCombatInPlace(params: {
         }
         cs.enemyHp = Math.max(0, cs.enemyHp - dmg);
         recordDamageDealtStatInPlace(character, dmg);
+        recordEncounterDamage(cs.encounterMeter, character.id, character.name, 'dps', dmg, null);
         if (stats.lifestealPct > 0 && dmg > 0) {
           const leech = Math.max(1, Math.round((dmg * stats.lifestealPct) / 100));
           character.hp = Math.min(stats.maxHp, character.hp + leech);
@@ -3645,6 +3840,10 @@ export function advanceCombatInPlace(params: {
           }
           character.hp = Math.max(0, character.hp - abDmg);
           recordDamageTakenStatInPlace(character, abDmg);
+          recordEncounterDamageTaken(cs.encounterMeter, character.id, character.name, 'dps', abDmg);
+          if (abDef.damageCoeff >= 1.5) {
+            recordEncounterMissedInterrupt(cs.encounterMeter);
+          }
           if (abDef.appliesStatus) {
             const poisonImmune =
               getRacialRuleValue(character, 'tireless', 'poisonImmune', registry) > 0;
@@ -3754,6 +3953,7 @@ export function advanceCombatInPlace(params: {
             }
             character.hp = Math.max(0, character.hp - eDmg);
             recordDamageTakenStatInPlace(character, eDmg);
+            recordEncounterDamageTaken(cs.encounterMeter, character.id, character.name, 'dps', eDmg);
             appendCombatLog(
               cs,
               character.id,
@@ -3861,6 +4061,19 @@ export function advanceCombatInPlace(params: {
         mChar.hp = mChar.maxHp;
       }
       releasePartyMembersInPlace(state, character, 'wiped', events);
+    }
+
+    // v1.2.0 Wipe diagnostic summary
+    const diag = diagnoseWipeCause({
+      meter: cs.encounterMeter,
+      leaderMaxHp: character.maxHp,
+    });
+    cs.lastWipeCause = diag.cause;
+    cs.lastWipeDetail = diag.detail;
+    cs.lastWipeTick = currentTick;
+    if (cs.encounterMeter) {
+      cs.encounterMeter.wipeCause = diag.cause;
+      cs.encounterMeter.wipeDiagnosticDetail = diag.detail;
     }
 
     // Respawn safely and halt combat cleanly

@@ -27,14 +27,21 @@ import { contentRegistry } from '../registry/contentRegistry';
 import {
   AUTO_CAST_BASIC_UNLOCK_CLASS_LEVEL,
   AUTO_CAST_FULL_UNLOCK_CLASS_LEVEL,
+  FLEX_ABILITY_UNLOCK_CLASS_LEVEL,
   MAX_COMBAT_LOG_ENTRIES,
   computeCombatDerivedStats,
   dedupeAndCapCombatLog,
   getCombatTriangleModifiers,
   getEffectiveCombatAutoCastMode,
   getMaxUnlockedAutoCastMode,
+  isFlexSlotUnlocked,
   sortEnemiesForRegion,
 } from '../sim/combat';
+import { summarizeEncounterMeter } from '../sim/encounterMeter';
+import {
+  getSubclassSignaturePassive,
+  getSubclassSwapCooldownRemainingTicks,
+} from '../sim/subclassPassives';
 import {
   getRegionById,
   getRegionDisplayName,
@@ -141,6 +148,7 @@ export function CombatView({
   const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
+  const [meterExpanded, setMeterExpanded] = useState(true);
   const [stance, setStance] = useState<'aggressive' | 'balanced' | 'defensive'>('balanced');
 
   // Reduced-motion guard (settings toggle OR system prefers-reduced-motion)
@@ -562,6 +570,53 @@ export function CombatView({
                 );
               })}
             </div>
+            {/* v1.2.0 Flex Cross-Class Ability Slot */}
+            {(() => {
+              const flexUnlocked = isFlexSlotUnlocked(activeChar, saveState.account);
+              const crossClassOptions = contentRegistry.abilities
+                .all()
+                .filter(
+                  (ab) =>
+                    !activeChar.slottedAbilityIds.includes(ab.id) &&
+                    !contentRegistry.races.all().some((r) => r.signatureAbilityId === ab.id)
+                )
+                .slice(0, 60);
+              return (
+                <label
+                  data-testid="flex-ability-slot"
+                  className="rounded-xl border border-violet-500/40 bg-violet-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-[11px] font-bold text-violet-200 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                    Flex Cross-Class Slot
+                    {!flexUnlocked && (
+                      <span className="text-[10px] font-mono-num text-[var(--text-secondary)]">
+                        (Unlocks Class Lv {FLEX_ABILITY_UNLOCK_CLASS_LEVEL} / WT2+ / P1+)
+                      </span>
+                    )}
+                  </span>
+                  <select
+                    aria-label="Select Flex cross-class ability"
+                    disabled={!flexUnlocked}
+                    value={activeChar.flexAbilityId ?? ''}
+                    onChange={(e) =>
+                      sendIntent({
+                        type: 'SET_FLEX_ABILITY',
+                        abilityId: e.target.value || null,
+                      })
+                    }
+                    className="min-w-[180px] text-[11px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-1 disabled:opacity-50"
+                  >
+                    <option value="">Empty</option>
+                    {crossClassOptions.map((ab) => (
+                      <option key={ab.id} value={ab.id}>
+                        {contentRegistry.strings.t(ab.nameKey)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })()}
             {/* Ability Pool Quick-Assign Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
               {availableAbilities.map(({ ab, unlocked }) => {
@@ -1495,6 +1550,144 @@ export function CombatView({
           selectedPartyIds={activePartyFollowerIds}
         />
       )}
+
+      {/* v1.3.0 Subclass Signature Passive & Swap Cooldown */}
+      {(() => {
+        const sp = getSubclassSignaturePassive(activeChar.subclassId);
+        const cdTicks = getSubclassSwapCooldownRemainingTicks(activeChar, saveState.totalTicks);
+        if (!sp && cdTicks <= 0) return null;
+        return (
+          <div
+            data-testid="subclass-passive-banner"
+            className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          >
+            {sp && (
+              <span>
+                <strong className="text-indigo-200">{sp.name}:</strong>{' '}
+                <span className="text-[var(--text-secondary)] font-mono-num">{sp.summary}</span>
+              </span>
+            )}
+            {cdTicks > 0 && (
+              <span className="font-mono-num tabular-nums text-amber-300">
+                Swap CD: {Math.ceil(cdTicks * 0.1)}s
+              </span>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* v1.3.0 Primer / Detonator Combo Trigger Flash (honors reduced motion) */}
+      {cs?.lastComboTrigger && (
+        <div
+          data-testid="combo-trigger-flash"
+          className={`rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 ${
+            reduceMotion ? '' : 'transition-all duration-300'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="h-4 w-4 text-amber-300 shrink-0" />
+            <span className="truncate">
+              <strong>{cs.lastComboTrigger.name}</strong> ({cs.lastComboTrigger.primerTag} →{' '}
+              {cs.lastComboTrigger.detonatorTag}) ·{' '}
+              {cs.lastComboTrigger.kind === 'shield'
+                ? `+${cs.lastComboTrigger.bonusValue.toLocaleString()} Party Shield`
+                : `+${cs.lastComboTrigger.bonusValue.toLocaleString()} Burst`}
+            </span>
+          </div>
+          <span className="font-mono-num tabular-nums text-[10px] shrink-0">
+            {cs.lastComboTrigger.chainLength}x Chain
+          </span>
+        </div>
+      )}
+
+      {/* v1.2.0 Wipe Cause Diagnostic Banner */}
+      {cs?.lastWipeCause && (
+        <div
+          data-testid="wipe-cause-banner"
+          className="rounded-xl border border-rose-500/45 bg-rose-500/10 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-200"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Skull className="h-4 w-4 text-rose-400 shrink-0" />
+            <span className="truncate">
+              <strong>Last Wipe Cause: {cs.lastWipeCause}</strong>
+              {cs.lastWipeDetail ? ` — ${cs.lastWipeDetail}` : ''}
+            </span>
+          </div>
+          {cs.lastWipeTick !== undefined && (
+            <span className="font-mono-num tabular-nums text-[10px] text-rose-300 shrink-0">
+              {Math.round(cs.lastWipeTick * 0.1)}s
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* v1.2.0 Encounter DPS Meter */}
+      {(combatMode === 'hunting' || showActiveArenaHere) && cs?.encounterMeter && (() => {
+        const rows = summarizeEncounterMeter(cs.encounterMeter);
+        if (rows.length === 0) return null;
+        return (
+          <section
+            data-testid="encounter-dps-meter"
+            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] overflow-hidden"
+          >
+            <button
+              type="button"
+              onClick={() => setMeterExpanded((v) => !v)}
+              aria-expanded={meterExpanded}
+              className="w-full min-h-[48px] px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-elevated)]/40"
+            >
+              <div>
+                <h2 className="font-display text-sm font-bold">
+                  Encounter DPS Meter — {cs.encounterMeter.label}
+                </h2>
+                <p className="text-[11px] font-mono-num tabular-nums text-[var(--text-secondary)]">
+                  {rows.length} hero{rows.length === 1 ? '' : 'es'} ·{' '}
+                  {Math.max(1, Math.round(cs.encounterMeter.elapsedTicks * 0.1))}s elapsed
+                </p>
+              </div>
+              {meterExpanded ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+            </button>
+            {meterExpanded && (
+              <div className="px-4 sm:px-5 pb-4 overflow-x-auto">
+                <table className="w-full text-[11px] font-mono-num tabular-nums">
+                  <thead>
+                    <tr className="text-left text-[10px] uppercase tracking-wider text-[var(--text-secondary)] border-b border-[var(--border-hairline)]">
+                      <th className="py-1.5 pr-3">Hero</th>
+                      <th className="py-1.5 pr-3 text-right">DPS</th>
+                      <th className="py-1.5 pr-3 text-right">HPS</th>
+                      <th className="py-1.5 pr-3 text-right">Uptime</th>
+                      <th className="py-1.5 pr-3 text-right">Overcap %</th>
+                      <th className="py-1.5">Top Ability</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => {
+                      const topAbName =
+                        r.topAbilityId && r.topAbilityId !== 'auto_attack'
+                          ? contentRegistry.strings.t(
+                              contentRegistry.abilities.get(r.topAbilityId)?.nameKey ?? r.topAbilityId
+                            )
+                          : 'Auto-Attack';
+                      return (
+                        <tr key={r.characterId} className="border-b border-[var(--border-hairline)]/40 last:border-0">
+                          <td className="py-1.5 pr-3 font-bold font-sans">{r.name}</td>
+                          <td className="py-1.5 pr-3 text-right text-amber-300">{r.dps.toLocaleString()}</td>
+                          <td className="py-1.5 pr-3 text-right text-emerald-300">{r.hps.toLocaleString()}</td>
+                          <td className="py-1.5 pr-3 text-right">{r.uptimePct}%</td>
+                          <td className={`py-1.5 pr-3 text-right ${r.overcappedResourcePct >= 40 ? 'text-amber-400' : ''}`}>
+                            {r.overcappedResourcePct}%
+                          </td>
+                          <td className="py-1.5 truncate max-w-[160px] font-sans">{topAbName}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Collapsible Summary Combat Log (Hunting Grounds or active encounter) */}
       {(combatMode === 'hunting' || showActiveArenaHere) && (

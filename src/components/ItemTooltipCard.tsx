@@ -17,6 +17,12 @@ const GENERIC_CLICHE_PATTERNS = [
   /legendary power awaits/i,
   /forge your destiny/i,
   /harness the power/i,
+  /^in the realm of/i,
+  /^in a world where/i,
+  /^step into/i,
+  /^whether you're/i,
+  /^discover the secrets/i,
+  /^unlock the true/i,
 ];
 
 function sanitizeKaeldrinFlavor(line: string | undefined): string | null {
@@ -68,7 +74,7 @@ export function ItemTooltipCard({
       </div>
 
       {/* Layer 2: Mechanics */}
-      <div className="border-t border-[var(--border-hairline)]/60 pt-2 space-y-1 text-[var(--text-primary)]">
+      <div className="border-t border-[var(--border-hairline)]/60 pt-2 space-y-1 text-[var(--text-primary)] tabular-nums">
         {mechanics}
       </div>
 

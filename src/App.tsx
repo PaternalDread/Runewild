@@ -84,6 +84,7 @@ import type {
   CharacterState,
   ContentId,
   GameIntent,
+  ItemInstance,
   OfflineSummary,
   SaveState,
   SimEvent,
@@ -346,6 +347,12 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const [offlineSummary, setOfflineSummary] = useState<OfflineSummary | null>(
     () => initialBootRef.current!.offlineSummary
   );
+  const [undoToast, setUndoToast] = useState<{
+    label: string;
+    item: ItemInstance;
+    goldDelta: number;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const [saveMeta, setSaveMeta] = useState<SaveMetaIndex | null>(() =>
     typeof window === 'undefined' ? null : getAtomicSaveMeta(getUnifiedStorage())
   );
@@ -776,8 +783,35 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   const sendIntent = useCallback(
     (intent: GameIntent) => {
       const current = saveStateRef.current;
+      let capturedUndo: { label: string; item: ItemInstance; goldDelta: number } | null = null;
+      if (intent.type === 'SHOP_SELL' || intent.type === 'SALVAGE_ITEM') {
+        const curChar = current.characters[current.activeCharacterId];
+        const found = curChar?.inventory.find((i) => i.instanceId === intent.instanceId);
+        if (found) {
+          const itemDef = contentRegistry.items.get(found.itemId);
+          const itemName = itemDef ? contentRegistry.strings.t(itemDef.nameKey) : found.itemId;
+          capturedUndo = {
+            label: `${intent.type === 'SHOP_SELL' ? 'Sold' : 'Salvaged'} ${found.quantity}× ${itemName}`,
+            item: { ...found },
+            goldDelta: 0,
+          };
+        }
+      }
       const result = dispatchIntent(current, intent, contentRegistry);
       if (result.state !== current) {
+        if (capturedUndo) {
+          const beforeGold = current.characters[current.activeCharacterId]?.carriedGold ?? 0;
+          const afterGold = result.state.characters[result.state.activeCharacterId]?.carriedGold ?? 0;
+          capturedUndo.goldDelta = Math.max(0, afterGold - beforeGold);
+          setUndoToast(capturedUndo);
+          if (undoTimerRef.current !== null) {
+            window.clearTimeout(undoTimerRef.current);
+          }
+          undoTimerRef.current = window.setTimeout(() => {
+            setUndoToast(null);
+            undoTimerRef.current = null;
+          }, 5000);
+        }
         saveStateRef.current = result.state;
         setSaveState(result.state);
         if (
@@ -799,6 +833,34 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     },
     [appendEvents, persistNow]
   );
+
+  // Optional Screen Wake Lock for mobile play (safely guarded where unsupported)
+  useEffect(() => {
+    if (!saveState.settings.wakeLockEnabled) return;
+    if (typeof navigator === 'undefined') return;
+    const wakeLockApi = (navigator as unknown as {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    }).wakeLock;
+    if (!wakeLockApi?.request) return;
+    let active = true;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    void wakeLockApi
+      .request('screen')
+      .then((s) => {
+        if (!active) {
+          void s.release();
+          return;
+        }
+        sentinel = s;
+      })
+      .catch(() => {
+        // Ignore permission/battery-saver rejections silently
+      });
+    return () => {
+      active = false;
+      if (sentinel) void sentinel.release().catch(() => {});
+    };
+  }, [saveState.settings.wakeLockEnabled]);
 
   // Live 10Hz Simulation Loop (0.1s ticks, scaled by Dev simSpeedMultiplier 1-20x); pauses safely when blocking modals are open
   useEffect(() => {
@@ -1577,7 +1639,10 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
       <div
         id="runewild-app-shell"
-        className="min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row"
+        data-density={saveState.settings.compactDensity ? 'compact' : 'comfortable'}
+        className={`min-h-screen overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row ${
+          saveState.settings.compactDensity ? 'text-[13px]' : ''
+        }`}
       >
         {/* Widescreen Desktop Navigation Sidebar (>= 1024px) */}
         <aside
@@ -2428,8 +2493,87 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         {/* NPC Branching Dialogue Modal */}
         <DialogueModal saveState={saveState} activeChar={activeChar} sendIntent={sendIntent} />
 
-        {/* Offline Catch-Up Summary Modal */}
-        <OfflineSummaryModal summary={offlineSummary} onDismiss={() => setOfflineSummary(null)} />
+        {/* Offline Debrief Modal with One-Tap Recovery Actions */}
+        <OfflineSummaryModal
+          summary={offlineSummary}
+          onDismiss={() => setOfflineSummary(null)}
+          onJumpToBank={() => {
+            setOverflowRoute(null);
+            setActiveTab('inventory');
+            setInvSubTab('bank');
+          }}
+          onOpenWorkshop={() => {
+            setOverflowRoute(null);
+            setActiveTab('workshop');
+          }}
+          onRefillFood={() => {
+            sendIntent({ type: 'REFILL_FOOD_FROM_BANK' });
+            pushNotification('Attempted to pull healing food from Shared Bank.', 'info');
+          }}
+          onRepairAll={() => {
+            sendIntent({ type: 'REPAIR_ALL_GEAR' });
+            sendIntent({ type: 'REPAIR_ALL_TOOLS' });
+            pushNotification('Repaired worn gear and tools.', 'info');
+          }}
+        />
+
+        {/* Subtle Jump-to-Active-Task Pill when viewing another tab */}
+        {activeChar.activeTask.kind !== 'idle' &&
+          (() => {
+            const taskTab: PrimaryTab =
+              activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon'
+                ? 'combat'
+                : activeChar.activeTask.kind === 'craft'
+                  ? 'workshop'
+                  : 'skills';
+            if (!overflowRoute && activeTab === taskTab) return null;
+            return (
+              <button
+                type="button"
+                data-testid="jump-to-active-task-pill"
+                onClick={() => {
+                  setOverflowRoute(null);
+                  setActiveTab(taskTab);
+                }}
+                className="fixed bottom-20 lg:bottom-4 right-3 z-40 px-3 py-1.5 rounded-full border border-[var(--accent-gold)]/55 bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-lg text-[11px] font-semibold text-[var(--accent-gold)] flex items-center gap-1.5 hover:bg-[var(--bg-elevated)]"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="max-w-[140px] truncate">
+                  {activeChar.activeTask.label ?? activeChar.activeTask.kind}
+                </span>
+              </button>
+            );
+          })()}
+
+        {/* 5-Second Undo Toast on Accidental Single Sale / Salvage */}
+        {undoToast && (
+          <div
+            role="status"
+            data-testid="undo-disposition-toast"
+            className="fixed bottom-24 lg:bottom-14 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[var(--accent-gold)]/60 bg-[var(--bg-surface)] px-4 py-2.5 shadow-2xl flex items-center gap-3 text-xs"
+          >
+            <span className="text-[var(--text-primary)]">{undoToast.label}</span>
+            <button
+              type="button"
+              data-testid="undo-disposition-btn"
+              onClick={() => {
+                sendIntent({
+                  type: 'UNDO_LAST_SINGLE_DISPOSITION',
+                  item: undoToast.item,
+                  goldDelta: undoToast.goldDelta,
+                });
+                if (undoTimerRef.current !== null) {
+                  window.clearTimeout(undoTimerRef.current);
+                  undoTimerRef.current = null;
+                }
+                setUndoToast(null);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] font-bold"
+            >
+              Undo
+            </button>
+          </div>
+        )}
 
         {/* One-Time Migration Overflow Resolution Modal */}
         {showOverflowModal && (

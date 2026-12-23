@@ -52,6 +52,7 @@ import { countCombinedItemQty } from '../sim/skills';
 import {
   ALL_ITEM_TIERS,
   MAX_INVENTORY_SLOTS,
+  SALVAGE_RULESET_PRESETS,
   canFitItemsInContainer,
   getCharacterMaxInventorySlots,
   isToolTypeLockedByActiveOrPassive,
@@ -293,6 +294,7 @@ export function InventoryGearView({
           ? Number.MAX_SAFE_INTEGER
           : maxInvSlots,
       filter: bulkSalvageFilter,
+      activeClassId: activeChar.classId,
       computeSalvage: computeSalvageOutputs,
       computeXp: (itemDef, tier, quantity, reg) =>
         resolveSalvageXpPreview({
@@ -1712,18 +1714,79 @@ export function InventoryGearView({
           </div>
         </div>
 
-        {/* Presets */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {SALVAGE_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => setBulkSalvageFilter(preset.filter)}
-              className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
-            >
-              {preset.label}
-            </button>
-          ))}
+        {/* Presets & Named Rulesets */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {SALVAGE_RULESET_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.description}
+                data-testid={`salvage-ruleset-${preset.id}`}
+                onClick={() => setBulkSalvageFilter({ ...preset.filter, categories: [...preset.filter.categories], tiers: [...preset.filter.tiers] })}
+                className="min-h-[30px] px-2.5 rounded-lg border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 text-[var(--accent-gold)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+              >
+                {preset.label}
+              </button>
+            ))}
+            {SALVAGE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setBulkSalvageFilter(preset.filter)}
+                className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={(bulkSalvageFilter.minAffixCountToProtect ?? 0) > 0}
+                onChange={(e) =>
+                  setBulkSalvageFilter((prev) => ({
+                    ...prev,
+                    minAffixCountToProtect: e.target.checked ? 1 : 0,
+                  }))
+                }
+                className="accent-[var(--accent-gold)]"
+              />
+              Protect affixed/enchanted gear
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!bulkSalvageFilter.protectMatchingClassGear}
+                onChange={(e) =>
+                  setBulkSalvageFilter((prev) => ({
+                    ...prev,
+                    protectMatchingClassGear: e.target.checked,
+                  }))
+                }
+                className="accent-[var(--accent-gold)]"
+              />
+              Protect matching class gear
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!!bulkSalvageFilter.protectLifeskillGear}
+                onChange={(e) =>
+                  setBulkSalvageFilter((prev) => ({
+                    ...prev,
+                    protectLifeskillGear: e.target.checked,
+                  }))
+                }
+                className="accent-[var(--accent-gold)]"
+              />
+              Protect lifeskill/profession gear
+            </label>
+            <span className="text-[10px] opacity-80">
+              Always protects: locked, equipped, Heirloom Vault &amp; quest items
+            </span>
+          </div>
         </div>
 
         {/* Category + Tier Filters */}
@@ -1841,22 +1904,39 @@ export function InventoryGearView({
           <div className="w-full max-w-md rounded-2xl border border-[var(--accent-gold)]/45 bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
             <div className="flex items-start gap-2.5">
               <Recycle className="h-5 w-5 text-[var(--accent-gold)] shrink-0 mt-0.5" />
-              <div className="space-y-1">
+              <div className="space-y-2 w-full">
                 <h3 className="font-display text-base font-bold">
-                  Confirm Bulk Salvage ({bulkSalvagePreview.totalItemCount} Items)
+                  Dry-Run Salvage Preview ({bulkSalvagePreview.totalItemCount} Items)
                 </h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Dismantle{' '}
-                  <strong className="text-[var(--text-primary)]">
-                    {bulkSalvagePreview.totalItemCount} unlocked items
-                  </strong>{' '}
-                  from {effectiveBulkSalvageSource === 'overflow' ? 'Overflow Stash' : 'Carried Bag'}{' '}
-                  for{' '}
-                  <strong className="text-emerald-300">
-                    +{formatCompactNumber(bulkSalvagePreview.totalXp)} Salvaging XP
-                  </strong>{' '}
-                  and {bulkSalvagePreview.returnedTotals.reduce((s, r) => s + r.quantity, 0)}{' '}
-                  materials?
+                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono-num tabular-nums">
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
+                    <div className="text-[10px] uppercase text-[var(--text-secondary)]">Salvaged</div>
+                    <div className="font-bold text-amber-300">{bulkSalvagePreview.totalItemCount}</div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
+                    <div className="text-[10px] uppercase text-[var(--text-secondary)]">Kept / Safe</div>
+                    <div className="font-bold text-emerald-300">
+                      {bulkSalvagePreview.keptCount} ({bulkSalvagePreview.skippedProtectedCount} rule-protected)
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
+                    <div className="text-[10px] uppercase text-[var(--text-secondary)]">Est. Value / Shards</div>
+                    <div className="font-bold text-[var(--accent-gold)]">
+                      ~{bulkSalvagePreview.projectedGold.toLocaleString()}g
+                      {bulkSalvagePreview.projectedShards > 0 ? ` · ${bulkSalvagePreview.projectedShards} shards` : ''}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
+                    <div className="text-[10px] uppercase text-[var(--text-secondary)]">Salvaging XP</div>
+                    <div className="font-bold text-emerald-300">
+                      +{formatCompactNumber(bulkSalvagePreview.totalXp)} XP
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Source: {effectiveBulkSalvageSource === 'overflow' ? 'Overflow Stash' : 'Carried Bag'}.
+                  Returns {bulkSalvagePreview.returnedTotals.reduce((s, r) => s + r.quantity, 0)} material units.
+                  Locked, equipped, Heirloom Vault, and quest items are never touched.
                 </p>
               </div>
             </div>
@@ -2565,6 +2645,14 @@ export function BankAndShopView({
                 {activeChar.name}&apos;s Carried Bag (At-Risk)
               </h3>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="auto-stack-merge-btn"
+                  onClick={() => sendIntent({ type: 'COMPACT_ALL_STACKS', source: 'both' })}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-[11px] font-semibold hover:border-[var(--accent-gold)]"
+                >
+                  Auto-Stack Merge
+                </button>
                 <button
                   type="button"
                   data-testid="deposit-all-materials-btn"

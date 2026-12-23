@@ -9,6 +9,15 @@ import {
   salvageItemOnDraft,
   scaleRecipeInputsForTargetTier,
 } from './crafting';
+import { enqueueRecipePrerequisiteChainOnDraft } from './craftingDag';
+import {
+  recordConsumableBurnGoldInPlace,
+  recordGrossGoldEarnedInPlace,
+  recordRepairWearGoldInPlace,
+  recordVendorTaxInPlace,
+} from './economyTelemetry';
+import { turnInFactionBountyOnDraft } from './factionBounties';
+import { buyCaravanOfferOnDraft } from './caravanMerchant';
 import { getStationSpeedBonusPct } from './itemTiers';
 import {
   advanceCombatInPlace,
@@ -20,6 +29,7 @@ import {
   redeployPartyMemberInCombatOnDraft,
   runCharacterDuelOnDraft,
   setCombatAutoCastModeOnDraft,
+  setFlexAbilityOnDraft,
   setSlottedAbilityOnDraft,
   startCombatOnDraft,
   startDungeonOnDraft,
@@ -57,14 +67,17 @@ import {
   recordQuestCompletedStatInPlace,
 } from './stats';
 import {
+  applyRebirthAccountBlueprintOnDraft,
   buyEndgameVendorOfferOnDraft,
   buyLegacyUpgradeOnDraft,
+  clearRebirthAccountBlueprintOnDraft,
   consumeRecipeCurrencyCosts,
   getLegacyUpgradeBonuses,
   hasRecipeCurrencyCosts,
   performPrestigeOnDraft,
   performRebirthOnDraft,
   retrieveHeirloomOnDraft,
+  saveRebirthAccountBlueprintOnDraft,
   setWorldTierOnDraft,
   storeHeirloomOnDraft,
   syncCalendarEventsOnDraft,
@@ -2278,6 +2291,7 @@ export function dispatchIntent(
         draft.rngState[2],
         draft.rngState[3],
       ];
+      const goldBeforeRepair = char.carriedGold + draft.account.currencies.gold;
       const ok = repairToolOnDraft({
         toolType: intent.toolType,
         mode: intent.mode ?? 'workshop',
@@ -2288,6 +2302,10 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events: [] };
+      const goldAfterRepair = char.carriedGold + draft.account.currencies.gold;
+      if (goldBeforeRepair > goldAfterRepair) {
+        recordRepairWearGoldInPlace(draft.account, draft.totalTicks, goldBeforeRepair - goldAfterRepair);
+      }
       draft.rngState = rng;
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -2475,6 +2493,8 @@ export function dispatchIntent(
     }
 
     case 'CONSUME_ITEM': {
+      const targetInst = char.inventory.find((i) => i.instanceId === intent.instanceId);
+      const targetDef = targetInst ? registry.items.get(targetInst.itemId) : undefined;
       const ok = consumeFoodOnDraft({
         instanceId: intent.instanceId,
         character: char,
@@ -2482,6 +2502,9 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events: [] };
+      if (targetDef && targetDef.baseValue > 0) {
+        recordConsumableBurnGoldInPlace(draft.account, draft.totalTicks, targetDef.baseValue);
+      }
       wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -2531,6 +2554,8 @@ export function dispatchIntent(
         if (ok) movedAny = true;
       }
       if (!movedAny) return { state, events: [] };
+      compactStacksInPlace(char.inventory, registry, draft.account, 'inv');
+      compactStacksInPlace(draft.sharedBank.items, registry, draft.account, 'bank');
       reconcileQuestInventoryAndBankOnDraft({
         state: draft,
         character: char,
@@ -2639,6 +2664,7 @@ export function dispatchIntent(
     }
 
     case 'SHOP_SELL': {
+      const goldBeforeSell = char.carriedGold + draft.account.currencies.gold;
       const ok = shopSellOnDraft({
         state: draft,
         character: char,
@@ -2652,12 +2678,20 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
+      const gained = char.carriedGold + draft.account.currencies.gold - goldBeforeSell;
+      if (gained > 0) {
+        // Track net proceeds as gross earned and 5% standard vendor brokerage fee
+        const grossEst = Math.round(gained / 0.95);
+        recordGrossGoldEarnedInPlace(draft.account, draft.totalTicks, grossEst);
+        recordVendorTaxInPlace(draft.account, draft.totalTicks, Math.max(0, grossEst - gained));
+      }
       wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
     }
 
     case 'SHOP_SELL_BULK': {
+      const goldBeforeBulk = char.carriedGold + draft.account.currencies.gold;
       const ok = shopSellBulkOnDraft({
         state: draft,
         character: char,
@@ -2669,6 +2703,12 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
+      const gainedBulk = char.carriedGold + draft.account.currencies.gold - goldBeforeBulk;
+      if (gainedBulk > 0) {
+        const grossEst = Math.round(gainedBulk / 0.95);
+        recordGrossGoldEarnedInPlace(draft.account, draft.totalTicks, grossEst);
+        recordVendorTaxInPlace(draft.account, draft.totalTicks, Math.max(0, grossEst - gainedBulk));
+      }
       wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
@@ -4266,6 +4306,183 @@ export function dispatchIntent(
       syncCharacterMaxHp(char, registry);
       char.hp = char.maxHp;
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'COMPACT_ALL_STACKS': {
+      const src = intent.source ?? 'both';
+      let merged = 0;
+      if (src === 'inventory' || src === 'both') {
+        merged += compactStacksInPlace(char.inventory, registry, draft.account, 'inv').mergedCount;
+      }
+      if (src === 'bank' || src === 'both') {
+        merged += compactStacksInPlace(draft.sharedBank.items, registry, draft.account, 'bank').mergedCount;
+      }
+      if (merged === 0) return { state, events: [] };
+      wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'REFILL_FOOD_FROM_BANK': {
+      const foodCandidates = draft.sharedBank.items
+        .filter((inst) => {
+          const def = registry.items.get(inst.itemId);
+          return def?.kind === 'consumable' && (def.consumeEffect?.healHp ?? 0) > 0;
+        })
+        .sort((a, b) => {
+          const ha = registry.items.get(a.itemId)?.consumeEffect?.healHp ?? 0;
+          const hb = registry.items.get(b.itemId)?.consumeEffect?.healHp ?? 0;
+          return hb - ha;
+        });
+      if (foodCandidates.length === 0) return { state, events: [] };
+      let withdrewAny = false;
+      for (const food of foodCandidates.slice(0, 3)) {
+        const qtyToTake = Math.min(food.quantity, 50);
+        const ok = withdrawFromBankOnDraft({
+          state: draft,
+          character: char,
+          instanceId: food.instanceId,
+          quantity: qtyToTake,
+          registry,
+          events,
+        });
+        if (ok) withdrewAny = true;
+      }
+      if (!withdrewAny) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'UNDO_LAST_SINGLE_DISPOSITION': {
+      const restored = intent.item;
+      if (!restored || !restored.itemId || restored.quantity <= 0) {
+        return { state, events: [] };
+      }
+      char.carriedGold = Math.max(0, char.carriedGold - Math.max(0, intent.goldDelta));
+      routeItemWithSpillover({
+        state: draft,
+        character: char,
+        spec: {
+          itemId: restored.itemId,
+          tier: restored.tier,
+          quantity: restored.quantity,
+          durability: restored.durability,
+          maxDurability: restored.maxDurability,
+          upgradeLevel: restored.upgradeLevel,
+          enchantmentIds: restored.enchantmentIds,
+          affixes: restored.affixes,
+          locked: restored.locked,
+        },
+        registry,
+        source: 'generic',
+        events,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'ENQUEUE_RECIPE_CHAIN': {
+      const res = enqueueRecipePrerequisiteChainOnDraft({
+        state: draft,
+        character: char,
+        recipeId: intent.recipeId,
+        quantity: intent.quantity ?? 1,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      return { state: draft, events };
+    }
+
+    case 'SET_FLEX_ABILITY': {
+      const targetChar = intent.characterId ? draft.characters[intent.characterId] : char;
+      if (!targetChar) return { state, events: [] };
+      const res = setFlexAbilityOnDraft({
+        character: targetChar,
+        account: draft.account,
+        abilityId: intent.abilityId,
+        registry,
+        ignoreRequirements: draft.settings.devCheats?.ignoreRequirements,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SAVE_PARTY_PRESET_EXTENDED': {
+      const preset = savePartyPresetOnDraft({
+        state: draft,
+        name: intent.name,
+        presetId: intent.presetId,
+        templateTag: intent.templateTag,
+        description: intent.description,
+      });
+      if (!preset) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SAVE_REBIRTH_ACCOUNT_BLUEPRINT': {
+      saveRebirthAccountBlueprintOnDraft({
+        state: draft,
+        label: intent.label,
+        salvageRuleFilter: intent.salvageRuleFilter,
+      });
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'APPLY_REBIRTH_ACCOUNT_BLUEPRINT': {
+      const res = applyRebirthAccountBlueprintOnDraft({
+        state: draft,
+        registry,
+      });
+      if (!res.ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'CLEAR_REBIRTH_ACCOUNT_BLUEPRINT': {
+      const ok = clearRebirthAccountBlueprintOnDraft(draft);
+      if (!ok) return { state, events: [] };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'SET_HERO_AI_THRESHOLD': {
+      const party = draft.account.partyState;
+      if (!party) return { state, events: [] };
+      if (!party.heroAiThresholds) party.heroAiThresholds = {};
+      party.heroAiThresholds[intent.characterId] = {
+        ...party.heroAiThresholds[intent.characterId],
+        ...intent.patch,
+      };
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'TURN_IN_FACTION_BOUNTY': {
+      const res = turnInFactionBountyOnDraft({
+        state: draft,
+        character: char,
+        bountyId: intent.bountyId,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
+      return { state: draft, events };
+    }
+
+    case 'BUY_CARAVAN_ITEM': {
+      const res = buyCaravanOfferOnDraft({
+        state: draft,
+        character: char,
+        offerId: intent.offerId,
+        registry,
+        events,
+      });
+      if (!res.ok) return { state, events: [] };
       return { state: draft, events };
     }
 

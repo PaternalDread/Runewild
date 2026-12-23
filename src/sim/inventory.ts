@@ -1,4 +1,5 @@
 import { contentRegistry, type ContentRegistry } from '../registry/contentRegistry';
+import { SUBCLASS_SWAP_COOLDOWN_TICKS } from './subclassPassives';
 import type {
   AccountState,
   BulkActionFilter,
@@ -2050,14 +2051,27 @@ export function changeSubclassWithRuneOnDraft(params: {
   events: SimEvent[];
 }): boolean {
   // v0.7.0: Swapping between already-unlocked subclasses (Class Lv 20 / Lv 40) is ALWAYS FREE
-  // with zero Class Change Rune or gold cost. Base Class respec still requires Vaelor + Rune.
-  const { character, subclassId, registry, events } = params;
-  return selectSubclassOnDraft({
+  // v1.3.0: Applies a deterministic 30s swap cooldown (bypassable in Dev Sandbox).
+  const { state, character, subclassId, registry, events } = params;
+  const ignoreCd = Boolean(state.settings.devCheats?.ignoreRequirements);
+  if (
+    !ignoreCd &&
+    character.subclassId &&
+    character.subclassId !== subclassId &&
+    (character.subclassSwapCooldownUntilTick ?? 0) > state.totalTicks
+  ) {
+    return false;
+  }
+  const ok = selectSubclassOnDraft({
     character,
     subclassId,
     registry,
     events,
   });
+  if (ok && !ignoreCd) {
+    character.subclassSwapCooldownUntilTick = state.totalTicks + SUBCLASS_SWAP_COOLDOWN_TICKS;
+  }
+  return ok;
 }
 
 export function unlockClassOnDraft(params: {
@@ -2433,6 +2447,7 @@ export function bulkSalvageOnDraft(params: {
     source,
     maxSlots,
     filter,
+    activeClassId: character.classId,
     computeSalvage: computeSalvageOutputs,
     computeXp: (itemDef, tier, quantity, reg) =>
       resolveSalvageXpPreview({

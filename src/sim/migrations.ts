@@ -1139,6 +1139,48 @@ export function runV110MigrationPipelineInPlace(
   for (let i = 0; i < extraSteps.length; i++) {
     extraSteps[i].apply(state, registry);
   }
+  // v1.2.0 Flex cross-class ability slot sanitization (idempotent)
+  const raceSigIds = new Set(registry.races.all().map((r) => r.signatureAbilityId));
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    if (
+      ch.flexAbilityId &&
+      (!registry.abilities.get(ch.flexAbilityId) ||
+        raceSigIds.has(ch.flexAbilityId) ||
+        ch.slottedAbilityIds.includes(ch.flexAbilityId))
+    ) {
+      ch.flexAbilityId = null;
+    }
+  }
+  if (state.account.goldTelemetry) {
+    const gt = state.account.goldTelemetry;
+    gt.windowStartTick = Number.isFinite(gt.windowStartTick) ? Math.max(0, gt.windowStartTick) : 0;
+    gt.grossGoldEarned = Number.isFinite(gt.grossGoldEarned) ? Math.max(0, gt.grossGoldEarned) : 0;
+    gt.vendorTaxPaid = Number.isFinite(gt.vendorTaxPaid) ? Math.max(0, gt.vendorTaxPaid) : 0;
+    gt.repairWearGold = Number.isFinite(gt.repairWearGold) ? Math.max(0, gt.repairWearGold) : 0;
+    gt.consumableBurnGold = Number.isFinite(gt.consumableBurnGold)
+      ? Math.max(0, gt.consumableBurnGold)
+      : 0;
+  }
+  // v1.3.0 Subclass swap cooldown & Infinite Dungeon checkpoint sanitization (idempotent)
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    if (
+      ch.subclassSwapCooldownUntilTick !== undefined &&
+      (!Number.isFinite(ch.subclassSwapCooldownUntilTick) || ch.subclassSwapCooldownUntilTick < 0)
+    ) {
+      ch.subclassSwapCooldownUntilTick = 0;
+    }
+  }
+  if (Array.isArray(state.account.infiniteCheckpointsUnlocked)) {
+    const validCps = new Set<number>();
+    for (const f of state.account.infiniteCheckpointsUnlocked) {
+      if (Number.isFinite(f) && f >= 25 && f % 25 === 0) {
+        validCps.add(Math.floor(f));
+      }
+    }
+    state.account.infiniteCheckpointsUnlocked = Array.from(validCps).sort((a, b) => a - b);
+  }
   return state;
 }
 
