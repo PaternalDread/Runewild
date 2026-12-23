@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -141,6 +141,105 @@ export function CombatView({
   const maxAutoCastMode = getMaxUnlockedAutoCastMode(activeChar, ignoreReqs);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logExpanded, setLogExpanded] = useState(false);
+  const [stance, setStance] = useState<'aggressive' | 'balanced' | 'defensive'>('balanced');
+
+  // Reduced-motion guard (settings toggle OR system prefers-reduced-motion)
+  const reduceMotion = useMemo(() => {
+    if (saveState.settings.reducedMotion) return true;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+    return false;
+  }, [saveState.settings.reducedMotion]);
+
+  // Micro-juice: trailing ghost HP bars, 80ms transform/opacity impact pulses, floating numbers
+  const liveEnemyHp = activeChar.combatState?.enemyHp ?? 0;
+  const liveEnemyMaxHp = Math.max(1, activeChar.combatState?.enemyMaxHp ?? 1);
+  const livePlayerHp = activeChar.hp;
+  const livePlayerMaxHp = Math.max(1, activeChar.maxHp);
+  const [enemyGhostHp, setEnemyGhostHp] = useState<number>(liveEnemyHp);
+  const [playerGhostHp, setPlayerGhostHp] = useState<number>(livePlayerHp);
+  const [enemyPulse, setEnemyPulse] = useState<boolean>(false);
+  const [playerPulse, setPlayerPulse] = useState<boolean>(false);
+  const [floaters, setFloaters] = useState<
+    { id: number; target: 'player' | 'enemy'; text: string; tone: 'dmg' | 'heal' }[]
+  >([]);
+  const prevEnemyHpRef = useRef<number>(liveEnemyHp);
+  const prevPlayerHpRef = useRef<number>(livePlayerHp);
+  const floaterSeqRef = useRef<number>(1);
+
+  useEffect(() => {
+    const prev = prevEnemyHpRef.current;
+    prevEnemyHpRef.current = liveEnemyHp;
+    if (liveEnemyHp < prev && prev - liveEnemyHp > 0 && liveEnemyHp >= 0) {
+      const delta = prev - liveEnemyHp;
+      if (!reduceMotion) {
+        setEnemyPulse(true);
+        const pulseTimer = setTimeout(() => setEnemyPulse(false), 80);
+        const id = floaterSeqRef.current++;
+        setFloaters((f) => [
+          ...f.slice(-5),
+          { id, target: 'enemy', text: `-${delta}`, tone: 'dmg' },
+        ]);
+        const popTimer = setTimeout(
+          () => setFloaters((f) => f.filter((x) => x.id !== id)),
+          650
+        );
+        const ghostTimer = setTimeout(() => setEnemyGhostHp(liveEnemyHp), 280);
+        return () => {
+          clearTimeout(pulseTimer);
+          clearTimeout(popTimer);
+          clearTimeout(ghostTimer);
+        };
+      }
+    }
+    setEnemyGhostHp(liveEnemyHp);
+    return undefined;
+  }, [liveEnemyHp, liveEnemyMaxHp, reduceMotion]);
+
+  useEffect(() => {
+    const prev = prevPlayerHpRef.current;
+    prevPlayerHpRef.current = livePlayerHp;
+    if (livePlayerHp !== prev) {
+      const delta = livePlayerHp - prev;
+      if (!reduceMotion) {
+        if (delta < 0) {
+          setPlayerPulse(true);
+          const pulseTimer = setTimeout(() => setPlayerPulse(false), 80);
+          const id = floaterSeqRef.current++;
+          setFloaters((f) => [
+            ...f.slice(-5),
+            { id, target: 'player', text: `${delta}`, tone: 'dmg' },
+          ]);
+          const popTimer = setTimeout(
+            () => setFloaters((f) => f.filter((x) => x.id !== id)),
+            650
+          );
+          const ghostTimer = setTimeout(() => setPlayerGhostHp(livePlayerHp), 280);
+          return () => {
+            clearTimeout(pulseTimer);
+            clearTimeout(popTimer);
+            clearTimeout(ghostTimer);
+          };
+        }
+        if (delta > 0) {
+          const id = floaterSeqRef.current++;
+          setFloaters((f) => [
+            ...f.slice(-5),
+            { id, target: 'player', text: `+${delta}`, tone: 'heal' },
+          ]);
+          const popTimer = setTimeout(
+            () => setFloaters((f) => f.filter((x) => x.id !== id)),
+            650
+          );
+          setPlayerGhostHp(livePlayerHp);
+          return () => clearTimeout(popTimer);
+        }
+      }
+    }
+    setPlayerGhostHp(livePlayerHp);
+    return undefined;
+  }, [livePlayerHp, livePlayerMaxHp, reduceMotion]);
 
   const activeParty = saveState.account.partyState;
   const activePartyFollowerIds = useMemo(() => {
@@ -697,10 +796,54 @@ export function CombatView({
                     </span>
                   );
                 })()}
+                <button
+                  type="button"
+                  data-testid="combat-stance-pill"
+                  onClick={() =>
+                    setStance((prev) =>
+                      prev === 'balanced'
+                        ? 'aggressive'
+                        : prev === 'aggressive'
+                          ? 'defensive'
+                          : 'balanced'
+                    )
+                  }
+                  className={`min-h-[26px] text-[10px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full border transition-colors ${
+                    stance === 'aggressive'
+                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                      : stance === 'defensive'
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                        : 'border-[var(--accent-gold)]/45 bg-[var(--accent-gold)]/12 text-[var(--accent-gold)]'
+                  }`}
+                >
+                  {stance === 'aggressive'
+                    ? 'Aggressive'
+                    : stance === 'defensive'
+                      ? 'Defensive'
+                      : 'Balanced'}
+                </button>
               </div>
 
-              {/* Player HP */}
-              <div className="space-y-1">
+              {/* Player HP with trailing ghost bar & floating damage/heal numbers */}
+              <div
+                className={`relative space-y-1 transition-all duration-[80ms] ${
+                  playerPulse ? 'scale-[0.985] opacity-85' : 'scale-100 opacity-100'
+                }`}
+              >
+                {floaters
+                  .filter((f) => f.target === 'player')
+                  .map((f, idx) => (
+                    <span
+                      key={f.id}
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute right-2 -top-2 z-10 font-mono-num text-xs font-extrabold drop-shadow ${
+                        f.tone === 'heal' ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                      style={{ transform: `translateY(${-idx * 10}px)` }}
+                    >
+                      {f.text}
+                    </span>
+                  ))}
                 <div className="flex justify-between text-xs font-mono-num">
                   <span className="flex items-center gap-1">
                     <Heart className="h-3.5 w-3.5 text-rose-400" /> HP
@@ -710,9 +853,18 @@ export function CombatView({
                     {cs.playerShield > 0 ? ` (+${cs.playerShield} Shield)` : ''}
                   </span>
                 </div>
-                <div className="h-2.5 w-full rounded-full bg-black/25 overflow-hidden">
+                <div className="relative h-2.5 w-full rounded-full bg-black/25 overflow-hidden">
                   <div
-                    className="h-full bg-rose-500 origin-left transition-transform duration-100"
+                    className="absolute inset-y-0 left-0 w-full bg-rose-200/45 origin-left transition-transform duration-300"
+                    style={{
+                      transform: `scaleX(${Math.max(
+                        0,
+                        Math.min(1, Math.max(activeChar.hp, playerGhostHp) / Math.max(1, playerStats.maxHp))
+                      )})`,
+                    }}
+                  />
+                  <div
+                    className="relative h-full bg-rose-500 origin-left transition-transform duration-100"
                     style={{
                       transform: `scaleX(${Math.max(
                         0,
@@ -772,113 +924,246 @@ export function CombatView({
               )}
             </div>
 
-            {/* Enemy Card (strictly static stats + HP + active statuses — ZERO ability cooldown telemetry) */}
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3">
-              <div className="flex items-center gap-2.5">
-                <AssetCrest
-                  imageKey={currentEnemy.imageKey}
-                  alt={contentRegistry.strings.t(currentEnemy.nameKey)}
-                  sizeClass="w-11 h-11"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-display text-sm font-bold truncate">
-                      {contentRegistry.strings.t(currentEnemy.nameKey)}
-                    </span>
-                    <span className="text-[10px] font-mono-num uppercase px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-                      Lv {currentEnemy.level} · {currentEnemy.combatStyle}
+            {/* Enemy Card (narrow-screen safe title, ghost HP bar, intent/cast bar & respawn banner) */}
+            <div
+              className={`relative rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3 transition-all duration-[80ms] ${
+                enemyPulse ? 'scale-[0.985] opacity-85' : 'scale-100 opacity-100'
+              }`}
+            >
+              {floaters
+                .filter((f) => f.target === 'enemy')
+                .map((f, idx) => (
+                  <span
+                    key={f.id}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-3 top-2 z-10 font-mono-num text-sm font-extrabold text-amber-300 drop-shadow"
+                    style={{ transform: `translateY(${-idx * 10}px)` }}
+                  >
+                    {f.text}
+                  </span>
+                ))}
+
+              {(activeChar.activeTask.respawnTicksRemaining ?? 0) > 0 &&
+              !cs.dungeonRun &&
+              !cs.infiniteDungeonRun ? (
+                <div
+                  data-testid="combat-respawn-banner"
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-200">
+                    <span>Searching for next enemy...</span>
+                    <span className="font-mono-num">
+                      {((activeChar.activeTask.respawnTicksRemaining ?? 0) / 10).toFixed(1)}s
                     </span>
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] capitalize flex items-center justify-between gap-2">
-                    <span>
-                      {currentEnemy.tier}
-                      {cs.activeBossPhaseIndex >= 0
-                        ? ` · Phase ${cs.activeBossPhaseIndex + 2}`
-                        : ''}
-                      {` · Defeated: ${saveState.account.codex?.killCounts?.[currentEnemy.id] ?? 0}`}
-                    </span>
-                    {onOpenInCodex && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenInCodex(currentEnemy.id, 'bestiary')}
-                        className="text-[10px] font-semibold text-[var(--accent-gold)] hover:underline inline-flex items-center gap-1 normal-case"
-                      >
-                        <BookOpen className="h-3 w-3" />
-                        Bestiary
-                      </button>
-                    )}
+                  <div className="h-2 w-full rounded-full bg-black/30 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400 origin-left transition-transform duration-100"
+                      style={{
+                        transform: `scaleX(${Math.max(
+                          0,
+                          Math.min(
+                            1,
+                            1 -
+                              (activeChar.activeTask.respawnTicksRemaining ?? 0) /
+                                Math.max(1, activeChar.activeTask.respawnDurationTicks ?? 100)
+                          )
+                        )})`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Recovery active: HP regen, cooldowns, and auto-eat continue between hunts.
                   </div>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="flex items-start gap-2.5">
+                    <AssetCrest
+                      imageKey={currentEnemy.imageKey}
+                      alt={contentRegistry.strings.t(currentEnemy.nameKey)}
+                      sizeClass="w-11 h-11"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-display text-sm font-bold leading-snug break-words min-w-0">
+                          {contentRegistry.strings.t(currentEnemy.nameKey)}
+                        </span>
+                        <span className="shrink-0 text-[10px] font-mono-num uppercase px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+                          Lv {currentEnemy.level} · {currentEnemy.combatStyle}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)] capitalize flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          {currentEnemy.tier}
+                          {cs.activeBossPhaseIndex >= 0
+                            ? ` · Phase ${cs.activeBossPhaseIndex + 2}`
+                            : ''}
+                          {` · Defeated: ${saveState.account.codex?.killCounts?.[currentEnemy.id] ?? 0}`}
+                        </span>
+                        {onOpenInCodex && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenInCodex(currentEnemy.id, 'bestiary')}
+                            className="text-[10px] font-semibold text-[var(--accent-gold)] hover:underline inline-flex items-center gap-1 normal-case"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Bestiary
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
-              {/* Enemy HP */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-xs font-mono-num">
-                  <span className="flex items-center gap-1">
-                    <Skull className="h-3.5 w-3.5 text-amber-400" /> Enemy HP
-                  </span>
-                  <span>
-                    {cs.enemyHp} / {cs.enemyMaxHp}
-                    {cs.enemyShield > 0 ? ` (+${cs.enemyShield} Shield)` : ''}
-                  </span>
-                </div>
-                <div className="h-2.5 w-full rounded-full bg-black/25 overflow-hidden">
-                  <div
-                    className="h-full bg-amber-500 origin-left transition-transform duration-100"
-                    style={{
-                      transform: `scaleX(${Math.max(
-                        0,
-                        Math.min(1, cs.enemyHp / Math.max(1, cs.enemyMaxHp))
-                      )})`,
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Enemy Active Statuses */}
-              {cs.enemyStatuses.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {cs.enemyStatuses.map((se) => {
-                    const sDef = contentRegistry.statusEffects.get(se.statusId);
-                    return (
-                      <span
-                        key={se.statusId}
-                        className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200"
-                      >
-                        {sDef ? contentRegistry.strings.t(sDef.nameKey) : se.statusId}
-                        {se.stacks > 1 ? ` ×${se.stacks}` : ''} ({(se.remainingTicks / 10).toFixed(1)}s)
+                  {/* Enemy HP with trailing ghost bar */}
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs font-mono-num">
+                      <span className="flex items-center gap-1">
+                        <Skull className="h-3.5 w-3.5 text-amber-400" /> Enemy HP
                       </span>
+                      <span>
+                        {cs.enemyHp} / {cs.enemyMaxHp}
+                        {cs.enemyShield > 0 ? ` (+${cs.enemyShield} Shield)` : ''}
+                      </span>
+                    </div>
+                    <div className="relative h-2.5 w-full rounded-full bg-black/25 overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 w-full bg-amber-200/45 origin-left transition-transform duration-300"
+                        style={{
+                          transform: `scaleX(${Math.max(
+                            0,
+                            Math.min(1, Math.max(cs.enemyHp, enemyGhostHp) / Math.max(1, cs.enemyMaxHp))
+                          )})`,
+                        }}
+                      />
+                      <div
+                        className="relative h-full bg-amber-500 origin-left transition-transform duration-100"
+                        style={{
+                          transform: `scaleX(${Math.max(
+                            0,
+                            Math.min(1, cs.enemyHp / Math.max(1, cs.enemyMaxHp))
+                          )})`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Enemy Intent / Cast Bar with Counter Tags */}
+                  {(() => {
+                    const interval = Math.max(1, currentEnemy.attackIntervalTicks || 24);
+                    const pct = Math.max(
+                      0,
+                      Math.min(100, Math.round((cs.enemyAttackProgressTicks / interval) * 100))
                     );
-                  })}
-                </div>
+                    const isCaster =
+                      currentEnemy.combatStyle === 'magic' ||
+                      currentEnemy.tier === 'boss' ||
+                      currentEnemy.tier === 'elite';
+                    const intentTag: 'Interruptible' | 'Cleanse' | 'Block' =
+                      currentEnemy.combatStyle === 'magic'
+                        ? 'Interruptible'
+                        : currentEnemy.tier === 'boss'
+                          ? 'Cleanse'
+                          : 'Block';
+                    const intentLabel = isCaster ? 'Channeling Strike' : 'Heavy Attack';
+                    const tagCls =
+                      intentTag === 'Interruptible'
+                        ? 'border-cyan-500/45 bg-cyan-500/12 text-cyan-300'
+                        : intentTag === 'Cleanse'
+                          ? 'border-violet-500/45 bg-violet-500/12 text-violet-300'
+                          : 'border-amber-500/45 bg-amber-500/12 text-amber-300';
+                    return (
+                      <div
+                        data-testid="enemy-intent-bar"
+                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                          <span className="font-semibold text-[var(--text-secondary)]">
+                            Intent: <strong className="text-[var(--text-primary)]">{intentLabel}</strong>
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded border font-bold uppercase tracking-wide ${tagCls}`}>
+                            {intentTag}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-black/25 overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400/90 origin-left transition-transform duration-100"
+                            style={{ transform: `scaleX(${pct / 100})` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Enemy Active Statuses */}
+                  {cs.enemyStatuses.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {cs.enemyStatuses.map((se) => {
+                        const sDef = contentRegistry.statusEffects.get(se.statusId);
+                        return (
+                          <span
+                            key={se.statusId}
+                            className="text-[10px] font-mono-num px-2 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-200"
+                          >
+                            {sDef ? contentRegistry.strings.t(sDef.nameKey) : se.statusId}
+                            {se.stacks > 1 ? ` ×${se.stacks}` : ''} ({(se.remainingTicks / 10).toFixed(1)}s)
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
 
-          {/* Active Party Members Readout */}
+          {/* Active Party Members Readout (Kept Expanded by Default — Tight 8-Hero Rows + Role/Status Micro-Tags) */}
           {cs.partyMembers && cs.partyMembers.length > 0 && (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)] flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5" />
-                Active Party ({cs.partyMembers.length + 1} Heroes · Recruits Active Tasks Paused, Passives Running)
+            <div
+              data-testid="combat-party-roster"
+              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 sm:p-3 space-y-1.5"
+            >
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-gold)] flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5" />
+                  Active Party ({cs.partyMembers.length + 1} Heroes)
+                </span>
+                <span className="text-[10px] font-mono-num text-[var(--text-secondary)] normal-case">
+                  Stance: {stance}
+                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
                 {cs.partyMembers.map((pm) => {
                   const mChar = saveState.characters[pm.characterId];
                   const hpPct = Math.max(0, Math.min(100, Math.round((pm.hp / Math.max(1, pm.maxHp)) * 100)));
+                  const roleTag = (pm.role ?? 'dps').toUpperCase().slice(0, 4);
                   return (
                     <div
                       key={pm.characterId}
-                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 space-y-1 text-xs"
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 space-y-1 text-[11px]"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold truncate">{mChar?.name ?? pm.characterId}</span>
-                        <span className={`font-mono-num text-[11px] ${pm.alive ? 'text-emerald-300' : 'text-red-400'}`}>
-                          {pm.alive ? `${pm.hp}/${pm.maxHp} HP` : 'Downed'}
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="shrink-0 px-1 py-0.25 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[9px] font-mono-num font-bold text-[var(--accent-gold)]">
+                            {roleTag}
+                          </span>
+                          <span className="font-bold truncate">{mChar?.name ?? pm.characterId}</span>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono-num text-[10px] font-semibold ${
+                            pm.alive ? 'text-emerald-300' : 'text-red-400'
+                          }`}
+                        >
+                          {pm.alive ? `${hpPct}%` : 'DOWN'}
                         </span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                        <div className="h-full bg-emerald-400" style={{ width: `${hpPct}%` }} />
+                      <div className="h-1.5 rounded-full bg-black/25 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            pm.alive ? 'bg-emerald-400' : 'bg-red-500/70'
+                          }`}
+                          style={{ width: `${hpPct}%` }}
+                        />
                       </div>
                     </div>
                   );

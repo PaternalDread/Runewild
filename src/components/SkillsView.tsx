@@ -31,6 +31,7 @@ import {
 } from '../sim/skills';
 import { getEffectiveMasteryLevel, xpForLevel } from '../sim/xp';
 import { formatCompactNumber, formatExactNumber } from '../utils/formatters';
+import { sortByLevelTierName, warnIfOutOfLevelOrder } from '../utils/sortHelpers';
 import type {
   CharacterState,
   ContentId,
@@ -222,8 +223,18 @@ export function SkillsView({
         kept.push(act);
       }
     }
-    return { visibleSkillActions: kept, workshopMovedActions: moved };
-  }, [selectedSkillActions, selectedSkillRecipes]);
+    const keyFn = (a: (typeof kept)[number]) => ({
+      level: a.levelReq,
+      tier: a.toolReq?.minTier ?? 0,
+      name: contentRegistry.strings.t(a.nameKey),
+      id: a.id,
+    });
+    warnIfOutOfLevelOrder(`SkillsView:${effectiveSkillId}`, kept, keyFn);
+    return {
+      visibleSkillActions: sortByLevelTierName(kept, keyFn),
+      workshopMovedActions: sortByLevelTierName(moved, keyFn),
+    };
+  }, [selectedSkillActions, selectedSkillRecipes, effectiveSkillId]);
   const selectedSkillPassives = useMemo(
     () => contentRegistry.passives.bySkill(effectiveSkillId),
     [effectiveSkillId]

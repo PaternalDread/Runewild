@@ -1,5 +1,5 @@
 /**
- * Capacitor configuration for Runewild Android packaging (v1.1.1).
+ * Capacitor configuration for Runewild Android packaging (v1.1.2).
  * Intentionally avoids importing '@capacitor/cli' types so web/desktop tsc stays green
  * before Capacitor packages are installed locally.
  *

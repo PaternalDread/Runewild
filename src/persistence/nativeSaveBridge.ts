@@ -36,6 +36,19 @@ export interface RunewildDesktopBridge {
   checkForUpdates?: () => Promise<DesktopUpdateStatus>;
   installUpdate?: () => Promise<boolean>;
   openReleasesPage?: () => Promise<boolean>;
+  exportSaveFile?: (payload: { filename: string; content: string }) => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    filePath?: string;
+    error?: string;
+  }>;
+  importSaveFile?: () => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    content?: string;
+    filename?: string;
+    error?: string;
+  }>;
   onUpdateStatus?: (callback: (status: DesktopUpdateStatus) => void) => () => void;
 }
 

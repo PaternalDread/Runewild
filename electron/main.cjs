@@ -1,6 +1,6 @@
 // Free PC Desktop Wrapper for Runewild (Electron)
 // Loads the built Vite dist/index.html and stores atomic saves in native OS app-data JSON files.
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -73,6 +73,54 @@ function registerSaveIpc() {
     win.setFullScreen(next);
     return next;
   });
+
+  ipcMain.handle('save:exportFile', async (event, payload) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender) || undefined;
+      const defaultName =
+        payload && typeof payload.filename === 'string' && payload.filename.endsWith('.json')
+          ? path.basename(payload.filename)
+          : 'runewild-save.json';
+      const content = payload && typeof payload.content === 'string' ? payload.content : '';
+      if (!content) {
+        return { ok: false, error: 'Save content is empty.' };
+      }
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: 'Export Runewild Save',
+        defaultPath: defaultName,
+        filters: [{ name: 'Runewild Save (*.json)', extensions: ['json'] }],
+      });
+      if (canceled || !filePath) {
+        return { ok: false, cancelled: true };
+      }
+      fs.writeFileSync(filePath, content, 'utf-8');
+      return { ok: true, filePath };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Failed to write save file.' };
+    }
+  });
+
+  ipcMain.handle('save:importFile', async (event) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender) || undefined;
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+        title: 'Import Runewild Save',
+        properties: ['openFile'],
+        filters: [
+          { name: 'Runewild Saves', extensions: ['json', 'rwsave', 'txt'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+      if (canceled || !filePaths || filePaths.length === 0) {
+        return { ok: false, cancelled: true };
+      }
+      const targetPath = filePaths[0];
+      const content = fs.readFileSync(targetPath, 'utf-8');
+      return { ok: true, content, filename: path.basename(targetPath) };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Failed to read save file.' };
+    }
+  });
 }
 
 const GITHUB_OWNER = 'paternaldread';
@@ -89,9 +137,9 @@ try {
 
 const PKG_VERSION = (() => {
   try {
-    return require('../package.json').version || '1.1.1';
+    return require('../package.json').version || '1.1.2';
   } catch {
-    return '1.1.1';
+    return '1.1.2';
   }
 })();
 

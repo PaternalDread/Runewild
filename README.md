@@ -1,90 +1,129 @@
 <div align="center">
 
-# ⚔️ Runewild
+# Runewild
 
 **A deterministic, offline-first high-fantasy idle RPG set in the fractured realm of Kaeldrin.**
 
-![Version](https://img.shields.io/badge/version-v1.1.0-c9a227?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.1.2-c9a227?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Web%20%7C%20Windows%20%7C%20Android-2b5c8f?style=flat-square)
 ![React](https://img.shields.io/badge/React-19-61dafb?style=flat-square&logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-v4-38bdf8?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-build-646cff?style=flat-square&logo=vite&logoColor=white)
-![Tests](https://img.shields.io/badge/Vitest-291%20passing-4caf50?style=flat-square)
 
-Zero cloud dependencies · Pure `0.1s` fixed-timestep simulation · Dual-slot atomic saves
+Offline-first · Pure `0.1s` fixed-timestep simulation · Dual-slot atomic saves · Universal SHA-256 JSON file export/import
 
-[Quick Start](#-quick-start-web--pwa) · [Features](#-features) · [Desktop Build](#-windows-desktop--auto-update) · [Android Build](#-android-packaging-capacitor) · [Documentation](#-documentation-map)
+[Quick Start](#quick-start-web--pwa) · [v1.1.2 Changes](#v112-changelog) · [Save Backups](#universal-file-based-save-backups) · [Desktop Build](#windows-desktop-release-electron) · [Android CI](#android-packaging-capacitor--github-actions)
 
 </div>
 
 ---
 
-## 📖 Overview
+## Overview
 
-**Runewild** (`v1.1.0`) is an offline-first, deterministic high-fantasy idle RPG built with React 19, TypeScript, Tailwind CSS v4, and Vite. Powered by a pure `0.1s` fixed-timestep simulation engine (`src/sim/**`) with dual-slot atomic persistence, it targets **Web/PWA**, **Windows PC** (Electron NSIS Auto-Updater + Portable), and **Android** (Capacitor) at zero hosting cost.
+**Runewild** (`v1.1.2`) is a fully offline-first, deterministic high-fantasy idle RPG built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Vite**. Its pure simulation engine (`src/sim/**`) runs at `0.1s` fixed ticks with zero network, auth, or DOM dependencies, paired with dual-slot atomic persistence and portable **UTF-8 JSON file backups** (`runewild-save-YYYY-MM-DD.json`) across **Web/PWA**, **Windows PC** (Electron NSIS Auto-Updater + Portable), and **Android** (Capacitor).
 
-Master **150 canonical skills** (Level Cap 500), **10 races**, **20 classes (40 subclasses)**, **252 equipment sets**, **10 factions**, deep crafting DAGs, branching dungeons, and endless endgame systems across the **12 Anchor Regions** of Kaeldrin and the **Procedural Infinite Frontier**.
+Master **150 skills across 7 categories** (Level Cap `500`, 3-tree talents), **10 races**, **20 classes (40 subclasses)**, **252 equipment sets**, **216 consumables**, **189 enemy archetypes**, **10 factions**, **22 Workshop stations (66 tiers)**, **13 regions**, **50 dungeons**, **6 raids**, **8-member parties**, **World Tiers 1–10**, **Rebirth & Legacy**, **Shared Bank**, **Overflow Stash**, **Heirloom Vault**, and the **Procedural Infinite Frontier**.
 
 ---
 
-## 📊 At a Glance
+## v1.1.2 Verified Baseline
 
-| System | Count / Spec |
+| Metric | Verified Spec |
 | :--- | :--- |
-| **Canonical Skills** | 150 skills across 7 categories (Level Cap `500`, unique SVG crests) |
-| **Races & Classes** | 10 races · 20 base classes · 40 subclasses |
-| **Equipment Sets** | 252 sets (240 Base Class + 12 Pathfinder Artisan) · 13 gear slots + Tool Belt |
-| **Consumables** | 216 consumables (18 families × 12 tiers) |
-| **World & Content** | 12 Anchor Regions · 10 Factions · 50 Dungeons · 6 Raids · 189 enemy archetypes |
-| **Simulation** | `0.1s` fixed-timestep · seeded `mulberry32` PRNG · 48h offline catch-up in `<500ms` |
-| **Persistence** | Dual-slot (`slot_a` / `slot_b`) FNV-1a checksummed saves · `RW1:` base64 export |
+| **App / Content Version** | `1.1.2` (`package.json`, `APP_VERSION`, `CURRENT_CONTENT_VERSION`, `SAVE_MIGRATION_TARGET_VERSION`, `V100_VERSION`, `id-manifest.lock.json`) |
+| **Android Version Parity** | `versionName "1.1.2"` / `versionCode 10102` (`com.runewild.app`) |
+| **Content Registry** | `150` skills, `659` actions, `96` materials, `4,189` items (`252` sets, `216` consumables), `189` enemy archetypes, `4,083` recipes (`4,064` displayed after view-layer dedup), `22` stations (`66` tiers), `13` regions, `10` factions, `50` dungeons, `6` raids |
+| **Crafting DAG** | `4,171` nodes / `7,984` edges, **0 cycles** |
+| **Skill XP Ceiling** | **150 / 150 skills** `>= 200,000` base XP/hr |
+| **Manifest Lock** | Append-only `id-manifest.lock.json` (`7,566` retired IDs preserved) |
+| **48h Offline Catch-Up** | `< 500 ms` budget (`1,728,000` ticks) · fresh save `<< 2 MB` |
+| **Simulation Purity** | `0` violations in `src/sim/**` (no network, auth, DOM, storage, or unseeded RNG) |
 
 ---
 
-## ✨ Features
+## v1.1.2 Changelog
 
-### ⚙️ Deterministic Simulation Engine
-- Pure simulation layer (`src/sim/**`) driven by a seeded `mulberry32` PRNG with zero side effects.
-- Zero-allocation hot-plan offline catch-up supporting up to **48 hours (`1,728,000` ticks)** in under `500ms`.
-- Smooth piecewise Lv `1–500` XP curve (`1.12 → 1.032 → 1.018 → 1.012`) with zero premature saturation cliffs.
-
-### 🗡️ 150 Skills, 10 Races & 20 Classes (40 Subclasses)
-- **7 Skill Categories:** Gathering, Processing/Artisan, Magic & Esoteric, Combat, Rogue/Exploration, Social/Economy (including *Guile & Trade*, *Lore & Exploration*, *Science & Medicine*), and Support/Synergy.
-- **Level Cap `500`:** Unified curve across all 150 skills and 20 classes, per-action Mastery capped at `min(earnedMastery, currentSkillLevel)`, and `T6` / `T12` endgame mastery training coverage across all 150 skills.
-- **Subclasses & Respec:** Free anytime switching between unlocked Subclass 1 (`Lv 20`) and Subclass 2 (`Lv 40`), plus Rune-gated Base Class respec via **Vaelor, Arbiter of Paths**.
-
-### 🛡️ Equipment, Crafting DAGs & Codex Workshop
-- **13-Slot Paperdoll & Domain-Isolated Auto-Equip:** Strict Combat vs. Artisan/Lifeskill loadout separation with Tool Belt automation, zero armor-weight locks, and combat lifeskill-stat isolation.
-- **252 Sets & 216 Consumables:** `calculateActiveSetBonuses` supports 1pc 2H Weapons, 2pc Paired Weapons, 2pc/4pc Armor, 2pc/4pc/6pc Jewelry, and Pathfinder Artisan sets.
-- **3-Column Codex-Style Workshop:** Organized into *Processing Skills* (13 collapsible `Lv 1–500` level-banded groups), *Stations & Recipes*, *Passives*, and an interactive *Crafting DAG* viewer (cycle-free via Kahn's topological sort).
-- **Bulk Salvage & Shared Bank:** Unlimited material/consumable stacks, death-safe Shared Account Bank, read-only dry-run **Salvage All Legacy Gear** modal, and spillover protection.
-
-### ⚔️ Combat, Parties, Dungeons & Raids
-- **Melvor-Style `0.1s` Combat:** Melee > Ranged > Magic triangle (`±25%` damage, `±15%` accuracy), 4 slotted abilities + Auto-Cast, Auto-Eat, Role Priority, and Auto-Follow.
-- **Re-Anchored Enemy Curve (`v1.1.0`):** 189 canonical enemy archetypes (preserving all 50 Dungeon bosses, 6 Raid bosses, and regional elites) with `15–25s` parity TTK targets in Hunting Grounds.
-- **Multi-Character Parties:** Recruit up to an 8-member party across your roster to assist in combat and lifeskills.
-
-### 🗺️ World Map, Lore Codex & Endgame
-- **12 Anchor Regions & Procedural Infinite Frontier:** Handcrafted continent map with region sub-maps, faction diplomacy across 10 factions, and 4 endless compass sectors radiating up to Level `500`.
-- **3-Pane Master Lore Codex:** Searchable journal with category spine, unread counters, Bestiary drop tables & kill counts, live Carried + Bank counts, and back-history navigation.
-- **Endgame Progression:** World Tiers **I–X** (`1.5×` Awakening benchmark at WT9–10), **3-Tier Rebirth / Prestige** (*Soft Awakening*, *Standard Rebirth*, *True Paragon*) with multiplicative Legacy × Rebirth XP scaling (`+20%` per Prestige up to `2.0×` at P5), Infinite Dungeon, Relic Crafting, and Seasonal Events.
-
-### 🛠️ Developer Tools & Accessibility
-- **Collapsed-by-Default Developer Menu** (`Settings → Developer Tools`): Searchable 8-section sandbox with `1×–20×` unified simulation speed control, offline jumps, skill/currency/item spawners, combat cheats, and diagnostics.
-- **Crash Recovery & Accessibility:** Dual-slot FNV-1a checksummed writes, `ErrorBoundary` recovery screen, local crash log (zero telemetry), Web Audio SFX, opt-in haptics, 4 colorblind modes, 4 text sizes, Reduced Motion, High Contrast, and Larger Tap Targets.
+- **Zero External Cloud/Auth Dependencies**: Removed all Firebase Auth, Firestore, and cloud save code, configs, rules, docs, and `VITE_FIREBASE_*` environment variables. Runewild is 100% self-contained and offline-first.
+- **Universal File-Based Save Export & Import**: Replaced the large read-only `RW1:` textarea with portable UTF-8 JSON file envelopes (`runewild-save-YYYY-MM-DD.json`) verified with SHA-256 checksums, BOM/CRLF normalization, legacy `RW1:` fallback import, pre-import summary confirmation modal, local `runewild_pre_import_backup` rollback snapshot, and future clock-skew clamping across Web Blob download, Electron native IPC dialogs (`save:exportFile` / `save:importFile`), and Capacitor Android (`Directory.Cache` + Share sheet).
+- **Open-World Combat Respawn Delay (5–10s RNG)**: Added seeded `5.0–10.0s` (`50–100` ticks) respawn countdowns between standard open-world/zone hunts (excluded from Dungeons, Infinite Dungeon floors, and Raids), keeping HP regen, cooldowns, and auto-eat running while displaying `"Searching for next enemy..."`.
+- **Leader-Follow Auto Mode + Manual Override**: Added `leaderFollowAuto` (default `true`) to automatically map party mode to the leader's task (`combat`, `dungeon`, `raid`, `infinite`, `gathering`, `crafting`) with safe-boundary deferral during bosses/dungeons, manual lock override on the 6 mode cards, and a `"Resume Auto"` pill.
+- **Enhanced Mobile Combat UI & Micro-Juice**: Kept the 8-hero party roster expanded with tighter rows and role/status micro-tags, added a 1-tap stance pill (`Aggressive` / `Balanced` / `Defensive`), enemy intent/cast bar with counter tags (`Interruptible`, `Cleanse`, `Block`), narrow-screen enemy name wrapping, trailing ghost HP bars, floating damage/heal numbers, `80ms` impact pulses (honoring `prefers-reduced-motion`), and coalesced combat/loot notifications.
+- **Tool-Tier Gating & Strict Level Sorting**: Enforced X-tier tool gates across simulation and UI for manual starts, action queue enqueueing, and passive slot assignment; standardized `(level, tier, name)` sorting helpers.
+- **QoL & Polish**: Added `"Deposit All Materials"` (protecting locked items, gear, tools, and consumables), per-tab scroll memory, and the standardized 3-layer tooltip card format (`Header/Tags -> Mechanics -> 1 italicized Kaeldrin flavor line`).
+- **Workshop & Mobile Parity Preserved**: All **22 stations / 66 tiers** keep visible upgrade costs, Bag + Bank counts, explicit `"No extra materials required"` fallback, and view-layer recipe dedup (`4,083 → 4,064`, preserving the `7` non-exact variants).
 
 ---
 
-## 🚀 Quick Start (Web / PWA)
+## Universal File-Based Save Backups
 
-**Prerequisites:** Node.js `20+` (recommended `22+`) and `npm`.
+Open **Settings → Save Management** to manage portable backups:
+
+- **Export Save (.json)**: Downloads or shares a formatted `runewild-save-YYYY-MM-DD.json` envelope containing `{ format: "runewild-save", schemaVersion: 2, contentVersion, exportedAt, checksum, meta, payload }`. `pendingActivityFeedEntries` is trimmed on the exported copy only (live state is untouched).
+- **Import Save File**: Validates UTF-8 BOM/CRLF, verifies the SHA-256 checksum (or legacy `RW1:` FNV-1a checksum), clamps clock-skew timestamps, displays a **Pre-Import Summary Modal**, and writes a local `runewild_pre_import_backup` rollback snapshot before overwriting.
+
+> **Upgrade & Reinstall Tip:** Always export a `.json` backup before reinstalling, clearing app data, or switching between debug and signed release Android APKs (different signing keys cannot overwrite each other).
+
+---
+
+## Quick Start (Web / PWA)
+
+**Prerequisites:** Node.js `22+` (`24` recommended to match Capacitor 9 CLI) and `npm`.
 
 ```bash
-# Install dependencies and start the dev server (http://localhost:3000)
 npm install
-npm run dev
+npm run dev            # http://localhost:3000
+npm run lint           # tsc --noEmit + Content DAG Linter (0 cycles)
+npm test               # Full Vitest suite
+npm run build          # Production web bundle -> dist/
+```
 
-# Build for production & preview locally
-npm run build
-npm run preview
+---
+
+## Windows Desktop Release (Electron)
+
+`.github/workflows/build-desktop.yml` verifies strict `1.1.2` parity and packages/validates all 4 release artifacts (`latest.yml`, `*.exe`, `.blockmap`, `*.zip`, SHA-512 exact match) on `windows-latest`.
+
+```bash
+npm install --no-save electron electron-builder electron-updater
+BUILD_TARGET=desktop npm run build
+npx electron-builder --win nsis portable zip --config electron-builder.json
+```
+
+---
+
+## Android Packaging (Capacitor & GitHub Actions)
+
+`capacitor.config.ts` targets `appId: "com.runewild.app"`, `appName: "Runewild"`, `webDir: "dist"`.
+
+- **Automated CI (`.github/workflows/build-android.yml`)**: Runs on `ubuntu-latest` with **Node 24** and **JDK 21**, verifies `1.1.2` / `versionCode 10102`, installs pinned matching Capacitor 9.x packages (`@capacitor/core@9.2.0`, `@capacitor/app@9.0.3`, `@capacitor/cli@9.2.0`, `@capacitor/android@9.2.0`), runs `BUILD_TARGET=desktop npm run build && ./node_modules/.bin/cap sync android`, always uploads the **Debug APK** (`assembleDebug`), and builds/uploads a **Signed Release APK** (`assembleRelease`) when all 4 secrets are set:
+  - `ANDROID_KEYSTORE_BASE64`
+  - `ANDROID_KEYSTORE_PASSWORD`
+  - `ANDROID_KEY_ALIAS`
+  - `ANDROID_KEY_PASSWORD`
+
+---
+
+## Manual Release Tag & Push (`V1.1.2`)
+
+Git commit, tag, and push are manual maintainer steps:
+
+```bash
+git status
+git add -A
+git commit -m "release: Runewild v1.1.2"
+git tag -a V1.1.2 -m "Runewild v1.1.2"
+git push origin main
+git push origin V1.1.2
+```
+
+### Container-Blocked Steps
+Native `android/` SDK/Gradle APK builds (`assembleDebug` / `assembleRelease`), signed APK keystore provisioning, Windows NSIS binary packaging (`windows-latest`), and `git commit`/`tag`/`push` cannot run inside this Linux container and execute via your local machine or GitHub Actions.
+
+---
+
+## Documentation Map
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Pure simulation engine, ContentRegistry, Frontier, Codex, and persistence design.
+- [`docs/CONTENT_AUTHORING_GUIDE.md`](docs/CONTENT_AUTHORING_GUIDE.md) — Adding skills, recipes, items, quests, factions, and regions safely.
+- [`docs/TESTING_GUIDE.md`](docs/TESTING_GUIDE.md) — Determinism, 48h offline benchmarks, crash-recovery tests, and linter usage.

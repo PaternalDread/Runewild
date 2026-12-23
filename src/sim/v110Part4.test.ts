@@ -408,12 +408,12 @@ describe('Runewild v1.1.0 — Part 4 of 6: Lv500 3-Tree Talents, Point Math, Blu
     expect(computeSaveChecksum(save)).toBe(checksum1);
 
     // Strict v1.1.0 version parity across all surfaces
-    expect(packageJson.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(V100_VERSION).toBe('1.1.1');
-    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.1');
-    expect(manifestLock.contentVersion).toBe('1.1.1');
+    expect(packageJson.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(V100_VERSION).toBe('1.1.2');
+    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.2');
+    expect(manifestLock.contentVersion).toBe('1.1.2');
   });
 
   it('renders TalentsPanel and DevToolsPanel cleanly with zero console errors or warnings', () => {

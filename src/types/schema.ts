@@ -1070,6 +1070,8 @@ export interface ActiveTaskState {
   mirroredLeaderTargetId?: ContentId;
   mirroredFallback?: boolean;
   targetTier?: ItemTierId;
+  respawnTicksRemaining?: number;
+  respawnDurationTicks?: number;
 }
 
 export type QueueStopCondition =
@@ -1211,6 +1213,8 @@ export interface PersistentPartyState {
   lootPolicy?: PartyLootPolicy;
   requireReadyCheck?: boolean;
   autoFollowLeader?: boolean;
+  leaderFollowAuto?: boolean;
+  pendingAutoPartyMode?: PartyMode;
   active: boolean;
 }
 
@@ -2334,6 +2338,9 @@ export type GameIntent =
       quantity?: number;
     }
   | {
+      type: 'DEPOSIT_ALL_MATERIALS';
+    }
+  | {
       type: 'WITHDRAW_FROM_BANK';
       instanceId: string;
       quantity?: number;
@@ -2764,6 +2771,7 @@ export type GameIntent =
   | {
       type: 'SET_PARTY_MODE';
       mode: PartyMode;
+      manualOverride?: boolean;
     }
   | {
       type: 'SET_PARTY_MEMBER_STANDBY';
@@ -2776,6 +2784,7 @@ export type GameIntent =
         lootPolicy?: PartyLootPolicy;
         requireReadyCheck?: boolean;
         autoFollowLeader?: boolean;
+        leaderFollowAuto?: boolean;
       };
     }
   | {

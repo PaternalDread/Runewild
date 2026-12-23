@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('runewildDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('runewild:check-for-updates'),
   installUpdate: () => ipcRenderer.invoke('runewild:install-update'),
   openReleasesPage: () => ipcRenderer.invoke('runewild:open-releases-page'),
+  exportSaveFile: (payload) => ipcRenderer.invoke('save:exportFile', payload),
+  importSaveFile: () => ipcRenderer.invoke('save:importFile'),
   onUpdateStatus: (callback) => {
     const handler = (_event, status) => callback(status);
     ipcRenderer.on('runewild:update-status', handler);

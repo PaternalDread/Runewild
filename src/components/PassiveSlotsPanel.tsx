@@ -15,6 +15,7 @@ import {
   isPassiveSlotEarnedByProgression,
   isPassiveSlotUnlocked,
 } from '../sim/passives';
+import { findEquippedTool } from '../sim/itemTiers';
 import type { CharacterState, ContentId, GameIntent, SaveState } from '../types/schema';
 
 interface PassiveSlotsPanelProps {
@@ -245,11 +246,20 @@ export function PassiveSlotsPanel({
                   className="w-full min-h-[34px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs"
                 >
                   <option value="">Assign unlocked passive...</option>
-                  {unlockedPassives.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {contentRegistry.strings.t(p.nameKey)} ({p.skillId})
-                    </option>
-                  ))}
+                  {unlockedPassives.map((p) => {
+                    const act = contentRegistry.actions.get(p.actionId);
+                    const req = act?.toolReq;
+                    const eq = req ? findEquippedTool(activeChar, req.toolType, contentRegistry) : null;
+                    const toolBlocked =
+                      !saveState.settings.devCheats?.ignoreRequirements &&
+                      Boolean(req && req.minTier >= 2 && (!eq || eq.toolDef.tier < req.minTier));
+                    return (
+                      <option key={p.id} value={p.id} disabled={toolBlocked}>
+                        {contentRegistry.strings.t(p.nameKey)} ({p.skillId})
+                        {toolBlocked && req ? ` — Need T${req.minTier} ${req.toolType}` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               )}
             </div>
@@ -266,11 +276,17 @@ export function PassiveSlotsPanel({
           <div className="flex flex-wrap gap-1.5 max-h-[140px] overflow-y-auto pr-1">
             {unlockedPassives.slice(0, 24).map((p) => {
               const assigned = activeChar.passiveSlots.some((s) => s.passiveId === p.id);
+              const act = contentRegistry.actions.get(p.actionId);
+              const req = act?.toolReq;
+              const eq = req ? findEquippedTool(activeChar, req.toolType, contentRegistry) : null;
+              const toolBlocked =
+                !saveState.settings.devCheats?.ignoreRequirements &&
+                Boolean(req && req.minTier >= 2 && (!eq || eq.toolDef.tier < req.minTier));
               return (
                 <button
                   key={p.id}
                   type="button"
-                  disabled={assigned}
+                  disabled={assigned || toolBlocked}
                   onClick={() =>
                     sendIntent({
                       type: 'ASSIGN_PASSIVE_SLOT',
@@ -278,13 +294,18 @@ export function PassiveSlotsPanel({
                       passiveId: p.id,
                     })
                   }
-                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold ${
+                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold disabled:opacity-50 ${
                     assigned
                       ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
                       : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]'
                   }`}
                 >
-                  {contentRegistry.strings.t(p.nameKey)} {assigned ? '✓' : `+ Slot ${firstEmptySlot + 1}`}
+                  {contentRegistry.strings.t(p.nameKey)}{' '}
+                  {assigned
+                    ? '✓'
+                    : toolBlocked && req
+                      ? `Need T${req.minTier} ${req.toolType}`
+                      : `+ Slot ${firstEmptySlot + 1}`}
                 </button>
               );
             })}

@@ -46,6 +46,7 @@ import { getStationSpeedBonusPct } from '../sim/itemTiers';
 import { computeEffectiveDurationTicks } from '../sim/skills';
 import { getEffectiveMasteryLevel } from '../sim/xp';
 import { formatCompactNumber } from '../utils/formatters';
+import { compareByLevelTierName } from '../utils/sortHelpers';
 import type {
   CharacterState,
   ContentId,
@@ -426,7 +427,20 @@ export function WorkshopView({
       if (sortBy === 'xp_desc') {
         return b.xp - a.xp || a.levelReq - b.levelReq;
       }
-      return a.levelReq - b.levelReq || a.id.localeCompare(b.id);
+      return compareByLevelTierName(
+        {
+          level: a.levelReq,
+          tier: a.toolReq?.minTier ?? a.stationReq?.minTier ?? 0,
+          name: contentRegistry.strings.t(a.nameKey),
+          id: a.id,
+        },
+        {
+          level: b.levelReq,
+          tier: b.toolReq?.minTier ?? b.stationReq?.minTier ?? 0,
+          name: contentRegistry.strings.t(b.nameKey),
+          id: b.id,
+        }
+      );
     });
     return sorted;
   }, [

@@ -603,7 +603,10 @@ function appendCombatLog(
     amount,
     summary,
   };
-  cs.summaryLog = dedupeAndCapCombatLog([entry, ...cs.summaryLog], MAX_COMBAT_LOG_ENTRIES);
+  if (cs.summaryLog.length >= MAX_COMBAT_LOG_ENTRIES) {
+    cs.summaryLog.length = MAX_COMBAT_LOG_ENTRIES - 1;
+  }
+  cs.summaryLog.unshift(entry);
 }
 
 function buildEnemyInitialState(enemy: EnemyDef, hpMult = 1): {
@@ -2772,16 +2775,21 @@ function handleEnemyDefeatedInCombat(params: {
     return;
   }
 
-  // Open-world hunting respawn (scaled by active World Tier)
+  // Open-world hunting respawn (scaled by active World Tier) with seeded 5.0–10.0s delay
   const init = buildEnemyInitialState(enemy, wtDef.enemyHpMult);
   cs.enemyHp = init.enemyHp;
   cs.enemyMaxHp = init.enemyMaxHp;
   cs.enemyShield = 0;
   cs.enemyAttackProgressTicks = 0;
+  cs.playerAttackProgressTicks = 0;
   cs.enemyAbilityCooldowns = init.enemyAbilityCooldowns;
   cs.enemyStatuses = [];
   cs.activeBossPhaseIndex = -1;
   cs.usedOncePerCombatAbilityIds = [];
+  // Strictly open-world/zone encounters only (never Dungeons, Infinite Dungeon floors, or Raids)
+  const respawnTicks = nextIntInPlace(rng, 50, 100);
+  character.activeTask.respawnTicksRemaining = respawnTicks;
+  character.activeTask.respawnDurationTicks = respawnTicks;
 }
 
 export function getNextCombatEventDelta(
@@ -2796,6 +2804,24 @@ export function getNextCombatEventDelta(
 
   const enemy = registry.enemies.get(cs.enemyId);
   if (!enemy) return Infinity;
+
+  const respawnRem =
+    !cs.dungeonRun && !cs.infiniteDungeonRun
+      ? character.activeTask.respawnTicksRemaining ?? 0
+      : 0;
+  if (respawnRem > 0) {
+    let waitDelta = respawnRem;
+    for (let i = 0; i < cs.playerStatuses.length; i++) {
+      const se = cs.playerStatuses[i];
+      const def = registry.statusEffects.get(se.statusId);
+      if (se.remainingTicks < waitDelta) waitDelta = se.remainingTicks;
+      if (def && def.tickIntervalTicks > 0) {
+        const td = Math.max(1, def.tickIntervalTicks - se.tickProgress);
+        if (td < waitDelta) waitDelta = td;
+      }
+    }
+    return Math.max(1, waitDelta);
+  }
 
   const stats = computeCombatDerivedStats(character, registry);
   const eProfile = getEffectiveEnemyCombatProfile(enemy, cs, stats, registry);
@@ -2894,9 +2920,14 @@ export function getNextCombatEventDelta(
     }
   }
 
-  for (const ab of eProfile.unlockedBossAbilities) {
-    const cd = cs.enemyAbilityCooldowns[ab.abilityId] ?? 0;
-    if (cd > 0 && cd < minDelta) minDelta = cd;
+  if (!eProfile.stunned) {
+    for (const ab of eProfile.unlockedBossAbilities) {
+      const cd = cs.enemyAbilityCooldowns[ab.abilityId];
+      if (cd !== undefined) {
+        if (cd <= 0) return 1;
+        if (cd < minDelta) minDelta = cd;
+      }
+    }
   }
 
   return Math.max(1, minDelta);
@@ -3010,35 +3041,102 @@ export function advanceCombatInPlace(params: {
     return;
   }
 
-  // 1. Cooldowns tick down
+  const respawnRemaining = character.activeTask.respawnTicksRemaining ?? 0;
+  const isOpenWorldRespawn =
+    respawnRemaining > 0 && !cs.dungeonRun && !cs.infiniteDungeonRun;
+
+  // 1. Cooldowns tick down (enemy opening cooldowns stay frozen until it spawns)
   for (const abId of Object.keys(cs.abilityCooldowns)) {
     const rem = (cs.abilityCooldowns[abId] ?? 0) - step;
     if (rem <= 0) delete cs.abilityCooldowns[abId];
     else cs.abilityCooldowns[abId] = rem;
   }
-  for (const abId of Object.keys(cs.enemyAbilityCooldowns)) {
-    cs.enemyAbilityCooldowns[abId] = Math.max(0, (cs.enemyAbilityCooldowns[abId] ?? 0) - step);
+  if (!isOpenWorldRespawn) {
+    for (const abId of Object.keys(cs.enemyAbilityCooldowns)) {
+      cs.enemyAbilityCooldowns[abId] = Math.max(0, (cs.enemyAbilityCooldowns[abId] ?? 0) - step);
+    }
   }
 
-  // 2. Resource Regen every 10 ticks
+  // 2. Resource Regen every 10 ticks (O(1) batched across multi-tick steps)
   cs.resourceTickProgress += step;
-  if (cs.resourceTickProgress >= 10) {
-    cs.resourceTickProgress -= 10;
+  const regenTicks = Math.floor(cs.resourceTickProgress / 10);
+  if (regenTicks > 0) {
+    cs.resourceTickProgress -= regenTicks * 10;
     const classDef = registry.classes.get(character.classId);
     const resIds = classDef?.resources ?? ['stamina', 'resolve'];
     for (const rId of resIds) {
       const def = registry.resources.get(rId);
       if (!def) continue;
       const cur = character.resources[rId] ?? 0;
-      character.resources[rId] = Math.min(def.maxBase, cur + def.regenPer10Ticks);
+      character.resources[rId] = Math.min(def.maxBase, cur + def.regenPer10Ticks * regenTicks);
     }
     // Support/Medical passive combat sustain from First Aid / Medicine / Surgery (0 at Lv 1)
     if (character.hp > 0 && character.hp < character.maxHp) {
-      const medSustain = computeCombatSpecializationBonuses(character, undefined, 'melee').sustainHpPer10Ticks;
+      const medSustain =
+        computeCombatSpecializationBonuses(character, undefined, 'melee').sustainHpPer10Ticks *
+        regenTicks;
       if (medSustain > 0) {
         character.hp = Math.min(character.maxHp, character.hp + medSustain);
       }
     }
+  }
+
+  // 2b. Open-world respawn search delay (pauses enemy/player attacks & auto-cast; regen, cooldowns, statuses & auto-eat stay active)
+  if (isOpenWorldRespawn) {
+    // Tick player statuses during downtime so 1-tick and batched steps stay bit-for-bit identical
+    if (cs.playerStatuses.length > 0) {
+      const statsRespawn = computeCombatDerivedStats(character, registry);
+      for (let i = cs.playerStatuses.length - 1; i >= 0; i--) {
+        const se = cs.playerStatuses[i];
+        const def = registry.statusEffects.get(se.statusId);
+        se.remainingTicks -= step;
+        if (def && def.tickIntervalTicks > 0) {
+          se.tickProgress += step;
+          if (se.tickProgress >= def.tickIntervalTicks) {
+            se.tickProgress -= def.tickIntervalTicks;
+            if (def.kind === 'hot' && def.tickPower > 0) {
+              const hotHeal = Math.max(1, Math.round(def.tickPower * se.stacks));
+              character.hp = Math.min(statsRespawn.maxHp, character.hp + hotHeal);
+            } else if (def.kind === 'dot' && def.tickPower > 0) {
+              const poisonImmune =
+                def.damageType === 'poison' &&
+                getRacialRuleValue(character, 'tireless', 'poisonImmune', registry) > 0;
+              if (!poisonImmune) {
+                const resist = def.damageType ? statsRespawn.resistances[def.damageType] ?? 0 : 0;
+                const dotDmg = Math.max(
+                  1,
+                  Math.round(def.tickPower * se.stacks * Math.max(0.25, 1 - resist / 100))
+                );
+                character.hp = Math.max(0, character.hp - dotDmg);
+              }
+            }
+          }
+        }
+        if (se.remainingTicks <= 0) {
+          cs.playerStatuses.splice(i, 1);
+        }
+      }
+    }
+    // Allow auto-eat during downtime between encounters
+    tryAutoEatFood(character, state.account, state.settings, cs, registry, events, currentTick, emitDetailed);
+    if (cs.partyMembers && cs.partyMembers.length > 0) {
+      for (const pm of cs.partyMembers) {
+        const mChar = state.characters[pm.characterId];
+        if (mChar && mChar.id !== character.id) {
+          tryAutoEatFood(mChar, state.account, state.settings, cs, registry, events, currentTick, false);
+        }
+      }
+    }
+    const nextRem = Math.max(0, respawnRemaining - step);
+    if (nextRem <= 0) {
+      character.activeTask.respawnTicksRemaining = undefined;
+      character.activeTask.respawnDurationTicks = undefined;
+      cs.enemyAttackProgressTicks = 0;
+      cs.playerAttackProgressTicks = 0;
+    } else {
+      character.activeTask.respawnTicksRemaining = nextRem;
+    }
+    return;
   }
 
   // 3. Status Effects DoTs / HoTs / Expirations

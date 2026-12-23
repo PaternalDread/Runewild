@@ -63,7 +63,11 @@ import { TICKS_PER_SECOND } from './sim/clock';
 import { advanceState, dispatchIntent } from './sim/engine';
 import { getLifeskillPartySummary } from './sim/lifeskillParty';
 import { getCharacterMaxInventorySlots } from './sim/inventoryRules';
-import { exportSaveToString, importSaveFromString } from './sim/migrations';
+import { exportSaveToString } from './sim/migrations';
+import {
+  parseImportedSaveContent,
+  writePreImportBackupSnapshot,
+} from './persistence/fileSave';
 import {
   OFFLINE_MAX_TICKS,
   OFFLINE_MIN_ELAPSED_MS,
@@ -91,6 +95,9 @@ type PrimaryTab = 'skills' | 'combat' | 'workshop' | 'inventory' | 'character';
 interface SidebarNotificationItem {
   id: string;
   text: string;
+  baseText?: string;
+  groupKey?: string;
+  count?: number;
   tone: 'info' | 'success' | 'warn';
 }
 
@@ -446,11 +453,64 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
   const pushNotification = useCallback(
     (text: string, tone: SidebarNotificationItem['tone'] = 'info') => {
-      const id = `n_${notifSeqRef.current++}`;
-      setNotifications((prev) => [{ id, text, tone }, ...prev].slice(0, 12));
+      const normalizedKey = text
+        .toLowerCase()
+        .replace(/\d+(?:,\d{3})*(?:\.\d+)?/g, '#')
+        .replace(/\s+/g, ' ')
+        .trim();
+      setNotifications((prev) => {
+        const matchIdx = prev.findIndex(
+          (item) =>
+            item.tone === tone &&
+            (item.groupKey === normalizedKey || item.baseText === text)
+        );
+        if (matchIdx >= 0) {
+          const existing = prev[matchIdx];
+          const nextCount = (existing.count ?? 1) + 1;
+          const updated: SidebarNotificationItem = {
+            ...existing,
+            baseText: text,
+            groupKey: normalizedKey,
+            count: nextCount,
+            text: `${text} (×${nextCount})`,
+          };
+          return [updated, ...prev.filter((_, i) => i !== matchIdx)].slice(0, 12);
+        }
+        const id = `n_${notifSeqRef.current++}`;
+        return [
+          { id, text, baseText: text, groupKey: normalizedKey, count: 1, tone },
+          ...prev,
+        ].slice(0, 12);
+      });
     },
     []
   );
+
+  // Per-tab / route scroll memory so switching tabs preserves reading position
+  const scrollMemoryRef = useRef<Map<string, number>>(new Map());
+  const activeScrollKey = overflowRoute
+    ? `ov:${overflowRoute}`
+    : `tab:${activeTab}:${preferredSkillCategory ?? ''}:${preferredCombatMode ?? ''}:${preferredWorkshopSubTab ?? ''}:${invSubTab}`;
+  const activeScrollKeyRef = useRef<string>(activeScrollKey);
+  activeScrollKeyRef.current = activeScrollKey;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onScroll = () => {
+      scrollMemoryRef.current.set(activeScrollKeyRef.current, window.scrollY);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = scrollMemoryRef.current.get(activeScrollKey) ?? 0;
+    const raf = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: saved, behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeScrollKey]);
 
   const lastPersistedAtRef = useRef<number>(0);
 
@@ -1055,21 +1115,27 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
   const handleExportSave = useCallback(() => {
     const str = exportSaveToString(saveStateRef.current);
-    pushNotification('Exported RW1 save string.', 'success');
+    pushNotification('Save exported.', 'success');
     return str;
   }, [pushNotification]);
 
   const handleImportSave = useCallback(
     (payload: string) => {
-      const parsed = importSaveFromString(payload, contentRegistry);
+      const parsed = parseImportedSaveContent(payload, contentRegistry);
       if (!parsed.ok || !parsed.state) {
         pushNotification(`Import failed: ${parsed.error ?? 'Invalid save payload'}`, 'warn');
         return;
       }
+      writePreImportBackupSnapshot(saveStateRef.current);
       saveStateRef.current = parsed.state;
       setSaveState(parsed.state);
       persistNow(parsed.state);
-      pushNotification('Imported save successfully.', 'success');
+      pushNotification(
+        parsed.clockSkewClamped
+          ? 'Save imported (future timestamp clamped safely).'
+          : 'Imported save successfully.',
+        'success'
+      );
     },
     [persistNow, pushNotification]
   );

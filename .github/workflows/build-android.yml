@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'V*']
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
       - name: Run TypeScript & Content Linter
         run: npm run lint
 
-      - name: Verify Strict 1.1.1 Parity & Capacitor Config
+      - name: Verify Strict 1.1.2 Parity & Capacitor Config
         id: version
         run: |
           node -e "
@@ -48,8 +48,8 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
             const manifest = JSON.parse(fs.readFileSync('src/content/id-manifest.lock.json', 'utf8'));
             const cap = fs.readFileSync('capacitor.config.ts', 'utf8');
-            if (pkg.version !== '1.1.1') throw new Error('package.json version must be 1.1.1, got ' + pkg.version);
-            if (manifest.contentVersion !== '1.1.1') throw new Error('id-manifest.lock.json contentVersion must be 1.1.1, got ' + manifest.contentVersion);
+            if (pkg.version !== '1.1.2') throw new Error('package.json version must be 1.1.2, got ' + pkg.version);
+            if (manifest.contentVersion !== '1.1.2') throw new Error('id-manifest.lock.json contentVersion must be 1.1.2, got ' + manifest.contentVersion);
             if (!cap.includes(\"appId: 'com.runewild.app'\")) throw new Error('capacitor.config.ts missing appId com.runewild.app');
             if (!cap.includes(\"appName: 'Runewild'\")) throw new Error('capacitor.config.ts missing appName Runewild');
             if (!cap.includes(\"webDir: 'dist'\")) throw new Error('capacitor.config.ts missing webDir dist');
@@ -154,7 +154,7 @@ jobs:
           fi
           ./node_modules/.bin/cap sync android
 
-      - name: Set & Verify Android versionName / versionCode Parity (1.1.1 / 10101)
+      - name: Set & Verify Android versionName / versionCode Parity (1.1.2 / 10102)
         env:
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}

@@ -63,11 +63,11 @@ describe('Runewild v1.0.2 Hotfix 2 — Lifeskill Party Mirroring Engine', () => 
       readFileSync(resolve(process.cwd(), 'src/content/id-manifest.lock.json'), 'utf8')
     );
 
-    expect(pkg.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(V100_VERSION).toBe('1.1.1');
-    expect(lock.contentVersion).toBe('1.1.1');
+    expect(pkg.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(V100_VERSION).toBe('1.1.2');
+    expect(lock.contentVersion).toBe('1.1.2');
   });
 
   it('2. Mirrors Leader tasks across ALL 6 Lifeskill categories with independent XP, Mastery, and Spillover loot routing', () => {

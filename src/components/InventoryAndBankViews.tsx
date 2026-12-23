@@ -2559,16 +2559,38 @@ export function BankAndShopView({
             }}
             className="rounded-xl border border-amber-500/30 bg-[var(--bg-elevated)] p-3.5 space-y-3"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
                 <ArrowLeftRight className="h-4 w-4" />
                 {activeChar.name}&apos;s Carried Bag (At-Risk)
               </h3>
-              <span
-                className={`text-[11px] font-mono-num px-2 py-0.5 rounded border ${getCarriedCapBadgeClass(carriedCount, maxInvSlots)}`}
-              >
-                {carriedCount} / {maxInvSlots} Slots
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="deposit-all-materials-btn"
+                  disabled={
+                    !activeChar.inventory.some((inst) => {
+                      if (inst.locked) return false;
+                      const def = contentRegistry.items.get(inst.itemId);
+                      return (
+                        def &&
+                        (def.kind === 'raw' ||
+                          def.kind === 'refined' ||
+                          def.kind === 'component')
+                      );
+                    })
+                  }
+                  onClick={() => sendIntent({ type: 'DEPOSIT_ALL_MATERIALS' })}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold disabled:opacity-40"
+                >
+                  Deposit All Materials
+                </button>
+                <span
+                  className={`text-[11px] font-mono-num px-2 py-0.5 rounded border ${getCarriedCapBadgeClass(carriedCount, maxInvSlots)}`}
+                >
+                  {carriedCount} / {maxInvSlots} Slots
+                </span>
+              </div>
             </div>
 
             {activeChar.inventory.length === 0 ? (

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Backpack,
@@ -55,6 +55,14 @@ import { SHIPPED_CONTENT_BUNDLE } from '../content/bundle';
 import type { AchievementCategory } from '../content/achievements/v100Achievements';
 import type { CodexCategoryId } from '../content/lore/codexUnified';
 import type { SaveMetaIndex } from '../persistence/atomicSave';
+import {
+  exportSaveToFile,
+  importSaveViaElectronDialog,
+  parseImportedSaveContent,
+  readPreImportBackupSnapshot,
+  writePreImportBackupSnapshot,
+  type SaveImportPreview,
+} from '../persistence/fileSave';
 import { contentRegistry } from '../registry/contentRegistry';
 import { lintContentBundle } from '../registry/linter';
 import { getAchievementProgressList } from '../sim/achievements';
@@ -883,9 +891,17 @@ export function SettingsView({
   onNewSave,
   eventLog,
 }: SettingsViewProps) {
-  const [importText, setImportText] = useState('');
-  const [confirmingImport, setConfirmingImport] = useState(false);
-  const [exportPreview, setExportPreview] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importPreview, setImportPreview] = useState<SaveImportPreview | null>(null);
+  const [importStatusMsg, setImportStatusMsg] = useState<{
+    tone: 'ok' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const [legacyPasteOpen, setLegacyPasteOpen] = useState(false);
+  const [legacyPasteText, setLegacyPasteText] = useState('');
+  const [hasPreImportBackup, setHasPreImportBackup] = useState<boolean>(() =>
+    Boolean(readPreImportBackupSnapshot())
+  );
   const [devToolsOpen, setDevToolsOpen] = useState(false);
 
   const settings = saveState.settings;
@@ -1300,7 +1316,7 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Atomic Save & Export / Import */}
+      {/* Atomic Save & Universal File Export / Import */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1308,9 +1324,9 @@ export function SettingsView({
               {contentRegistry.strings.t('settings.saves.title')}
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
-              Dual-slot local atomic save with FNV-1a checksum verification
+              Local dual-slot atomic save · Portable UTF-8 JSON file backup with SHA-256 checksum
               {saveMeta?.activeSlot
-                ? ` · Active Slot ${saveMeta.activeSlot.toUpperCase()} (Backup: Slot ${saveMeta.activeSlot === 'a' ? 'B' : 'A'} · Write #${saveMeta.seq})`
+                ? ` · Slot ${saveMeta.activeSlot.toUpperCase()} (Write #${saveMeta.seq})`
                 : ''}
             </p>
           </div>
@@ -1325,84 +1341,271 @@ export function SettingsView({
             </button>
             <button
               type="button"
-              onClick={() => setExportPreview(onExportSave())}
+              onClick={() => {
+                setImportStatusMsg(null);
+                void exportSaveToFile(saveState).then((res) => {
+                  if (res.cancelled) return;
+                  if (res.ok) {
+                    onExportSave();
+                    setImportStatusMsg({
+                      tone: 'ok',
+                      text: `Exported ${res.filename}${res.method === 'electron' && res.pathOrUri ? ` to ${res.pathOrUri}` : res.method === 'capacitor' ? ' via Android Share sheet' : ''}.`,
+                    });
+                  } else {
+                    setImportStatusMsg({
+                      tone: 'error',
+                      text: res.error ?? 'Failed to export save file.',
+                    });
+                  }
+                });
+              }}
               className="min-h-[44px] px-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold flex items-center gap-1.5"
             >
               <Download className="h-4 w-4" />
-              Export RW1
+              Export Save (.json)
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportStatusMsg(null);
+                void importSaveViaElectronDialog().then((nativeRes) => {
+                  if (nativeRes) {
+                    if (nativeRes.cancelled) return;
+                    if (!nativeRes.ok || !nativeRes.content) {
+                      setImportStatusMsg({
+                        tone: 'error',
+                        text: nativeRes.error ?? 'Could not read selected save file.',
+                      });
+                      return;
+                    }
+                    const preview = parseImportedSaveContent(nativeRes.content, contentRegistry);
+                    if (!preview.ok) {
+                      setImportStatusMsg({
+                        tone: 'error',
+                        text: preview.error ?? 'Invalid save file.',
+                      });
+                      return;
+                    }
+                    setImportPreview(preview);
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                });
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-bold flex items-center gap-1.5"
+            >
+              <Upload className="h-4 w-4" />
+              Import Save File
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.rwsave,.txt,application/json,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                void file.text().then((text) => {
+                  const preview = parseImportedSaveContent(text, contentRegistry);
+                  if (!preview.ok) {
+                    setImportStatusMsg({
+                      tone: 'error',
+                      text: preview.error ?? 'Invalid save file.',
+                    });
+                    return;
+                  }
+                  setImportPreview(preview);
+                });
+              }}
+            />
           </div>
         </div>
 
-        {exportPreview && (
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-[var(--text-secondary)]">
-              Exported Save String (copy to back up):
-            </label>
-            <textarea
-              readOnly
-              aria-label="Exported RW1 Save String"
-              value={exportPreview}
-              rows={3}
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-[11px] font-mono-num"
-            />
+        {importStatusMsg && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3 py-2 text-xs ${
+              importStatusMsg.tone === 'error'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                : importStatusMsg.tone === 'ok'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+            }`}
+          >
+            {importStatusMsg.text}
           </div>
         )}
 
-        <div className="space-y-2">
-          <label
-            htmlFor="rw1-import-input"
-            className="text-xs font-semibold text-[var(--text-secondary)]"
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+          <button
+            type="button"
+            onClick={() => setLegacyPasteOpen((v) => !v)}
+            className="underline underline-offset-2 hover:text-[var(--text-primary)]"
           >
-            Import Save String (RW1:...):
-          </label>
+            {legacyPasteOpen ? 'Hide legacy RW1 import' : 'Import legacy RW1 text backup?'}
+          </button>
+          {hasPreImportBackup && (
+            <button
+              type="button"
+              onClick={() => {
+                const raw = readPreImportBackupSnapshot();
+                if (!raw) return;
+                const preview = parseImportedSaveContent(raw, contentRegistry);
+                if (preview.ok) {
+                  setImportPreview(preview);
+                }
+              }}
+              className="underline underline-offset-2 text-amber-300 hover:text-amber-200"
+            >
+              Restore pre-import backup
+            </button>
+          )}
+        </div>
+
+        {legacyPasteOpen && (
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               id="rw1-import-input"
               type="text"
-              value={importText}
-              onChange={(e) => {
-                setImportText(e.target.value);
-                setConfirmingImport(false);
-              }}
-              placeholder="Paste RW1 save string..."
+              value={legacyPasteText}
+              onChange={(e) => setLegacyPasteText(e.target.value)}
+              placeholder="Paste legacy RW1:... backup string"
               className="flex-1 min-h-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-xs font-mono-num"
             />
-            {!confirmingImport ? (
+            <button
+              type="button"
+              disabled={!legacyPasteText.trim()}
+              onClick={() => {
+                const preview = parseImportedSaveContent(legacyPasteText.trim(), contentRegistry);
+                if (!preview.ok) {
+                  setImportStatusMsg({
+                    tone: 'error',
+                    text: preview.error ?? 'Invalid RW1 string.',
+                  });
+                  return;
+                }
+                setImportPreview(preview);
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-bold disabled:opacity-45"
+            >
+              Inspect &amp; Import
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Pre-Import Summary Modal */}
+      {importPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-preview-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--accent-gold)]/40 bg-[var(--bg-surface)] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 id="import-preview-title" className="font-display text-base font-bold">
+                  Confirm Save Import
+                </h4>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Your current save will be backed up locally before overwriting.
+                </p>
+              </div>
               <button
                 type="button"
-                disabled={!importText.trim()}
-                onClick={() => setConfirmingImport(true)}
-                className="min-h-[44px] px-4 rounded-xl border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/15 text-[var(--accent-gold)] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-45"
+                aria-label="Close import dialog"
+                onClick={() => setImportPreview(null)}
+                className="min-h-[36px] min-w-[36px] rounded-lg border border-[var(--border-hairline)] flex items-center justify-center"
               >
-                <Upload className="h-4 w-4" />
-                Import
+                <X className="h-4 w-4" />
               </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onImportSave(importText.trim());
-                    setImportText('');
-                    setConfirmingImport(false);
-                  }}
-                  className="min-h-[44px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+            </div>
+
+            <dl className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-xs">
+              <div>
+                <dt className="text-[var(--text-secondary)]">Format</dt>
+                <dd className="font-semibold">
+                  {importPreview.sourceFormat === 'json-v2'
+                    ? `JSON v${importPreview.schemaVersion}`
+                    : 'Legacy RW1'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--text-secondary)]">Version</dt>
+                <dd className="font-mono-num font-semibold">v{importPreview.contentVersion}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--text-secondary)]">Leader</dt>
+                <dd className="font-semibold">
+                  {importPreview.meta.leaderName} (Lv {importPreview.meta.leaderLevel})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--text-secondary)]">Party / Playtime</dt>
+                <dd className="font-mono-num font-semibold">
+                  {importPreview.meta.characterCount} heroes ·{' '}
+                  {Math.floor(importPreview.meta.playtimeSeconds / 3600)}h{' '}
+                  {Math.floor((importPreview.meta.playtimeSeconds % 3600) / 60)}m
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--text-secondary)]">Gold</dt>
+                <dd className="font-mono-num font-semibold">
+                  {importPreview.meta.goldTotal.toLocaleString()}g
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--text-secondary)]">Integrity</dt>
+                <dd
+                  className={`font-semibold ${
+                    importPreview.checksumValid ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
                 >
-                  Confirm Overwrite
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmingImport(false)}
-                  className="min-h-[44px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
-                >
-                  Cancel
-                </button>
+                  {importPreview.checksumNote}
+                </dd>
+              </div>
+            </dl>
+
+            {importPreview.clockSkewClamped && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                Save timestamp was ahead of your device clock and was safely clamped.
               </div>
             )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                className="min-h-[44px] px-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const backedUp = writePreImportBackupSnapshot(saveState);
+                  setHasPreImportBackup(backedUp);
+                  onImportSave(importPreview.rawText);
+                  setImportPreview(null);
+                  setLegacyPasteText('');
+                  setLegacyPasteOpen(false);
+                  setImportStatusMsg({
+                    tone: 'ok',
+                    text: backedUp
+                      ? 'Save imported. Previous save stored in local rollback backup.'
+                      : 'Save imported successfully.',
+                  });
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-gold)] text-[var(--accent-gold-fg)] text-xs font-bold"
+              >
+                Confirm &amp; Import
+              </button>
+            </div>
           </div>
         </div>
-      </section>
+      )}
 
       {/* PC Auto-Update & Release Channel Panel */}
       <UpdatesPanel settings={settings} onPatchSettings={patchSettings} />

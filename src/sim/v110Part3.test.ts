@@ -57,12 +57,12 @@ import type { ItemDef, ItemInstance, SaveState } from '../types/schema';
 describe('Runewild v1.1.0 — Part 3 of 6: Finalized Consumables & Parity Lock (216 Items)', () => {
   it('1. locks exactly 216 tier-matrix consumables (18 families x 12 tiers), canonical tier->rarity mapping, 0 orphans, and version parity strictly 1.1.0', () => {
     // Version parity lock (strictly 1.1.0, never 1.0.4/1.0.5/1.0.6)
-    expect(pkgJson.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(V100_VERSION).toBe('1.1.1');
-    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.1');
-    expect(manifestLock.contentVersion).toBe('1.1.1');
+    expect(pkgJson.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(V100_VERSION).toBe('1.1.2');
+    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.2');
+    expect(manifestLock.contentVersion).toBe('1.1.2');
 
     // Family split: 6 Combat/Recovery, 9 Lifeskill, 3 Utility = 18 families
     expect(CONSUMABLE_FAMILIES.length).toBe(18);
@@ -530,7 +530,7 @@ describe('Runewild v1.1.0 — Part 3 of 6: Finalized Consumables & Parity Lock (
     const migRes = migrateSaveState(structuredClone(v103), contentRegistry);
     expect(migRes.ok).toBe(true);
     const migrated = migRes.state!;
-    expect(migrated.contentVersion).toBe('1.1.1');
+    expect(migrated.contentVersion).toBe('1.1.2');
 
     const mChar = migrated.characters[charId];
     const invDirect = mChar.inventory.find((i) => i.instanceId === 'inv_direct')!;
@@ -972,7 +972,7 @@ describe('Runewild v1.1.0 — Part 3 of 6: Finalized Consumables & Parity Lock (
     const migChain1 = migrateSaveState(structuredClone(legacy092), contentRegistry);
     expect(migChain1.ok).toBe(true);
     const step1 = migChain1.state!;
-    expect(step1.contentVersion).toBe('1.1.1');
+    expect(step1.contentVersion).toBe('1.1.2');
 
     const mCh = step1.characters[charId];
     const remappedGear = mCh.inventory.find((i) => i.instanceId === 'chain_sub_gear')!;

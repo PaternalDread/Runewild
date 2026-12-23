@@ -42,11 +42,11 @@ import {
 
 describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Target Craft Rarity, OOC Regen & Economy', () => {
   it('1. stamps 1.0.3 across every version surface and migrates 1.0.2 -> 1.0.3 losslessly with strict domain isolation', () => {
-    expect(packageJson.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(V100_VERSION).toBe('1.1.1');
-    expect(manifestLock.contentVersion).toBe('1.1.1');
+    expect(packageJson.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(V100_VERSION).toBe('1.1.2');
+    expect(manifestLock.contentVersion).toBe('1.1.2');
 
     // Construct a 1.0.2 save with mixed combat + Pathfinder gear equipped & missing v1.0.3 fields
     const v102 = createInitialSaveState({ seed: 103001, skipFirstRunModal: true });
@@ -81,7 +81,7 @@ describe('Runewild v1.0.3 — Playtest Fixes, Dual Loadouts, Expandable Bags, Ta
     const mig = res.state!;
     const mCh = mig.characters[charId];
 
-    expect(mig.contentVersion).toBe('1.1.1');
+    expect(mig.contentVersion).toBe('1.1.2');
     expect(mCh.carriedGold).toBe(9999);
     expect(mCh.maxInventorySlots).toBe(BASE_INVENTORY_SLOTS);
     expect(mCh.inventoryUpgradesPurchased).toBe(0);

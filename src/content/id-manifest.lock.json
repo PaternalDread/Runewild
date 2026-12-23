@@ -24428,7 +24428,7 @@
       "set_pathfinder_t12"
     ]
   },
-  "contentVersion": "1.1.1",
+  "contentVersion": "1.1.2",
   "retiredIds": {
     "set_subv1_vanguard_initiate": {
       "aliasTo": "set_warrior_t1",

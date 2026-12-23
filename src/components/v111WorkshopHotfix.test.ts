@@ -270,17 +270,17 @@ describe('Runewild v1.1.1 Hotfix — Workshop Station Upgrade Info & Duplicate R
     }
   });
 
-  it('4. preserves strict 1.1.1 version parity and keeps id-manifest.lock.json append-only with 7,566 retired IDs', () => {
+  it('4. preserves strict 1.1.2 version parity and keeps id-manifest.lock.json append-only with 7,566 retired IDs', () => {
     const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
     const manifest = JSON.parse(
       readFileSync(resolve(process.cwd(), 'src/content/id-manifest.lock.json'), 'utf8')
     );
 
-    expect(pkg.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(V100_VERSION).toBe('1.1.1');
-    expect(manifest.contentVersion).toBe('1.1.1');
+    expect(pkg.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(V100_VERSION).toBe('1.1.2');
+    expect(manifest.contentVersion).toBe('1.1.2');
     expect(Object.keys(manifest.retiredIds ?? {})).toHaveLength(7566);
   });
 });

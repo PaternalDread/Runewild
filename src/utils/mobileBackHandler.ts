@@ -44,10 +44,16 @@ export function resolveBackAction(snapshot: BackHandlerSnapshot): BackHandlerAct
 }
 
 export interface CapacitorAppPluginLike {
-  addListener?: (
-    eventName: 'backButton',
-    listenerFunc: (data: { canGoBack?: boolean }) => void
-  ) => Promise<{ remove: () => Promise<void> | void }> | { remove: () => void };
+  addListener?: {
+    (
+      eventName: 'backButton',
+      listenerFunc: (data: { canGoBack?: boolean }) => void
+    ): Promise<{ remove: () => Promise<void> | void }> | { remove: () => void };
+    (
+      eventName: 'appStateChange',
+      listenerFunc: (state: { isActive: boolean }) => void
+    ): Promise<{ remove: () => Promise<void> | void }> | { remove: () => void };
+  };
   exitApp?: () => Promise<void> | void;
 }
 

@@ -362,8 +362,8 @@ describe('Runewild v1.1.0 — Part 6 of 6 (Final): Enemy Curves, NPC Cull, Lv500
   });
 
   it('7. migrates full frozen fixture chain 0.9.2 -> 1.0.0 -> 1.0.1 -> 1.0.2 -> 1.0.3 -> 1.1.0 with final migrationSchemaVersion=1.1.0 and strict idempotency', () => {
-    expect(CURRENT_CONTENT_VERSION).toBe('1.1.1');
-    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.1');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.1.2');
+    expect(SAVE_MIGRATION_TARGET_VERSION).toBe('1.1.2');
 
     const versions = ['0.9.2', '1.0.0', '1.0.1', '1.0.2', '1.0.3'] as const;
     for (const ver of versions) {
@@ -378,8 +378,8 @@ describe('Runewild v1.1.0 — Part 6 of 6 (Final): Enemy Curves, NPC Cull, Lv500
       const first = migrateSaveState(raw, contentRegistry);
       expect(first.ok).toBe(true);
       const s1: SaveState = first.state!;
-      expect(s1.contentVersion).toBe('1.1.1');
-      expect(s1.migrationSchemaVersion).toBe('1.1.1');
+      expect(s1.contentVersion).toBe('1.1.2');
+      expect(s1.migrationSchemaVersion).toBe('1.1.2');
       expect(s1.characters[seed.activeCharacterId].retroactiveTrialGrantsApplied).toEqual([
         'trial_25',
         'trial_75',
@@ -388,7 +388,7 @@ describe('Runewild v1.1.0 — Part 6 of 6 (Final): Enemy Curves, NPC Cull, Lv500
 
       // Double-run strict idempotency
       const s2 = migrate_v1_0_3_to_v1_1_0(JSON.parse(JSON.stringify(s1)), contentRegistry);
-      expect(s2.migrationSchemaVersion).toBe('1.1.1');
+      expect(s2.migrationSchemaVersion).toBe('1.1.2');
       expect(s2.characters[seed.activeCharacterId].retroactiveTrialGrantsApplied).toEqual(
         s1.characters[seed.activeCharacterId].retroactiveTrialGrantsApplied
       );
@@ -399,7 +399,7 @@ describe('Runewild v1.1.0 — Part 6 of 6 (Final): Enemy Curves, NPC Cull, Lv500
   it('8. enforces GitHub Actions desktop workflow release gate for 1.1.0 parity and all 4 required artifacts (latest.yml, .exe, .blockmap, .zip)', () => {
     const workflowPath = resolve(process.cwd(), '.github/workflows/build-desktop.yml');
     const yml = readFileSync(workflowPath, 'utf8');
-    expect(yml).toContain('1.1.1');
+    expect(yml).toContain('1.1.2');
     expect(yml).toContain('contentVersion');
     expect(yml).toContain('latest.yml');
     expect(yml).toContain('*.exe');

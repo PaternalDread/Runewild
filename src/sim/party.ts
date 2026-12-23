@@ -377,6 +377,7 @@ export function formPartyOnDraft(params: {
     lootPolicy: lootPolicy ?? prevSettings?.lootPolicy ?? 'leader_bag',
     requireReadyCheck: requireReadyCheck ?? prevSettings?.requireReadyCheck ?? true,
     autoFollowLeader: autoFollowLeader ?? prevSettings?.autoFollowLeader ?? true,
+    leaderFollowAuto: true,
     active: true,
   };
 
@@ -492,10 +493,15 @@ export function setPartyModeOnDraft(params: {
   state: SaveState;
   mode: PartyMode;
   events: SimEvent[];
+  preserveAuto?: boolean;
 }): boolean {
-  const { state, mode, events } = params;
+  const { state, mode, events, preserveAuto = false } = params;
   const party = state.account.partyState;
   if (!party || !party.active) return false;
+  if (!preserveAuto) {
+    party.leaderFollowAuto = false;
+    party.pendingAutoPartyMode = undefined;
+  }
   if (party.mode === mode) return true;
 
   party.mode = mode;
@@ -582,6 +588,7 @@ export function updatePartySettingsOnDraft(params: {
     lootPolicy?: PartyLootPolicy;
     requireReadyCheck?: boolean;
     autoFollowLeader?: boolean;
+    leaderFollowAuto?: boolean;
   };
   events: SimEvent[];
 }): boolean {
@@ -592,6 +599,12 @@ export function updatePartySettingsOnDraft(params: {
   if (patch.lootPolicy !== undefined) party.lootPolicy = patch.lootPolicy;
   if (patch.requireReadyCheck !== undefined) party.requireReadyCheck = patch.requireReadyCheck;
   if (patch.autoFollowLeader !== undefined) party.autoFollowLeader = patch.autoFollowLeader;
+  if (patch.leaderFollowAuto !== undefined) {
+    party.leaderFollowAuto = patch.leaderFollowAuto;
+    if (!patch.leaderFollowAuto) {
+      party.pendingAutoPartyMode = undefined;
+    }
+  }
 
   syncPartyMemberStatesInPlace(state);
 
@@ -1228,6 +1241,82 @@ export interface AutoFollowSkipRecord {
 export interface AutoFollowResolutionResult {
   readonly eligibleFollowerIds: string[];
   readonly skipped: AutoFollowSkipRecord[];
+}
+
+export function derivePartyModeFromLeaderTask(
+  leader: CharacterState | undefined,
+  registry: ContentRegistry = contentRegistry
+): PartyMode | null {
+  if (!leader) return null;
+  if (leader.combatState?.infiniteDungeonRun) return 'infinite';
+  if (leader.combatState?.dungeonRun) {
+    const dg = registry.dungeons.get(leader.combatState.dungeonRun.dungeonId);
+    return dg?.isRaid ? 'raid' : 'dungeon';
+  }
+  const kind = leader.activeTask.kind;
+  if (kind === 'dungeon') return 'dungeon';
+  if (kind === 'combat') return 'combat';
+  if (kind === 'craft') return 'crafting';
+  if (kind === 'skill') {
+    const tid = leader.activeTask.targetId;
+    if (tid) {
+      const action = registry.actions.get(tid);
+      const skill = registry.skills.get(action?.skillId ?? tid);
+      if (skill?.category === 'processing') return 'crafting';
+    }
+    return 'gathering';
+  }
+  return null;
+}
+
+export function isLeaderInSafeModeSwitchBoundary(leader: CharacterState | undefined): boolean {
+  if (!leader?.combatState) return true;
+  if (leader.combatState.dungeonRun && !leader.combatState.dungeonRun.completed) {
+    return false;
+  }
+  if (
+    leader.combatState.infiniteDungeonRun?.isBossFloor &&
+    leader.combatState.enemyHp > 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function syncLeaderFollowAutoModeOnDraft(params: {
+  state: SaveState;
+  registry?: ContentRegistry;
+  events: SimEvent[];
+}): boolean {
+  const { state, registry = contentRegistry, events } = params;
+  const party = state.account.partyState;
+  if (!party || !party.active) return false;
+  if (party.leaderFollowAuto === false) return false;
+
+  const leader = state.characters[party.leaderId];
+  if (!leader) return false;
+
+  const derived = derivePartyModeFromLeaderTask(leader, registry);
+  if (!derived) return false;
+
+  if (party.mode === derived) {
+    party.pendingAutoPartyMode = undefined;
+    return false;
+  }
+
+  // Defer mid-boss / mid-floor / mid-dungeon switches until safe boundaries
+  if (!isLeaderInSafeModeSwitchBoundary(leader)) {
+    party.pendingAutoPartyMode = derived;
+    return false;
+  }
+
+  party.pendingAutoPartyMode = undefined;
+  return setPartyModeOnDraft({
+    state,
+    mode: derived,
+    events,
+    preserveAuto: true,
+  });
 }
 
 /**

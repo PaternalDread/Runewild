@@ -195,16 +195,57 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
         </div>
       </div>
 
-      {/* Mode Selector (All 6 Modes) */}
+      {/* Mode Selector (All 6 Modes + Leader-Follow Auto / Manual Override) */}
       <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            Leader-Follow Mode
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Leader-Follow Mode
+            </div>
+            {party && party.leaderFollowAuto === false ? (
+              <>
+                <span
+                  data-testid="party-manual-lock-badge"
+                  className="px-2 py-0.5 rounded-full border border-amber-500/45 bg-amber-500/12 text-amber-300 text-[10px] font-bold"
+                >
+                  Manual Lock
+                </span>
+                <button
+                  type="button"
+                  data-testid="party-resume-auto-btn"
+                  onClick={() =>
+                    sendIntent({
+                      type: 'UPDATE_PARTY_SETTINGS',
+                      patch: { leaderFollowAuto: true },
+                    })
+                  }
+                  className="min-h-[28px] px-2.5 rounded-full border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-[10px] font-bold hover:bg-emerald-500/25"
+                >
+                  Resume Auto
+                </button>
+              </>
+            ) : (
+              <span
+                data-testid="party-auto-follow-badge"
+                className="px-2 py-0.5 rounded-full border border-emerald-500/45 bg-emerald-500/12 text-emerald-300 text-[10px] font-bold"
+              >
+                Auto-Follow On
+              </span>
+            )}
           </div>
           <div className="text-[11px] font-mono-num text-[var(--text-secondary)]">
             Leader: <strong className="text-[var(--accent-gold)]">{leaderChar.name}</strong>
           </div>
         </div>
+
+        {party?.pendingAutoPartyMode && (
+          <div
+            data-testid="party-pending-auto-notice"
+            className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
+          >
+            Auto-switch to <strong>{party.pendingAutoPartyMode}</strong> queued until the current boss/floor completes.
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {PARTY_MODES.map((m) => {
@@ -217,7 +258,7 @@ export function PartyView({ saveState, activeChar, sendIntent }: PartyViewProps)
                 onClick={() => {
                   setDraftMode(m.id);
                   if (party) {
-                    sendIntent({ type: 'SET_PARTY_MODE', mode: m.id });
+                    sendIntent({ type: 'SET_PARTY_MODE', mode: m.id, manualOverride: true });
                   }
                 }}
                 className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${

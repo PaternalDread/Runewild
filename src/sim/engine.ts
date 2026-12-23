@@ -41,6 +41,7 @@ import {
   setPartyMemberRoleOnDraft,
   setPartyMemberStandbyOnDraft,
   setPartyModeOnDraft,
+  syncLeaderFollowAutoModeOnDraft,
   syncPartyMemberStatesInPlace,
   updatePartySettingsOnDraft,
 } from './party';
@@ -2079,6 +2080,13 @@ export function dispatchIntent(
       }
 
       if (passiveDef && actionDef) {
+        const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
+        if (!ignoreReqs && actionDef.toolReq && actionDef.toolReq.minTier >= 2) {
+          const equippedTool = findEquippedTool(char, actionDef.toolReq.toolType, registry);
+          if (!equippedTool || equippedTool.toolDef.tier < actionDef.toolReq.minTier) {
+            return { state, events: [] };
+          }
+        }
         const started = startPassiveFromDef(
           passiveDef,
           actionDef,
@@ -2172,13 +2180,26 @@ export function dispatchIntent(
       if (!draft.account.unlockedAutomationIds.includes('action_queue')) {
         return { state, events: [] };
       }
+      const ignoreReqs = Boolean(draft.settings.devCheats?.ignoreRequirements);
       const entryKind = intent.kind ?? 'skill';
       if (entryKind === 'craft') {
         const recipeDef = registry.recipes.get(intent.targetId);
         if (!recipeDef) return { state, events: [] };
+        if (!ignoreReqs && recipeDef.toolReq && recipeDef.toolReq.minTier >= 2) {
+          const equippedTool = findEquippedTool(char, recipeDef.toolReq.toolType, registry);
+          if (!equippedTool || equippedTool.toolDef.tier < recipeDef.toolReq.minTier) {
+            return { state, events: [] };
+          }
+        }
       } else {
         const actionDef = registry.actions.get(intent.targetId);
         if (!actionDef) return { state, events: [] };
+        if (!ignoreReqs && actionDef.toolReq && actionDef.toolReq.minTier >= 2) {
+          const equippedTool = findEquippedTool(char, actionDef.toolReq.toolType, registry);
+          if (!equippedTool || equippedTool.toolDef.tier < actionDef.toolReq.minTier) {
+            return { state, events: [] };
+          }
+        }
       }
 
       const queueId = `q_${draft.totalTicks}_${char.actionQueue.length + 1}`;
@@ -2476,6 +2497,40 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events };
+      reconcileQuestInventoryAndBankOnDraft({
+        state: draft,
+        character: char,
+        registry,
+        events,
+        emitDetailed: true,
+      });
+      wakePausedTasksIfSpaceAvailable(char, draft, registry, events);
+      events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
+      return { state: draft, events };
+    }
+
+    case 'DEPOSIT_ALL_MATERIALS': {
+      const MATERIAL_KINDS = new Set(['raw', 'refined', 'component', 'gem', 'currency']);
+      const candidates = char.inventory
+        .filter((inst) => {
+          if (inst.locked) return false;
+          const def = registry.items.get(inst.itemId);
+          if (!def) return false;
+          return MATERIAL_KINDS.has(def.kind);
+        })
+        .map((inst) => inst.instanceId);
+      let movedAny = false;
+      for (const instanceId of candidates) {
+        const ok = depositToBankOnDraft({
+          state: draft,
+          character: char,
+          instanceId,
+          registry,
+          events,
+        });
+        if (ok) movedAny = true;
+      }
+      if (!movedAny) return { state, events: [] };
       reconcileQuestInventoryAndBankOnDraft({
         state: draft,
         character: char,
@@ -3893,6 +3948,7 @@ export function dispatchIntent(
         state: draft,
         mode: intent.mode,
         events,
+        preserveAuto: intent.manualOverride === false,
       });
       if (!ok) return { state, events: [] };
       syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
@@ -3922,6 +3978,9 @@ export function dispatchIntent(
         events,
       });
       if (!ok) return { state, events: [] };
+      if (intent.patch.leaderFollowAuto) {
+        syncLeaderFollowAutoModeOnDraft({ state: draft, registry, events });
+      }
       syncActiveLifeskillMirrorForPartyOnDraft({ state: draft, registry, events });
       events.push({ type: 'INTENT_APPLIED', intentType: intent.type });
       return { state: draft, events };
