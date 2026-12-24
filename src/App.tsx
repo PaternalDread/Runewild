@@ -351,6 +351,12 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   );
   const [showHotkeysModal, setShowHotkeysModal] = useState(false);
   const [offlineCatchupPct, setOfflineCatchupPct] = useState<number | null>(null);
+  const catchupRunIdRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      catchupRunIdRef.current += 1;
+    };
+  }, []);
   const [undoToast, setUndoToast] = useState<{
     label: string;
     item: ItemInstance;
@@ -786,6 +792,10 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
 
   const sendIntent = useCallback(
     (intent: GameIntent) => {
+      if (intent.type === 'SWITCH_CHARACTER' || intent.type === 'DELETE_CHARACTER') {
+        catchupRunIdRef.current += 1;
+        setOfflineCatchupPct(null);
+      }
       const current = saveStateRef.current;
       let capturedUndo: { label: string; item: ItemInstance; goldDelta: number } | null = null;
       if (intent.type === 'SHOP_SELL' || intent.type === 'SALVAGE_ITEM') {
@@ -1032,7 +1042,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
     };
   }, [handleBackNavigation]);
 
-  // PC Keyboard Shortcuts (Esc closes overlays, 1-4 triggers combat abilities, Space toggles pause)
+  // PC Keyboard Shortcuts (Esc closes overlays, 1-8 triggers combat abilities, Space toggles pause)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1084,7 +1094,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         return;
       }
 
-      if (e.key >= '1' && e.key <= '4') {
+      if (e.key >= '1' && e.key <= '8') {
         const idx = Number(e.key) - 1;
         const ch = activeCharRef.current;
         const abilityId = ch.slottedAbilityIds[idx];
@@ -1189,15 +1199,19 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         );
         return;
       }
+      const runId = ++catchupRunIdRef.current;
       setOfflineCatchupPct(0);
       void advanceStateChunkedAsync(cur, safeTicks, contentRegistry, {
         isOffline: true,
         chunkSize: DEFAULT_OFFLINE_CHUNK_TICKS,
+        shouldAbort: () => catchupRunIdRef.current !== runId,
         onProgress: (done, total) => {
+          if (catchupRunIdRef.current !== runId) return;
           setOfflineCatchupPct(Math.min(100, Math.round((done / Math.max(1, total)) * 100)));
         },
       })
         .then((stepped) => {
+          if (stepped.aborted || catchupRunIdRef.current !== runId) return;
           saveStateRef.current = stepped.state;
           setSaveState(stepped.state);
           appendEvents(stepped.events);
@@ -1214,13 +1228,17 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
           );
         })
         .finally(() => {
-          setOfflineCatchupPct(null);
+          if (catchupRunIdRef.current === runId) {
+            setOfflineCatchupPct(null);
+          }
         });
     },
     [appendEvents, persistNow]
   );
 
   const handleResetSeed = useCallback(() => {
+    catchupRunIdRef.current += 1;
+    setOfflineCatchupPct(null);
     const fresh = createInitialSaveState({
       seed: 20261215,
       skipFirstRunModal: true,
@@ -1236,6 +1254,8 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
   }, [persistNow, pushNotification]);
 
   const handleNewSave = useCallback(() => {
+    catchupRunIdRef.current += 1;
+    setOfflineCatchupPct(null);
     const fresh = createInitialSaveState({ seed: Date.now() & 0x7fffffff });
     saveStateRef.current = fresh;
     setSaveState(fresh);
@@ -1259,6 +1279,8 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
         pushNotification(`Import failed: ${parsed.error ?? 'Invalid save payload'}`, 'warn');
         return;
       }
+      catchupRunIdRef.current += 1;
+      setOfflineCatchupPct(null);
       writePreImportBackupSnapshot(saveStateRef.current);
       saveStateRef.current = parsed.state;
       setSaveState(parsed.state);
@@ -2007,7 +2029,7 @@ export default function App({ initialRoute }: { initialRoute?: SidebarRouteId })
               </button>
             </div>
             <div className="text-[10px] font-mono-num text-[var(--text-secondary)] text-center">
-              Keys: 1-4 Abilities · Space Pause · Esc Close
+              Keys: 1-8 Abilities · Space Pause · Esc Close
             </div>
           </div>
         </aside>

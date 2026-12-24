@@ -34,7 +34,7 @@ function makeHeroSave(seed: number) {
   return state;
 }
 
-describe('Runewild v1.4.0 — Ascension Mutators, Skill Mutations, Echoes, Accessibility, Audio Restraint & Chunked Catch-Up', () => {
+describe('Runewild v1.4.1 — Ascension Mutators, Skill Mutations, Echoes, Accessibility, Audio Restraint & Chunked Catch-Up', () => {
   it('toggles Ascension mutators deterministically, clamps multipliers, and migrates idempotently', () => {
     let state = makeHeroSave(14001);
     expect(computeAscensionMutatorLpMultiplier([])).toBe(1.0);

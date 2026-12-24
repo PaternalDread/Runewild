@@ -512,7 +512,87 @@ export function calculateActiveSetBonuses(
     });
   }
 
+  // v1.4.1 Diminishing returns / explicit stacking rule for overlapping combat sets
+  // (e.g., Celestial Tier 11 + Worldstone Tier 12 + Verdant Grove Mantle).
+  // Strongest active combat set contributes 100%, 2nd overlapping set 60%, 3rd+ 35%.
+  const activeCombatSets = summary.sets
+    .filter(
+      (s) =>
+        s.activeBonuses.length > 0 &&
+        s.setDef.archetypeTag !== 'non_combat_unified' &&
+        !s.setDef.appliesToAllNonCombat
+    )
+    .sort((a, b) => (b.setDef.tierIndex ?? 0) - (a.setDef.tierIndex ?? 0) || b.equippedPieces - a.equippedPieces);
+  if (activeCombatSets.length > 1) {
+    const n = activeCombatSets.length;
+    let totalWeight = 0;
+    for (let i = 0; i < n; i++) {
+      totalWeight += i === 0 ? 1.0 : i === 1 ? 0.6 : 0.35;
+    }
+    const avgScale = totalWeight / n;
+    const scaleStat = (v: number) => Math.round(v * avgScale * 100) / 100;
+    summary.combatStats.allDamagePct = scaleStat(summary.combatStats.allDamagePct);
+    summary.combatStats.critChancePct = scaleStat(summary.combatStats.critChancePct);
+    summary.combatStats.cooldownReductionPct = scaleStat(summary.combatStats.cooldownReductionPct);
+    summary.combatStats.lifestealPct = scaleStat(summary.combatStats.lifestealPct);
+    summary.combatStats.blockPct = scaleStat(summary.combatStats.blockPct);
+    summary.combatStats.armor = Math.round(summary.combatStats.armor * avgScale);
+    summary.combatStats.maxHp = Math.round(summary.combatStats.maxHp * avgScale);
+  }
+
+  // Soft-cap diminishing returns + hard guardrails on overlapping combat set stats
+  summary.combatStats.allDamagePct = applySoftCapDiminishingReturns(
+    summary.combatStats.allDamagePct,
+    45,
+    110,
+    0.45
+  );
+  summary.combatStats.critChancePct = applySoftCapDiminishingReturns(
+    summary.combatStats.critChancePct,
+    30,
+    60,
+    0.45
+  );
+  summary.combatStats.lifestealPct = applySoftCapDiminishingReturns(
+    summary.combatStats.lifestealPct,
+    12,
+    25,
+    0.4
+  );
+  summary.combatStats.cooldownReductionPct = applySoftCapDiminishingReturns(
+    summary.combatStats.cooldownReductionPct,
+    20,
+    40,
+    0.45
+  );
+  summary.combatStats.blockPct = applySoftCapDiminishingReturns(
+    summary.combatStats.blockPct,
+    28,
+    55,
+    0.45
+  );
+
   return summary;
+}
+
+/**
+ * Pure deterministic soft-cap diminishing returns curve.
+ * Values <= softCap stay untouched (exact low-level parity); excess scales asymptotically
+ * by `slope` and clamps cleanly at `hardCap`. Negative values pass through unchanged.
+ */
+export function applySoftCapDiminishingReturns(
+  raw: number,
+  softCap: number,
+  hardCap: number,
+  slope = 0.5
+): number {
+  if (!Number.isFinite(raw)) return 0;
+  if (raw <= softCap) return Math.round(raw * 100) / 100;
+  const excess = raw - softCap;
+  const headRoom = Math.max(0, hardCap - softCap);
+  const damped = excess * slope;
+  const asymptotic = headRoom > 0 ? (damped * headRoom) / (damped + headRoom) : 0;
+  return Math.round(Math.min(hardCap, softCap + asymptotic) * 100) / 100;
 }
 
 /**

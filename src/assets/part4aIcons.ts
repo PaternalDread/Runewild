@@ -1,5 +1,6 @@
 import type { AssetEntry, AssetManifest } from '../types/schema';
 import { PART4A_ABILITY_IDS } from '../content/combat/part4aAbilities';
+import { V141_EXPANSION_ABILITIES } from '../content/combat/v141ClassExpansion';
 
 /**
  * Req #1 — Unique bespoke SVG icons for all 134 non-gathering skills,
@@ -277,6 +278,41 @@ export function buildPart4aAssets(): AssetManifest {
       accentHex: '#D4A853',
       bgGradient: bg,
       label: abId.replace(/^ab_/, '').replace(/_/g, ' '),
+    };
+  }
+  const paletteByType: Record<string, [string, [string, string]]> = {
+    physical: ['#E2E8F0', ['#1E222A', '#323845']],
+    fire: ['#FB923C', ['#2B1810', '#4A2516']],
+    ice: ['#67E8F9', ['#10242D', '#183A4A']],
+    lightning: ['#FDE047', ['#292310', '#423718']],
+    arcane: ['#C084FC', ['#221430', '#38204F']],
+    shadow: ['#A78BFA', ['#171326', '#281E42']],
+    holy: ['#FCD34D', ['#2B2412', '#473B1B']],
+    poison: ['#4ADE80', ['#11261B', '#1B402D']],
+  };
+  const glyphByHint: Record<string, [string, string]> = {
+    burst: ['flame', 'M12 3l2.6 5.4L20 11l-5.4 2.6L12 19l-2.6-5.4L4 11l5.4-2.6L12 3z'],
+    aoe: ['sun', 'M12 4v4M12 16v4M4 12h4M16 12h4M6.3 6.3l2.8 2.8M14.9 14.9l2.8 2.8M17.7 6.3l-2.8 2.8M9.1 14.9l-2.8 2.8'],
+    interrupt: ['zap', 'M13 2L4 14h7l-1 8 10-12h-7l0-8z'],
+    dispel: ['droplet', 'M12 3c3.5 5 6 8.2 6 11a6 6 0 11-12 0c0-2.8 2.5-6 6-11z'],
+    sustain: ['shield', 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3zm0 5v6m-3-3h6'],
+    utility: ['target', 'M12 4a8 8 0 100 16 8 8 0 000-16zm0 4a4 4 0 100 8 4 4 0 000-8z'],
+  };
+  for (const ab of V141_EXPANSION_ABILITIES) {
+    if (out[ab.id]) continue;
+    const [accent, bg] = paletteByType[ab.damageType ?? 'holy'] ?? ['#D4A853', ['#1E1A12', '#332B1A']];
+    const [fallbackIcon, glyph] = glyphByHint[ab.aiRoleHint ?? 'utility'] ?? [
+      'sparkles',
+      'M12 3l3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6z',
+    ];
+    out[ab.id] = {
+      imageKey: ab.id,
+      path: buildSvgDataUri(glyph, accent, bg, ab.id),
+      fallbackIcon,
+      fallbackGlyph: glyph,
+      accentHex: accent,
+      bgGradient: bg,
+      label: ab.id.replace(/^ab_/, '').replace(/_/g, ' '),
     };
   }
   return out;

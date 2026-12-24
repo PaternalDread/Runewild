@@ -4,7 +4,7 @@
 
 **A deterministic, offline-first high-fantasy idle RPG set in the fractured realm of Kaeldrin.**
 
-![Version](https://img.shields.io/badge/version-v1.4.0-c9a227?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.4.1-c9a227?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Web%20%7C%20Windows%20%7C%20Android-2b5c8f?style=flat-square)
 ![React](https://img.shields.io/badge/React-19-61dafb?style=flat-square&logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript&logoColor=white)
@@ -13,7 +13,7 @@
 
 Offline-first · Pure `0.1s` fixed-timestep simulation · Dual-slot atomic saves · Universal SHA-256 JSON file export/import
 
-[Quick Start](#quick-start-web--pwa) · [v1.4.0 Changes](#v113-changelog) · [Save Backups](#universal-file-based-save-backups) · [Desktop Build](#windows-desktop-release-electron) · [Android CI](#android-packaging-capacitor--github-actions)
+[Quick Start](#quick-start-web--pwa) · [v1.4.1 Changes](#v141-changelog) · [Save Backups](#universal-file-based-save-backups) · [Desktop Build](#windows-desktop-release-electron) · [Android CI](#android-packaging-capacitor--github-actions)
 
 </div>
 
@@ -21,18 +21,18 @@ Offline-first · Pure `0.1s` fixed-timestep simulation · Dual-slot atomic saves
 
 ## Overview
 
-**Runewild** (`v1.4.0`) is a fully offline-first, deterministic high-fantasy idle RPG built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Vite**. Its pure simulation engine (`src/sim/**`) runs at `0.1s` fixed ticks with zero network, auth, or DOM dependencies, paired with dual-slot atomic persistence and portable **UTF-8 JSON file backups** (`runewild-save-YYYY-MM-DD.json`) across **Web/PWA**, **Windows PC** (Electron NSIS Auto-Updater + Portable), and **Android** (Capacitor).
+**Runewild** (`v1.4.1`) is a fully offline-first, deterministic high-fantasy idle RPG built with **React 19**, **TypeScript**, **Tailwind CSS v4**, and **Vite**. Its pure simulation engine (`src/sim/**`) runs at `0.1s` fixed ticks with zero network, auth, or DOM dependencies, paired with dual-slot atomic persistence and portable **UTF-8 JSON file backups** (`runewild-save-YYYY-MM-DD.json`) across **Web/PWA**, **Windows PC** (Electron NSIS Auto-Updater + Portable), and **Android** (Capacitor).
 
 Master **150 skills across 7 categories** (Level Cap `500`, 3-tree talents), **10 races**, **20 classes (40 subclasses)**, **252 equipment sets**, **216 consumables**, **189 enemy archetypes**, **10 factions**, **22 Workshop stations (66 tiers)**, **13 regions**, **50 dungeons**, **6 raids**, **8-member parties**, **World Tiers 1–10**, **Rebirth & Legacy**, **Shared Bank**, **Overflow Stash**, **Heirloom Vault**, and the **Procedural Infinite Frontier**.
 
 ---
 
-## v1.4.0 Verified Baseline
+## v1.4.1 Verified Baseline
 
 | Metric | Verified Spec |
 | :--- | :--- |
-| **App / Content Version** | `1.4.0` (`package.json`, `APP_VERSION`, `CURRENT_CONTENT_VERSION`, `SAVE_MIGRATION_TARGET_VERSION`, `V100_VERSION`, `id-manifest.lock.json`) |
-| **Android Version Parity** | `versionName "1.4.0"` / `versionCode 10400` (`com.runewild.app`) |
+| **App / Content Version** | `1.4.1` (`package.json`, `APP_VERSION`, `CURRENT_CONTENT_VERSION`, `SAVE_MIGRATION_TARGET_VERSION`, `V100_VERSION`, `id-manifest.lock.json`) |
+| **Android Version Parity** | `versionName "1.4.1"` / `versionCode 10401` (`com.runewild.app`) |
 | **Content Registry** | `150` skills, `659` actions, `96` materials, `4,189` items (`252` sets, `216` consumables), `189` enemy archetypes, `4,083` recipes (`4,064` displayed after view-layer dedup), `22` stations (`66` tiers), `13` regions, `10` factions, `50` dungeons, `6` raids |
 | **Crafting DAG** | `4,171` nodes / `7,984` edges, **0 cycles** |
 | **Skill XP Ceiling** | **150 / 150 skills** `>= 200,000` base XP/hr |
@@ -42,7 +42,15 @@ Master **150 skills across 7 categories** (Level Cap `500`, 3-tree talents), **1
 
 ---
 
-## v1.4.0 Changelog
+## v1.4.1 Changelog
+
+- **8 Active Combat Ability Slots & Role Tags**: Raised active combat ability bars from `4` to `8` slots across simulation, presets, Rebirth Blueprints, hotkeys (`1–8`), and UI, with idempotent `4 → 8` save migration, Flex cross-class slot compatibility, and deterministic `Primer / Detonator / Interrupt / Cleanse / Block / Sustain` ability role tags.
+- **Full 8-Hero Encounter DPS Meter**: Attributed party member damage, healing, overcap %, and casts across all 8 party slots; zero-activity heroes accurately report `0%` uptime and `"—"` top ability instead of `100%` / `"Auto-Attack"`.
+- **Procedural Frontier Combat & World Atlas Sub-Map**: Routed surveyed Frontier territories directly into Hunt / Dungeon combat via deterministic biome/level/threat pools (`resolveFrontierCombatPool`), persisted across reloads, and fixed overlapping R9/R10+ sector labels with dynamic horizontal scroll spacing.
+- **Combat Balance & Diminishing Returns**: Applied diminishing-returns stacking (`100% / 60% / 35%`) across overlapping combat equipment sets, soft caps (`lifestealPct <= 25`, `cooldownReductionPct <= 40`, `blockPct <= 55`), level-delta attenuation, and World Tier armor/mitigation scaling.
+- **CI Passive Category Guard & Offline Catch-Up Cleanup**: Enforced active-only `processing` workshop rules in `npm run ci:gate` and added abort/generation guards canceling in-flight chunked offline catch-up on character switch, reset, import, or unmount.
+
+## v1.4.0 Baseline
 
 - **CI Registry, Alias & Sorting Gate (`npm run ci:gate`)**: Validates orphan item/recipe/quest references, v1.1.0 `aliasTo`/`deprecatedIn` integrity, X-tier tool gating, World Tier 1–10 and Rebirth/XP curve monotonicity, strict `(level, tier, name)` sorting, and repo-wide version parity. Added anonymized migration fixtures (`legacy RW1:`, mid-tier party, high-floor bank) verifying idempotent schema migrations.
 - **Offline Debrief & Bottleneck Telemetry**: Upgraded the catch-up modal into an **Offline Debrief** with Time Simulated, Net Gains, Bottlenecks Hit (Storage Capacity, Missing X-Tier Tool, Food Supplies Empty, Repair Wear), and one-tap recovery actions (`Jump to Bank`, `Open Workshop`, `Refill Food`, `Repair All`).
@@ -92,7 +100,7 @@ npm run build          # Production web bundle -> dist/
 
 ## Windows Desktop Release (Electron)
 
-`.github/workflows/build-desktop.yml` verifies strict `1.4.0` parity and packages/validates all 4 release artifacts (`latest.yml`, `*.exe`, `.blockmap`, `*.zip`, SHA-512 exact match) on `windows-latest`.
+`.github/workflows/build-desktop.yml` verifies strict `1.4.1` parity and packages/validates all 4 release artifacts (`latest.yml`, `*.exe`, `.blockmap`, `*.zip`, SHA-512 exact match) on `windows-latest`.
 
 ```bash
 npm install --no-save electron electron-builder electron-updater
@@ -106,7 +114,7 @@ npx electron-builder --win nsis portable zip --config electron-builder.json
 
 `capacitor.config.ts` targets `appId: "com.runewild.app"`, `appName: "Runewild"`, `webDir: "dist"`.
 
-- **Automated CI (`.github/workflows/build-android.yml`)**: Runs on `ubuntu-latest` with **Node 24** and **JDK 21**, verifies `1.4.0` / `versionCode 10400`, installs pinned matching Capacitor 9.x packages (`@capacitor/core@9.2.0`, `@capacitor/app@9.0.3`, `@capacitor/cli@9.2.0`, `@capacitor/android@9.2.0`), runs `BUILD_TARGET=desktop npm run build && ./node_modules/.bin/cap sync android`, always uploads the **Debug APK** (`assembleDebug`), and builds/uploads a **Signed Release APK** (`assembleRelease`) when all 4 secrets are set:
+- **Automated CI (`.github/workflows/build-android.yml`)**: Runs on `ubuntu-latest` with **Node 24** and **JDK 21**, verifies `1.4.1` / `versionCode 10401`, installs pinned matching Capacitor 9.x packages (`@capacitor/core@9.2.0`, `@capacitor/app@9.0.3`, `@capacitor/cli@9.2.0`, `@capacitor/android@9.2.0`), runs `BUILD_TARGET=desktop npm run build && ./node_modules/.bin/cap sync android`, always uploads the **Debug APK** (`assembleDebug`), and builds/uploads a **Signed Release APK** (`assembleRelease`) when all 4 secrets are set:
   - `ANDROID_KEYSTORE_BASE64`
   - `ANDROID_KEYSTORE_PASSWORD`
   - `ANDROID_KEY_ALIAS`
@@ -114,17 +122,17 @@ npx electron-builder --win nsis portable zip --config electron-builder.json
 
 ---
 
-## Manual Release Tag & Push (`V1.4.0`)
+## Manual Release Tag & Push (`V1.4.1`)
 
 Git commit, tag, and push are manual maintainer steps:
 
 ```bash
 git status
 git add -A
-git commit -m "release: Runewild v1.4.0"
-git tag -a V1.4.0 -m "Runewild v1.4.0"
+git commit -m "release: Runewild v1.4.1"
+git tag -a V1.4.1 -m "Runewild v1.4.1"
 git push origin main
-git push origin V1.4.0
+git push origin V1.4.1
 ```
 
 ### Container-Blocked Steps

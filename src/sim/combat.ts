@@ -11,12 +11,16 @@ import {
 } from './inventoryRules';
 import { getTierRank } from './itemTiers';
 import {
+  MAX_SLOTTED_ABILITIES,
   computeRaceClassStatBonuses,
   getRacialRuleValue,
 } from './raceClass';
-import { progressRebirthTalentBlueprintOnLevelUpInPlace } from './talents';
+import {
+  computeTalentCombatResourcePerks,
+  progressRebirthTalentBlueprintOnLevelUpInPlace,
+} from './talents';
 import { creditPartyQuestProgressOnDraft, recordQuestProgressOnDraft } from './quests';
-import { getRegionById } from './frontier';
+import { getRegionById, resolveFrontierCombatPool } from './frontier';
 import {
   computeCombatSpecializationBonuses,
   computeDeathMitigationFactor,
@@ -31,7 +35,10 @@ import {
   getEffectiveRebirthPrestigeCount,
   xpForLevel,
 } from './xp';
-import { calculateActiveSetBonuses } from './equipmentSets';
+import {
+  applySoftCapDiminishingReturns,
+  calculateActiveSetBonuses,
+} from './equipmentSets';
 import { SET_DROP_POOLS_BY_BAND } from '../content/sets';
 import {
   computeInfiniteDungeonFloorRewards,
@@ -59,7 +66,7 @@ import {
   recordEncounterMissedInterrupt,
   tickEncounterMeter,
 } from './encounterMeter';
-import { processAbilityComboInPlace } from './partyCombos';
+import { getAbilityRoleTags, processAbilityComboInPlace } from './partyCombos';
 import { getSubclassSignaturePassive } from './subclassPassives';
 import { getMutatorRuntimeMultipliers } from './ascensionMutators';
 import { type CrossClassEchoSummary } from './skillMutations';
@@ -557,6 +564,35 @@ export function computeCombatDerivedStats(
   // Enforce integer multiples of 6 >= 6
   attackIntervalTicks = Math.max(6, Math.round(attackIntervalTicks / 6) * 6);
 
+  const effectiveCritChancePct = applySoftCapDiminishingReturns(
+    Math.max(0, critChancePct),
+    40,
+    75,
+    0.55
+  );
+  const effectiveBlockPct = applySoftCapDiminishingReturns(
+    Math.max(0, blockPct),
+    30,
+    55,
+    0.5
+  );
+  const effectiveCdrPct = applySoftCapDiminishingReturns(
+    Math.max(0, cooldownReductionPct),
+    24,
+    40,
+    0.5
+  );
+  const effectiveLifestealPct = applySoftCapDiminishingReturns(
+    Math.max(0, lifestealPct),
+    10,
+    25,
+    0.45
+  );
+  const effectiveDamageMultPct =
+    damageMultPct > 80
+      ? applySoftCapDiminishingReturns(damageMultPct, 80, 220, 0.5)
+      : damageMultPct;
+
   return {
     hp: Math.min(character.hp, maxHp),
     maxHp,
@@ -567,19 +603,100 @@ export function computeCombatDerivedStats(
     magicPower,
     accuracy: Math.max(10, Math.round(accuracy)),
     evasion: Math.max(0, Math.round(evasion)),
-    critChancePct: Math.max(0, Math.min(75, critChancePct)),
+    critChancePct: Math.max(0, Math.min(75, effectiveCritChancePct)),
     critDamageMult: effectiveCritDamageMult,
-    blockPct: Math.max(0, Math.min(60, blockPct)),
+    blockPct: Math.max(0, Math.min(55, effectiveBlockPct)),
     armor: Math.max(0, armor),
     resistances,
     attackIntervalTicks,
-    cooldownReductionPct: Math.max(0, Math.min(50, cooldownReductionPct)),
-    lifestealPct: Math.max(0, Math.min(35, lifestealPct)),
-    damageMultPct,
+    cooldownReductionPct: Math.max(0, Math.min(40, effectiveCdrPct)),
+    lifestealPct: Math.max(0, Math.min(25, effectiveLifestealPct)),
+    damageMultPct: effectiveDamageMultPct,
     stunned,
     effectiveAttackPower: Math.round(attack * 1.1 + strength * 1.25 + magicPower * 0.6),
     effectiveDefenseRating: Math.round(defense * 1.15 + armor * 1.0),
   };
+}
+
+/**
+ * v1.4.1 Deterministic level-delta attenuation so high-level encounters
+ * (e.g., Lv 189 hero vs. Lv 500 pinnacle foe) stay meaningfully challenging.
+ */
+export function computeLevelDeltaAttenuation(
+  attackerLevel: number,
+  defenderLevel: number
+): number {
+  const delta = Math.max(1, defenderLevel) - Math.max(1, attackerLevel);
+  if (delta <= 0) {
+    return Math.min(1.25, Number((1 + Math.min(50, -delta) * 0.005).toFixed(4)));
+  }
+  const atten = 1 / (1 + delta * 0.006);
+  return Math.max(0.28, Number(atten.toFixed(4)));
+}
+
+/**
+ * v1.4.1 Deterministic World Tier enemy armor/mitigation multiplier.
+ */
+export function computeWorldTierEnemyMitigationMult(worldTier: number): number {
+  const wt = Math.max(1, Math.min(10, Math.floor(worldTier || 1)));
+  return Number((1 + (wt - 1) * 0.08).toFixed(4));
+}
+
+/**
+ * v1.4.1 Guard Rating incoming damage mitigation guardrail.
+ * Ensures Guard Rating meaningfully softens hits while preserving a strict 0.32 danger floor.
+ */
+export function computeGuardRatingMitigation(
+  guardRating: number,
+  enemyLevel: number,
+  worldTier: number
+): number {
+  const g = Math.max(0, Number.isFinite(guardRating) ? guardRating : 0);
+  const wt = Math.max(1, Math.min(10, Math.floor(worldTier || 1)));
+  const eLv = Math.max(1, Number.isFinite(enemyLevel) ? enemyLevel : 1);
+  const denom = 140 + eLv * 3.5 + (wt - 1) * 28;
+  const rawMit = denom / (denom + g * 0.85);
+  return Math.max(0.32, Math.min(1, Number(rawMit.toFixed(4))));
+}
+
+/**
+ * v1.4.1 Leech-per-hit guardrail: prevents high-crit / overlapping-set hits
+ * from full-healing a hero on every single swing (capped at 12% Max HP per hit).
+ */
+export function computeLeechPerHit(
+  damageDealt: number,
+  lifestealPct: number,
+  maxHp: number
+): number {
+  if (!Number.isFinite(damageDealt) || damageDealt <= 0) return 0;
+  if (!Number.isFinite(lifestealPct) || lifestealPct <= 0) return 0;
+  const raw = Math.round((damageDealt * lifestealPct) / 100);
+  if (raw <= 0) return 0;
+  const cap = Math.max(1, Math.round(Math.max(1, maxHp) * 0.12));
+  return Math.max(1, Math.min(cap, raw));
+}
+
+/**
+ * v1.4.1 Deterministic on-kill resource pulse for zero-delay combat loops.
+ * Keeps 8-slot class kits cycling cleanly instead of stalling dry on back-to-back kills.
+ */
+export function applyOnKillResourcePulseInPlace(
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry,
+  extraPulsePct = 0
+): void {
+  const classDef = registry.classes.get(character.classId);
+  const resIds = classDef?.resources ?? ['stamina', 'resolve'];
+  const pulsePct = Math.max(0, Math.min(40, 12 + (Number.isFinite(extraPulsePct) ? extraPulsePct : 0)));
+  for (let i = 0; i < resIds.length; i++) {
+    const rId = resIds[i];
+    const def = registry.resources.get(rId);
+    const maxBase = Math.max(1, def?.maxBase ?? 100);
+    const rawCur = character.resources[rId] ?? 0;
+    const cur = Number.isFinite(rawCur) ? Math.max(0, rawCur) : 0;
+    const gain = Math.max(8, Math.round((maxBase * pulsePct) / 100));
+    character.resources[rId] = Math.min(maxBase, cur + gain);
+  }
 }
 
 export const MAX_COMBAT_LOG_ENTRIES = 200;
@@ -1777,7 +1894,10 @@ export function startCombatOnDraft(params: {
   const region = getRegionById(regionId, state.world, registry);
   const enemy = registry.enemies.get(enemyId);
   if (!region || !enemy) return false;
-  if (!region.enemyIds.includes(enemyId)) return false;
+  const resolvedPool = region.frontierMeta
+    ? resolveFrontierCombatPool(region, registry).enemyIds
+    : region.enemyIds;
+  if (!resolvedPool.includes(enemyId)) return false;
 
   // Release any previously recruited party members before starting a solo encounter
   releasePartyMembersInPlace(state, character, 'fled', events);
@@ -2069,8 +2189,8 @@ export function setSlottedAbilityOnDraft(params: {
   ignoreRequirements?: boolean;
 }): boolean {
   const { character, slotIndex, abilityId, registry, ignoreRequirements } = params;
-  if (slotIndex < 0 || slotIndex >= 4) return false;
-  while (character.slottedAbilityIds.length < 4) {
+  if (slotIndex < 0 || slotIndex >= MAX_SLOTTED_ABILITIES) return false;
+  while (character.slottedAbilityIds.length < MAX_SLOTTED_ABILITIES) {
     character.slottedAbilityIds.push(null);
   }
   if (abilityId === null) {
@@ -2147,7 +2267,7 @@ export function setFlexAbilityOnDraft(params: {
     return { ok: false, reason: 'Racial signature abilities cannot occupy the Flex slot.' };
   }
   if (character.slottedAbilityIds.includes(abilityId)) {
-    return { ok: false, reason: 'Already slotted in your core 1–4 ability bar.' };
+    return { ok: false, reason: 'Already slotted in your core 1–8 ability bar.' };
   }
   character.flexAbilityId = abilityId;
   return { ok: true };
@@ -2283,8 +2403,21 @@ function executePlayerAbilityInCombat(params: {
       stats.combatStyle === 'magic' || dmgType !== 'physical'
         ? 1 + eProfile.magicVulnPct / 100
         : 1;
+    const wtMitMult = computeWorldTierEnemyMitigationMult(account.activeWorldTier ?? 1);
     const mitigation =
-      dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+      dmgType === 'physical'
+        ? Math.max(0.28, 100 / (100 + eProfile.armor * 2.5 * wtMitMult))
+        : Math.max(0.45, 1 / (1 + (wtMitMult - 1) * 0.6));
+    const attackerLevel = character.classLevels[character.classId]?.level ?? 1;
+    const lvlAtten = computeLevelDeltaAttenuation(attackerLevel, enemy.level);
+    const talentPerks = computeTalentCombatResourcePerks(character, registry);
+    const primaryCost = ability.resourceCost.reduce((sum, c) => sum + c.amount, 0);
+    const isBuilderOrPrimer =
+      primaryCost <= 16 || getAbilityRoleTags(ability).includes('Primer');
+    const builderBonusMult =
+      isBuilderOrPrimer && talentPerks.builderDamageBonusPct > 0
+        ? 1 + talentPerks.builderDamageBonusPct / 100
+        : 1;
     // Lycanth Pack Bond: +25% summon/pet ability damage
     const summonMult = ability.summonId
       ? 1 + getRacialRuleValue(character, 'pack_bond', 'summonDamagePct', registry) / 100
@@ -2309,6 +2442,8 @@ function executePlayerAbilityInCombat(params: {
       critMult *
       magicBonus *
       mitigation *
+      lvlAtten *
+      builderBonusMult *
       summonMult *
       depthHunterMult *
       Math.max(0.15, 1 - enemyResist / 100);
@@ -2322,9 +2457,15 @@ function executePlayerAbilityInCombat(params: {
       dmgDealt -= absorbed;
     }
     cs.enemyHp = Math.max(0, cs.enemyHp - dmgDealt);
+    if (stats.lifestealPct > 0 && dmgDealt > 0 && character.hp > 0) {
+      const abLeech = computeLeechPerHit(dmgDealt, stats.lifestealPct * 0.65, stats.maxHp);
+      if (abLeech > 0) character.hp = Math.min(stats.maxHp, character.hp + abLeech);
+    }
     recordDamageDealtStatInPlace(character, dmgDealt);
     recordEncounterDamage(cs.encounterMeter, character.id, character.name, 'dps', dmgDealt, ability.id);
   }
+  if (!cs.lastAbilityCastTick) cs.lastAbilityCastTick = {};
+  cs.lastAbilityCastTick[ability.id] = currentTick;
   // v1.3.0 Primer / Detonator party combo resolution
   {
     const comboRes = processAbilityComboInPlace({
@@ -2516,6 +2657,19 @@ function handleEnemyDefeatedInCombat(params: {
   if (bloodlustPct > 0 && character.hp > 0 && character.hp < character.maxHp) {
     const heal = Math.max(1, Math.round((character.maxHp * bloodlustPct) / 100));
     character.hp = Math.min(character.maxHp, character.hp + heal);
+  }
+
+  // v1.4.1 Zero-Delay On-Kill Resource Pulse (+ talent resource-reserve perks)
+  const killTalentPerks = computeTalentCombatResourcePerks(character, registry);
+  applyOnKillResourcePulseInPlace(character, registry, killTalentPerks.onKillResourcePulsePct);
+  if (cs.partyMembers && cs.partyMembers.length > 0) {
+    for (const pm of cs.partyMembers) {
+      const mChar = state.characters[pm.characterId];
+      if (mChar && mChar.id !== character.id) {
+        const mPerks = computeTalentCombatResourcePerks(mChar, registry);
+        applyOnKillResourcePulseInPlace(mChar, registry, mPerks.onKillResourcePulsePct);
+      }
+    }
   }
 
   const { xpAwarded, classXpAwarded } = awardCombatKillXp({
@@ -3203,7 +3357,8 @@ export function advanceCombatInPlace(params: {
     for (const rId of resIds) {
       const def = registry.resources.get(rId);
       if (!def) continue;
-      const cur = character.resources[rId] ?? 0;
+      const rawCur = character.resources[rId] ?? 0;
+      const cur = Number.isFinite(rawCur) ? Math.max(0, rawCur) : 0;
       character.resources[rId] = Math.min(def.maxBase, cur + def.regenPer10Ticks * regenTicks);
     }
     // Support/Medical passive combat sustain from First Aid / Medicine / Surgery (0 at Lv 1)
@@ -3502,6 +3657,26 @@ export function advanceCombatInPlace(params: {
         !cs.playerStatuses.some((ps) => ps.statusId === selfStatus.statusId);
 
       const aiCfg = state.account.partyState?.heroAiThresholds?.[character.id];
+      const talentPerks = computeTalentCombatResourcePerks(character, registry);
+      const classDef = registry.classes.get(character.classId);
+      const primResId = classDef?.resources?.[0] ?? 'stamina';
+      const primMax = Math.max(1, registry.resources.get(primResId)?.maxBase ?? 100);
+      const primCurRaw = character.resources[primResId] ?? 0;
+      const primCur = Number.isFinite(primCurRaw) ? Math.max(0, primCurRaw) : 0;
+      const primRatio = primCur / primMax;
+      const reservePct = Math.max(
+        10,
+        Math.min(70, (aiCfg?.resourceReservePct ?? 35) - talentPerks.reserveReductionPct)
+      );
+      const belowReserve = primRatio < reservePct / 100;
+
+      const abTags = getAbilityRoleTags(abDef);
+      const totalCost = abDef.resourceCost.reduce((sum, c) => sum + c.amount, 0);
+      const isBuilderOrPrimer =
+        totalCost <= 16 || abTags.includes('Primer') || abDef.aiRoleHint === 'utility';
+      const isSpender = totalCost >= 22 || abDef.damageCoeff >= 1.85;
+      const isInterrupt = abTags.includes('Interrupt') || abDef.aiRoleHint === 'interrupt';
+
       const isEliteOrBoss =
         enemy.tier === 'boss' ||
         enemy.tier === 'world_boss' ||
@@ -3512,6 +3687,7 @@ export function advanceCombatInPlace(params: {
         Boolean(cs.dungeonRun);
       const isBurstAbility = abDef.damageCoeff >= 2.0;
       const isDispel =
+        abTags.includes('Cleanse') ||
         abDef.id.includes('dispel') ||
         abDef.id.includes('cleanse') ||
         abDef.id.includes('purge');
@@ -3520,24 +3696,51 @@ export function advanceCombatInPlace(params: {
         return def && (def.kind === 'dot' || def.kind === 'debuff');
       });
 
+      // Deterministic rotation recency bonus (prevents collapsing onto 1-2 skills in zero-delay loops)
+      const lastCastTick = cs.lastAbilityCastTick?.[abId];
+      const ageTicks =
+        lastCastTick === undefined ? 1000 : Math.max(0, currentTick - lastCastTick);
+      const recencyBonus = Math.min(25, ageTicks * 0.12);
+
       const healThresh = (aiCfg?.healThresholdPct ?? 55) / 100;
       let priority = -1;
       let score = 0;
       if (aiCfg?.prioritizeDispels && isDispel && playerHasDebuff) {
         priority = 4;
-        score = 200;
+        score = 200 + recencyBonus;
       } else if ((hasHeal || isShield) && hpRatio < healThresh) {
         priority = 3;
-        score = (abDef.healCoeff ?? 0) * 100 + (isShield ? 30 : 0);
+        score = (abDef.healCoeff ?? 0) * 100 + (isShield ? 30 : 0) + recencyBonus;
       } else if (selfBuffMissing && abDef.targeting === 'self' && !hasHeal) {
         priority = 2;
-        score = 10 + (abDef.damageCoeff ?? 0);
+        score = 10 + (abDef.damageCoeff ?? 0) + recencyBonus;
+      } else if (isInterrupt && isEliteOrBoss && abDef.damageCoeff > 0) {
+        priority = 2;
+        score = 8 + abDef.damageCoeff + recencyBonus;
       } else if (abDef.damageCoeff > 0 && abDef.targeting !== 'self') {
         if (aiCfg?.holdBurstForEliteOrBoss && isBurstAbility && !isEliteOrBoss) {
           continue;
         }
-        priority = 1;
-        score = abDef.damageCoeff;
+        if (belowReserve) {
+          // Below AI resource reserve: builders/primers strictly outrank spenders;
+          // fall back to cheapest affordable spender only if no builder/primer is ready.
+          priority = isBuilderOrPrimer ? 1 : 0;
+          score =
+            (isBuilderOrPrimer ? 20 - totalCost * 0.3 : 5 - totalCost * 0.25) +
+            abDef.damageCoeff +
+            recencyBonus;
+        } else {
+          priority = 1;
+          // Keep full 8-slot rotation diverse while honoring slight spender preference when healthy
+          score =
+            (isSpender && !cs.activeComboPrimer ? 0.5 : isBuilderOrPrimer && !cs.activeComboPrimer ? 3 : 1.5) +
+            abDef.damageCoeff +
+            recencyBonus;
+        }
+      } else if (belowReserve && isBuilderOrPrimer && !hasHeal && !isShield) {
+        // Fallback so utility/primer skills keep rotation active when pool dips low
+        priority = 0;
+        score = 4 + recencyBonus;
       }
 
       if (priority > bestPriority || (priority === bestPriority && score > bestScore)) {
@@ -3610,8 +3813,13 @@ export function advanceCombatInPlace(params: {
         const enemyResist = (enemy.resistances[dmgType] ?? 0) + eProfile.resistBonus;
         const magicVulnMult =
           stats.combatStyle === 'magic' ? 1 + eProfile.magicVulnPct / 100 : 1;
+        const wtMitMult = computeWorldTierEnemyMitigationMult(state.account.activeWorldTier ?? 1);
         const armorMit =
-          dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+          dmgType === 'physical'
+            ? Math.max(0.28, 100 / (100 + eProfile.armor * 2.5 * wtMitMult))
+            : Math.max(0.45, 1 / (1 + (wtMitMult - 1) * 0.6));
+        const leaderLevel = character.classLevels[character.classId]?.level ?? 1;
+        const lvlAtten = computeLevelDeltaAttenuation(leaderLevel, enemy.level);
         // Pelagic Depth Hunter (+15% ranged vs aquatic)
         const isAquaticTarget =
           enemy.id.includes('aquatic') ||
@@ -3644,6 +3852,7 @@ export function advanceCombatInPlace(params: {
                   critMult *
                   magicVulnMult *
                   armorMit *
+                  lvlAtten *
                   depthHunterMult *
                   Math.max(0.15, 1 - enemyResist / 100)
               )
@@ -3657,8 +3866,8 @@ export function advanceCombatInPlace(params: {
         recordDamageDealtStatInPlace(character, dmg);
         recordEncounterDamage(cs.encounterMeter, character.id, character.name, 'dps', dmg, null);
         if (stats.lifestealPct > 0 && dmg > 0) {
-          const leech = Math.max(1, Math.round((dmg * stats.lifestealPct) / 100));
-          character.hp = Math.min(stats.maxHp, character.hp + leech);
+          const leech = computeLeechPerHit(dmg, stats.lifestealPct, stats.maxHp);
+          if (leech > 0) character.hp = Math.min(stats.maxHp, character.hp + leech);
         }
         appendCombatLog(
           cs,
@@ -3723,6 +3932,7 @@ export function advanceCombatInPlace(params: {
         pm.attackProgressTicks -= mStats.attackIntervalTicks;
         // Fire first ready offensive slotted ability if available
         let abilityCoeff = 1;
+        let usedAbId: ContentId | null = null;
         let usedAbName: string | null = null;
         for (const abId of mChar.slottedAbilityIds) {
           if (!abId) continue;
@@ -3734,11 +3944,20 @@ export function advanceCombatInPlace(params: {
             const heal = Math.max(1, Math.round(pm.maxHp * abDef.healCoeff));
             pm.hp = Math.min(pm.maxHp, pm.hp + heal);
             mChar.hp = pm.hp;
+            recordEncounterHealing(
+              cs.encounterMeter,
+              pm.characterId,
+              mChar.name,
+              pm.role ?? 'healer',
+              heal,
+              abId
+            );
             break;
           }
           if (abDef.damageCoeff > 1) {
             pm.abilityCooldowns[abId] = abDef.cooldownTicks;
             abilityCoeff = abDef.damageCoeff;
+            usedAbId = abId;
             usedAbName = registry.strings.t(abDef.nameKey);
             break;
           }
@@ -3752,7 +3971,13 @@ export function advanceCombatInPlace(params: {
               ? 7 + Math.max(mStats.magicPower, mStats.attack) * 1.4
               : 6 + mStats.attack * 0.65 + mStats.strength * 0.8;
           const dmgType: DamageType = mStats.combatStyle === 'magic' ? 'arcane' : 'physical';
-          const armorMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + eProfile.armor * 2.5)) : 1;
+          const wtMitMult = computeWorldTierEnemyMitigationMult(state.account.activeWorldTier ?? 1);
+          const armorMit =
+            dmgType === 'physical'
+              ? Math.max(0.28, 100 / (100 + eProfile.armor * 2.5 * wtMitMult))
+              : Math.max(0.45, 1 / (1 + (wtMitMult - 1) * 0.6));
+          const mLevel = mChar.classLevels[mChar.classId]?.level ?? 1;
+          const lvlAtten = computeLevelDeltaAttenuation(mLevel, enemy.level);
           let mDmg = Math.max(
             1,
             Math.round(
@@ -3761,7 +3986,8 @@ export function advanceCombatInPlace(params: {
                 (1 + mStats.damageMultPct / 100) *
                 tri.damageMult *
                 (isCrit ? mStats.critDamageMult : 1) *
-                armorMit
+                armorMit *
+                lvlAtten
             )
           );
           if (cs.enemyShield > 0) {
@@ -3770,6 +3996,14 @@ export function advanceCombatInPlace(params: {
             mDmg -= abs;
           }
           cs.enemyHp = Math.max(0, cs.enemyHp - mDmg);
+          recordEncounterDamage(
+            cs.encounterMeter,
+            pm.characterId,
+            mChar.name,
+            pm.role ?? 'dps',
+            mDmg,
+            usedAbId
+          );
           appendCombatLog(
             cs,
             character.id,
@@ -3816,7 +4050,15 @@ export function advanceCombatInPlace(params: {
               : 5 + (enemy.stats.attack ?? enemy.level) * 0.65 + (enemy.stats.strength ?? enemy.level) * 0.75;
           const dmgType: DamageType = abDef.damageType ?? 'physical';
           const pResist = stats.resistances[dmgType] ?? 0;
-          const pMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + stats.armor * 2.2)) : 1;
+          const guardMit = computeGuardRatingMitigation(
+            stats.effectiveDefenseRating,
+            enemy.level,
+            state.account.activeWorldTier ?? 1
+          );
+          const pMit =
+            dmgType === 'physical'
+              ? Math.max(0.32, Math.min(guardMit, 100 / (100 + stats.armor * 2.2)))
+              : Math.max(0.45, guardMit);
           // Lumen Lucky Dodge: guaranteed evade consumes status once per fight
           const luckyIdxAb = cs.playerStatuses.findIndex((ps) => ps.statusId === 'st_lucky_dodge');
           if (luckyIdxAb >= 0) {
@@ -3951,7 +4193,15 @@ export function advanceCombatInPlace(params: {
                 : 4 + (enemy.stats.attack ?? enemy.level) * 0.6 + (enemy.stats.strength ?? enemy.level) * 0.7;
             const dmgType: DamageType = enemy.combatStyle === 'magic' ? 'arcane' : 'physical';
             const pResist = stats.resistances[dmgType] ?? 0;
-            const pMit = dmgType === 'physical' ? Math.max(0.35, 100 / (100 + stats.armor * 2.2)) : 1;
+            const guardMit = computeGuardRatingMitigation(
+              stats.effectiveDefenseRating,
+              enemy.level,
+              state.account.activeWorldTier ?? 1
+            );
+            const pMit =
+              dmgType === 'physical'
+                ? Math.max(0.32, Math.min(guardMit, 100 / (100 + stats.armor * 2.2)))
+                : Math.max(0.45, guardMit);
             const painResPct =
               character.hp / Math.max(1, stats.maxHp) < 0.2
                 ? getRacialRuleValue(character, 'pain_resistance', 'lowHpDamageReductionPct', registry)

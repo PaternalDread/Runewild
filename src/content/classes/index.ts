@@ -4,6 +4,7 @@ import {
   PART4A_EXTRA_CORE_BY_CLASS,
   PART4A_EXTRA_SUBCLASS_ABILITY,
 } from '../combat/part4aAbilities';
+import { V141_EXTRA_CORE_BY_CLASS } from '../combat/v141ClassExpansion';
 
 export const CLASSES: ClassDef[] = [
   {
@@ -29,6 +30,7 @@ export const CLASSES: ClassDef[] = [
       'ab_warrior_battle_cry',
       'ab_warrior_second_wind',
       ...PART4A_EXTRA_CORE_BY_CLASS.warrior,
+      ...(V141_EXTRA_CORE_BY_CLASS.warrior ?? []),
     ],
     subclasses: [
       {
@@ -90,6 +92,7 @@ export const CLASSES: ClassDef[] = [
       'ab_mage_frost_ward',
       'ab_mage_ley_mend',
       ...PART4A_EXTRA_CORE_BY_CLASS.mage,
+      ...(V141_EXTRA_CORE_BY_CLASS.mage ?? []),
     ],
     subclasses: [
       {

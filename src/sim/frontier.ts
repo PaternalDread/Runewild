@@ -253,6 +253,74 @@ export function getStaticHuntingGroundRegions(
     .filter((reg) => reg.layer === 'anchor' && !reg.frontierMeta);
 }
 
+/**
+ * Deterministic biome-, level-, and threat-derived enemy pool resolver for surveyed
+ * Frontier territories (e.g. Starquay Reach / Shattered Ley-Archipelago).
+ */
+export function resolveFrontierCombatPool(
+  region: RegionDef,
+  registry: ContentRegistry = contentRegistry
+): { enemyIds: ContentId[]; dungeonIds: ContentId[] } {
+  const validExisting = region.enemyIds.filter((eid) => registry.enemies.get(eid) !== undefined);
+  const meta = region.frontierMeta;
+  if (!meta && validExisting.length > 0) {
+    return {
+      enemyIds: validExisting,
+      dungeonIds: region.dungeonIds.filter((did) => registry.dungeons.get(did) !== undefined),
+    };
+  }
+
+  const sectorCfg = meta ? FRONTIER_SECTOR_CONFIGS[meta.sector] : undefined;
+  const seedHash = meta?.seedHash ?? hashSeedTuple(1, 'south', 0);
+  const [minLv, maxLv] = region.levelBand;
+
+  // Prefer sector-curated enemies first, then deterministically supplement from level-appropriate registry enemies
+  const pool = new Set<ContentId>();
+  if (sectorCfg) {
+    for (const eid of sectorCfg.allowedEnemyIds) {
+      if (registry.enemies.get(eid)) pool.add(eid);
+    }
+  }
+  for (const eid of validExisting) {
+    pool.add(eid);
+  }
+  if (pool.size < 3) {
+    const candidates = registry.enemies
+      .all()
+      .filter((e) => e.level >= Math.max(1, minLv - 30) && e.level <= maxLv + 40)
+      .sort((a, b) => a.level - b.level || a.id.localeCompare(b.id));
+    if (candidates.length > 0) {
+      const rng = createSeedState(seedHash);
+      for (let i = 0; i < Math.min(4, candidates.length) && pool.size < 3; i++) {
+        const idx = nextIntInPlace(rng, 0, candidates.length - 1);
+        pool.add(candidates[idx]!.id);
+      }
+    }
+  }
+  if (pool.size === 0) {
+    const firstEnemy = registry.enemies.all()[0];
+    if (firstEnemy) pool.add(firstEnemy.id);
+  }
+
+  const dungeonSet = new Set<ContentId>();
+  for (const did of region.dungeonIds) {
+    if (registry.dungeons.get(did)) dungeonSet.add(did);
+  }
+  if (dungeonSet.size === 0 && sectorCfg) {
+    for (const did of sectorCfg.allowedDungeonIds) {
+      if (registry.dungeons.get(did)) {
+        dungeonSet.add(did);
+        break;
+      }
+    }
+  }
+
+  return {
+    enemyIds: Array.from(pool),
+    dungeonIds: Array.from(dungeonSet),
+  };
+}
+
 export function getRegionDisplayName(
   region: RegionDef,
   registry: ContentRegistry = contentRegistry

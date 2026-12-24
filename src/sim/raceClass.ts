@@ -78,13 +78,19 @@ export function getDefaultResourcesForClass(
   return out;
 }
 
+export const MAX_SLOTTED_ABILITIES = 8;
+
 export function getDefaultSlottedAbilitiesForClass(
   classId: ContentId,
   registry: ContentRegistry = contentRegistry
 ): (ContentId | null)[] {
   const cls = registry.classes.get(classId);
   const core = cls?.coreAbilityIds ?? [];
-  return [core[0] ?? null, core[1] ?? null, core[2] ?? null, core[3] ?? null];
+  const bar: (ContentId | null)[] = [];
+  for (let i = 0; i < MAX_SLOTTED_ABILITIES; i++) {
+    bar.push(core[i] ?? null);
+  }
+  return bar;
 }
 
 export function getStarterKitForClass(

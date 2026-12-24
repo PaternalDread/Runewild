@@ -22,6 +22,7 @@ export interface EncounterMemberSummary {
   dryResourcePct: number;
   topAbilityId: string | null;
   topAbilityDamage: number;
+  totalCasts: number;
 }
 
 export function createEncounterMeter(
@@ -172,8 +173,15 @@ export function summarizeEncounterMeter(meter: EncounterMeterState | undefined):
           topAbilityId = abId;
         }
       }
+      let totalCasts = 0;
+      for (const c of Object.values(m.castsByAbility)) {
+        totalCasts += c;
+      }
+      // Never default zero-activity heroes to 100% uptime!
       const uptimePct =
-        meter.elapsedTicks > 0 ? Math.min(100, Math.round((m.activeTicks / meter.elapsedTicks) * 100)) : 100;
+        meter.elapsedTicks > 0 && m.activeTicks > 0
+          ? Math.min(100, Math.round((m.activeTicks / meter.elapsedTicks) * 100))
+          : 0;
       const overcappedResourcePct =
         m.totalResourceTicks > 0 ? Math.round((m.overcappedResourceTicks / m.totalResourceTicks) * 100) : 0;
       const dryResourcePct =
@@ -192,6 +200,7 @@ export function summarizeEncounterMeter(meter: EncounterMeterState | undefined):
         dryResourcePct,
         topAbilityId,
         topAbilityDamage,
+        totalCasts,
       };
     })
     .sort((a, b) => b.dps - a.dps || b.hps - a.hps || a.name.localeCompare(b.name));

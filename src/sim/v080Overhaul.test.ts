@@ -45,7 +45,7 @@ describe('v0.8.0 QA, Balance & UX Overhaul — Simulation Regression Suite', () 
         .map((id) => contentRegistry.abilities.get(id))
         .filter((ab) => ab && ab.unlockClassLevel <= 1);
       expect(lv1Abilities.length, `${cls.id} should have >=4 Lv1 abilities`).toBeGreaterThanOrEqual(4);
-      expect(char.slottedAbilityIds.length).toBe(4);
+      expect(char.slottedAbilityIds.length).toBe(8);
 
       const raceSig = contentRegistry.races.get('valeri')!.signatureAbilityId;
       state = dispatchIntent(

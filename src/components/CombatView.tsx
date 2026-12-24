@@ -46,9 +46,11 @@ import {
   getRegionById,
   getRegionDisplayName,
   getStaticHuntingGroundRegions,
+  resolveFrontierCombatPool,
 } from '../sim/frontier';
+import { getAbilityRoleTags } from '../sim/partyCombos';
 import { MAX_PARTY_SIZE } from '../sim/party';
-import { getRaceClassSynergy } from '../sim/raceClass';
+import { MAX_SLOTTED_ABILITIES, getRaceClassSynergy } from '../sim/raceClass';
 import type {
   CharacterState,
   CombatLogKind,
@@ -126,10 +128,18 @@ export function CombatView({
   onOpenInCodex,
   onOpenWorkshopPassives,
 }: CombatViewProps) {
-  const huntingGroundRegions = useMemo(
-    () => getStaticHuntingGroundRegions(contentRegistry),
-    []
-  );
+  const huntingGroundRegions = useMemo(() => {
+    const base = getStaticHuntingGroundRegions(contentRegistry);
+    const frontier = Object.values(saveState.world.generatedFrontierRegions ?? {})
+      .sort((a, b) => (a.frontierMeta?.ringDepth ?? 0) - (b.frontierMeta?.ringDepth ?? 0))
+      .map((reg) => {
+        const pool = resolveFrontierCombatPool(reg, contentRegistry);
+        return pool.enemyIds.length > 0 && reg.enemyIds.length === 0
+          ? { ...reg, enemyIds: pool.enemyIds }
+          : reg;
+      });
+    return [...base, ...frontier];
+  }, [saveState.world.generatedFrontierRegions]);
   const combatMode: CombatModeTab = isolatedMode ?? initialMode ?? 'hunting';
   const [selectedRegionId, setSelectedRegionId] = useState<ContentId>(() => {
     const preferred = initialRegionId || activeChar.currentRegionId;
@@ -160,94 +170,156 @@ export function CombatView({
     return false;
   }, [saveState.settings.reducedMotion]);
 
-  // Micro-juice: trailing ghost HP bars, 80ms transform/opacity impact pulses, floating numbers
+  // Micro-juice: trailing ghost HP bars, 80ms transform/opacity impact pulses, expiring floating numbers
+  const inCombatActive =
+    (activeChar.activeTask.kind === 'combat' || activeChar.activeTask.kind === 'dungeon') &&
+    Boolean(activeChar.combatState);
+  const isRespawning =
+    inCombatActive &&
+    (activeChar.activeTask.respawnTicksRemaining ?? 0) > 0 &&
+    !activeChar.combatState?.dungeonRun &&
+    !activeChar.combatState?.infiniteDungeonRun;
+  const activeEnemyId = activeChar.combatState?.enemyId ?? null;
+  const simSpeed = saveState.settings.simSpeedMultiplier ?? 1;
+  const floaterTtlMs = simSpeed >= 10 ? 450 : 950;
+  const allowPopups = !reduceMotion && inCombatActive && !isRespawning;
+
   const liveEnemyHp = activeChar.combatState?.enemyHp ?? 0;
   const liveEnemyMaxHp = Math.max(1, activeChar.combatState?.enemyMaxHp ?? 1);
   const livePlayerHp = activeChar.hp;
   const livePlayerMaxHp = Math.max(1, activeChar.maxHp);
+  const primaryResourceId = contentRegistry.classes.get(activeChar.classId)?.resources[0];
+  const primaryResourceMax = primaryResourceId
+    ? (contentRegistry.resources.get(primaryResourceId)?.maxBase ?? 100)
+    : 100;
+  const primaryResourceCur = primaryResourceId ? (activeChar.resources[primaryResourceId] ?? 0) : 0;
+  const isPrimaryOvercapped = primaryResourceId ? primaryResourceCur >= primaryResourceMax : false;
+
   const [enemyGhostHp, setEnemyGhostHp] = useState<number>(liveEnemyHp);
   const [playerGhostHp, setPlayerGhostHp] = useState<number>(livePlayerHp);
   const [enemyPulse, setEnemyPulse] = useState<boolean>(false);
   const [playerPulse, setPlayerPulse] = useState<boolean>(false);
   const [floaters, setFloaters] = useState<
-    { id: number; target: 'player' | 'enemy'; text: string; tone: 'dmg' | 'heal' }[]
+    { id: number; target: 'player' | 'enemy'; text: string; tone: 'dmg' | 'heal' | 'overcap'; expiresAtMs: number }[]
   >([]);
   const prevEnemyHpRef = useRef<number>(liveEnemyHp);
   const prevPlayerHpRef = useRef<number>(livePlayerHp);
+  const prevEnemyIdRef = useRef<string | null>(activeEnemyId);
+  const prevCharIdRef = useRef<string>(activeChar.id);
+  const prevOvercapRef = useRef<boolean>(false);
   const floaterSeqRef = useRef<number>(1);
+
+  // Immediately clear stale popups on combat end, respawn ("Searching for next enemy..."), enemy swap, or character switch
+  useEffect(() => {
+    if (!inCombatActive || isRespawning) {
+      setFloaters([]);
+      setEnemyPulse(false);
+      setPlayerPulse(false);
+      setEnemyGhostHp(liveEnemyHp);
+      setPlayerGhostHp(livePlayerHp);
+      prevEnemyHpRef.current = liveEnemyHp;
+      prevPlayerHpRef.current = livePlayerHp;
+      prevOvercapRef.current = false;
+      prevEnemyIdRef.current = activeEnemyId;
+      prevCharIdRef.current = activeChar.id;
+      return;
+    }
+    if (prevEnemyIdRef.current !== activeEnemyId || prevCharIdRef.current !== activeChar.id) {
+      setFloaters([]);
+      setEnemyPulse(false);
+      setPlayerPulse(false);
+      setEnemyGhostHp(liveEnemyHp);
+      setPlayerGhostHp(livePlayerHp);
+      prevEnemyHpRef.current = liveEnemyHp;
+      prevPlayerHpRef.current = livePlayerHp;
+      prevOvercapRef.current = false;
+      prevEnemyIdRef.current = activeEnemyId;
+      prevCharIdRef.current = activeChar.id;
+    }
+  }, [inCombatActive, isRespawning, activeEnemyId, activeChar.id, liveEnemyHp, livePlayerHp]);
+
+  // Dedicated TTL auto-pruning loop so consecutive hits never cancel earlier expiration timers
+  useEffect(() => {
+    if (floaters.length === 0) return undefined;
+    const pruneTimer = setInterval(() => {
+      const now = Date.now();
+      setFloaters((prev) => {
+        const next = prev.filter((x) => x.expiresAtMs > now);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 120);
+    return () => clearInterval(pruneTimer);
+  }, [floaters.length]);
 
   useEffect(() => {
     const prev = prevEnemyHpRef.current;
     prevEnemyHpRef.current = liveEnemyHp;
-    if (liveEnemyHp < prev && prev - liveEnemyHp > 0 && liveEnemyHp >= 0) {
+    if (allowPopups && liveEnemyHp < prev && prev - liveEnemyHp > 0 && liveEnemyHp >= 0) {
       const delta = prev - liveEnemyHp;
-      if (!reduceMotion) {
-        setEnemyPulse(true);
-        const pulseTimer = setTimeout(() => setEnemyPulse(false), 80);
-        const id = floaterSeqRef.current++;
-        setFloaters((f) => [
-          ...f.slice(-5),
-          { id, target: 'enemy', text: `-${delta}`, tone: 'dmg' },
-        ]);
-        const popTimer = setTimeout(
-          () => setFloaters((f) => f.filter((x) => x.id !== id)),
-          650
-        );
-        const ghostTimer = setTimeout(() => setEnemyGhostHp(liveEnemyHp), 280);
-        return () => {
-          clearTimeout(pulseTimer);
-          clearTimeout(popTimer);
-          clearTimeout(ghostTimer);
-        };
-      }
+      setEnemyPulse(true);
+      const pulseTimer = setTimeout(() => setEnemyPulse(false), 80);
+      const id = floaterSeqRef.current++;
+      const expiresAtMs = Date.now() + floaterTtlMs;
+      setFloaters((f) => [
+        ...f.filter((x) => x.expiresAtMs > Date.now()).slice(-5),
+        { id, target: 'enemy', text: `-${delta}`, tone: 'dmg', expiresAtMs },
+      ]);
+      const ghostTimer = setTimeout(() => setEnemyGhostHp(liveEnemyHp), 280);
+      return () => {
+        clearTimeout(pulseTimer);
+        clearTimeout(ghostTimer);
+      };
     }
     setEnemyGhostHp(liveEnemyHp);
     return undefined;
-  }, [liveEnemyHp, liveEnemyMaxHp, reduceMotion]);
+  }, [liveEnemyHp, liveEnemyMaxHp, allowPopups, floaterTtlMs]);
 
   useEffect(() => {
     const prev = prevPlayerHpRef.current;
     prevPlayerHpRef.current = livePlayerHp;
-    if (livePlayerHp !== prev) {
+    if (allowPopups && livePlayerHp !== prev) {
       const delta = livePlayerHp - prev;
-      if (!reduceMotion) {
-        if (delta < 0) {
-          setPlayerPulse(true);
-          const pulseTimer = setTimeout(() => setPlayerPulse(false), 80);
-          const id = floaterSeqRef.current++;
-          setFloaters((f) => [
-            ...f.slice(-5),
-            { id, target: 'player', text: `${delta}`, tone: 'dmg' },
-          ]);
-          const popTimer = setTimeout(
-            () => setFloaters((f) => f.filter((x) => x.id !== id)),
-            650
-          );
-          const ghostTimer = setTimeout(() => setPlayerGhostHp(livePlayerHp), 280);
-          return () => {
-            clearTimeout(pulseTimer);
-            clearTimeout(popTimer);
-            clearTimeout(ghostTimer);
-          };
-        }
-        if (delta > 0) {
-          const id = floaterSeqRef.current++;
-          setFloaters((f) => [
-            ...f.slice(-5),
-            { id, target: 'player', text: `+${delta}`, tone: 'heal' },
-          ]);
-          const popTimer = setTimeout(
-            () => setFloaters((f) => f.filter((x) => x.id !== id)),
-            650
-          );
-          setPlayerGhostHp(livePlayerHp);
-          return () => clearTimeout(popTimer);
-        }
+      if (delta < 0) {
+        setPlayerPulse(true);
+        const pulseTimer = setTimeout(() => setPlayerPulse(false), 80);
+        const id = floaterSeqRef.current++;
+        const expiresAtMs = Date.now() + floaterTtlMs;
+        setFloaters((f) => [
+          ...f.filter((x) => x.expiresAtMs > Date.now()).slice(-5),
+          { id, target: 'player', text: `${delta}`, tone: 'dmg', expiresAtMs },
+        ]);
+        const ghostTimer = setTimeout(() => setPlayerGhostHp(livePlayerHp), 280);
+        return () => {
+          clearTimeout(pulseTimer);
+          clearTimeout(ghostTimer);
+        };
+      }
+      if (delta > 0) {
+        const id = floaterSeqRef.current++;
+        const expiresAtMs = Date.now() + floaterTtlMs;
+        setFloaters((f) => [
+          ...f.filter((x) => x.expiresAtMs > Date.now()).slice(-5),
+          { id, target: 'player', text: `+${delta}`, tone: 'heal', expiresAtMs },
+        ]);
       }
     }
     setPlayerGhostHp(livePlayerHp);
     return undefined;
-  }, [livePlayerHp, livePlayerMaxHp, reduceMotion]);
+  }, [livePlayerHp, livePlayerMaxHp, allowPopups, floaterTtlMs]);
+
+  // Subtle one-shot overcap warning popup when primary resource hits max at <= 4x speed
+  useEffect(() => {
+    const was = prevOvercapRef.current;
+    prevOvercapRef.current = isPrimaryOvercapped;
+    if (allowPopups && simSpeed < 10 && isPrimaryOvercapped && !was) {
+      const id = floaterSeqRef.current++;
+      const expiresAtMs = Date.now() + floaterTtlMs;
+      setFloaters((f) => [
+        ...f.filter((x) => x.expiresAtMs > Date.now()).slice(-5),
+        { id, target: 'player', text: 'Overcap!', tone: 'overcap', expiresAtMs },
+      ]);
+    }
+  }, [isPrimaryOvercapped, allowPopups, simSpeed, floaterTtlMs]);
 
   const activeParty = saveState.account.partyState;
   const activePartyFollowerIds = useMemo(() => {
@@ -257,10 +329,19 @@ export function CombatView({
       .map((m) => m.characterId);
   }, [activeParty, activeChar.id]);
 
-  const selectedRegion =
-    huntingGroundRegions.find((r) => r.id === selectedRegionId) ??
-    getRegionById(selectedRegionId, saveState.world, contentRegistry) ??
-    huntingGroundRegions[0];
+  const selectedRegion = useMemo(() => {
+    const found =
+      huntingGroundRegions.find((r) => r.id === selectedRegionId) ??
+      getRegionById(selectedRegionId, saveState.world, contentRegistry) ??
+      huntingGroundRegions[0];
+    if (found?.frontierMeta) {
+      const pool = resolveFrontierCombatPool(found, contentRegistry);
+      if (pool.enemyIds.length > 0 && found.enemyIds.length === 0) {
+        return { ...found, enemyIds: pool.enemyIds };
+      }
+    }
+    return found;
+  }, [huntingGroundRegions, selectedRegionId, saveState.world]);
 
   const playerStats = useMemo(
     () => computeCombatDerivedStats(activeChar, contentRegistry),
@@ -442,7 +523,7 @@ export function CombatView({
                     : opt.mode === 'manual'
                       ? 'Basic auto-attack runs automatically; cast active abilities manually'
                       : opt.mode === 'basic'
-                        ? 'Casts ready slotted abilities in order (Slot 1 -> 4)'
+                        ? `Casts ready slotted abilities in order (Slot 1 -> ${MAX_SLOTTED_ABILITIES})`
                         : 'Smart priority auto-cast (Heals/Shields when low HP, buffs, then damage)'
                 }
                 onClick={() =>
@@ -523,20 +604,20 @@ export function CombatView({
           })}
         </div>
 
-        {/* Pre-combat 4-Slot Ability Loadout Customizer */}
+        {/* Pre-combat 8-Slot Ability Loadout Customizer */}
         {!inCombat && (
           <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-                Ability Loadout (4 Active Slots · {unlockedAbilitiesCount}/{availableAbilities.length} Unlocked)
+                Ability Loadout ({MAX_SLOTTED_ABILITIES} Active Slots · {unlockedAbilitiesCount}/{availableAbilities.length} Unlocked)
               </span>
               <span className="text-[10px] font-mono-num">
                 Selecting an already-slotted ability swaps slots cleanly
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              {[0, 1, 2, 3].map((slotIdx) => {
+              {Array.from({ length: MAX_SLOTTED_ABILITIES }, (_, slotIdx) => slotIdx).map((slotIdx) => {
                 const abId = activeChar.slottedAbilityIds[slotIdx] ?? null;
                 return (
                   <label
@@ -621,7 +702,11 @@ export function CombatView({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
               {availableAbilities.map(({ ab, unlocked }) => {
                 const slottedIdx = activeChar.slottedAbilityIds.indexOf(ab.id);
-                const nextEmpty = [0, 1, 2, 3].find((idx) => !activeChar.slottedAbilityIds[idx]);
+                const nextEmpty = Array.from(
+                  { length: MAX_SLOTTED_ABILITIES },
+                  (_, idx) => idx
+                ).find((idx) => !activeChar.slottedAbilityIds[idx]);
+                const roleTags = getAbilityRoleTags(ab);
                 return (
                   <div
                     key={ab.id}
@@ -643,6 +728,7 @@ export function CombatView({
                             ? `In Slot ${slottedIdx + 1}`
                             : `CD ${(ab.cooldownTicks / 10).toFixed(0)}s`
                           : `Class Lv ${ab.unlockClassLevel}`}
+                        {roleTags.length > 0 ? ` · ${roleTags.join('/')}` : ''}
                       </div>
                     </div>
                     {unlocked && slottedIdx < 0 && (
@@ -651,7 +737,7 @@ export function CombatView({
                         onClick={() =>
                           sendIntent({
                             type: 'SET_SLOTTED_ABILITY',
-                            slotIndex: nextEmpty ?? 3,
+                            slotIndex: nextEmpty ?? MAX_SLOTTED_ABILITIES - 1,
                             abilityId: ab.id,
                           })
                         }
@@ -885,14 +971,18 @@ export function CombatView({
                   playerPulse ? 'scale-[0.985] opacity-85' : 'scale-100 opacity-100'
                 }`}
               >
-                {floaters
+                {!isRespawning && floaters
                   .filter((f) => f.target === 'player')
                   .map((f, idx) => (
                     <span
                       key={f.id}
                       aria-hidden="true"
                       className={`pointer-events-none absolute right-2 -top-2 z-10 font-mono-num text-xs font-extrabold drop-shadow ${
-                        f.tone === 'heal' ? 'text-emerald-300' : 'text-rose-300'
+                        f.tone === 'heal'
+                          ? 'text-emerald-300'
+                          : f.tone === 'overcap'
+                            ? 'text-amber-300'
+                            : 'text-rose-300'
                       }`}
                       style={{ transform: `translateY(${-idx * 10}px)` }}
                     >
@@ -985,7 +1075,7 @@ export function CombatView({
                 enemyPulse ? 'scale-[0.985] opacity-85' : 'scale-100 opacity-100'
               }`}
             >
-              {floaters
+              {!isRespawning && floaters
                 .filter((f) => f.target === 'enemy')
                 .map((f, idx) => (
                   <span
@@ -1227,14 +1317,14 @@ export function CombatView({
             </div>
           )}
 
-          {/* 4-Slot Ability Bar + Loadout Customizer */}
+          {/* 8-Slot Ability Bar + Loadout Customizer */}
           <div className="space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
-              Active Ability Bar (4 Slots)
+              Active Ability Bar ({MAX_SLOTTED_ABILITIES} Slots)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {[0, 1, 2, 3].map((slotIdx) => {
+              {Array.from({ length: MAX_SLOTTED_ABILITIES }, (_, slotIdx) => slotIdx).map((slotIdx) => {
                 const abId = activeChar.slottedAbilityIds[slotIdx] ?? null;
                 const ab = abId ? contentRegistry.abilities.get(abId) : undefined;
                 const cdTicks = ab ? cs.abilityCooldowns[ab.id] ?? 0 : 0;
@@ -1345,10 +1435,16 @@ export function CombatView({
               <Compass className="h-5 w-5 text-[var(--accent-gold)] shrink-0" />
               <div>
                 <h2 className="font-display text-base font-bold">
-                  Hunting Grounds ({huntingGroundRegions.length} Anchor Zones)
+                  {(() => {
+                    const frontierCount = Object.keys(saveState.world.generatedFrontierRegions ?? {}).length;
+                    const anchorCount = huntingGroundRegions.length - frontierCount;
+                    return frontierCount > 0
+                      ? `Hunting Grounds (${anchorCount} Anchor Zones + ${frontierCount} Frontier)`
+                      : `Hunting Grounds (${anchorCount} Anchor Zones)`;
+                  })()}
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Select an Anchor Hunting Ground to hunt enemies and farm drops, XP, and bestiary progress. Frontier expeditions are accessed via World Map &amp; Infinite Frontier.
+                  Select an Anchor or surveyed Frontier zone to hunt enemies and farm drops, XP, and bestiary progress.
                 </p>
               </div>
             </div>
@@ -1662,8 +1758,10 @@ export function CombatView({
                   </thead>
                   <tbody>
                     {rows.map((r) => {
-                      const topAbName =
-                        r.topAbilityId && r.topAbilityId !== 'auto_attack'
+                      const hasActivity = r.damageDealt > 0 || r.healingDone > 0 || r.totalCasts > 0;
+                      const topAbName = !hasActivity
+                        ? '—'
+                        : r.topAbilityId && r.topAbilityId !== 'auto_attack'
                           ? contentRegistry.strings.t(
                               contentRegistry.abilities.get(r.topAbilityId)?.nameKey ?? r.topAbilityId
                             )

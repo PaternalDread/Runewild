@@ -433,7 +433,7 @@ export const STRINGS_EN: StringTable = {
   'onboarding.step2.cta': 'Preview Workshop',
   'onboarding.step3.title': 'Combat, Zones & Auto-Eat',
   'onboarding.step3.body':
-    'Oakhaven Reach is a Safe zone with zero death penalties. Ironcrag Foothills and The Sunken Smeltery are Perilous—pack Hearth Rations, configure Auto-Eat, and fire slotted abilities (keys 1-4 on PC).',
+    'Oakhaven Reach is a Safe zone with zero death penalties. Ironcrag Foothills and The Sunken Smeltery are Perilous—pack Hearth Rations, configure Auto-Eat, and fire slotted abilities (keys 1-8 on PC).',
   'onboarding.step3.cta': 'Preview Combat',
   'onboarding.step4.title': 'Inventory, 40-Slot Cap & Shared Bank',
   'onboarding.step4.body':

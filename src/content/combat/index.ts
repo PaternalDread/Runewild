@@ -1,6 +1,7 @@
 import type { AbilityDef, ResourceDef } from '../../types/schema';
 import { PART3A_ABILITIES, PART3A_RESOURCES } from './part3aCombat';
 import { PART4A_EXTRA_ABILITIES } from './part4aAbilities';
+import { V141_EXPANSION_ABILITIES } from './v141ClassExpansion';
 
 export const RESOURCES: ResourceDef[] = [
   {
@@ -297,4 +298,5 @@ export const ABILITIES: AbilityDef[] = [
   },
   ...PART3A_ABILITIES,
   ...PART4A_EXTRA_ABILITIES,
+  ...V141_EXPANSION_ABILITIES,
 ];

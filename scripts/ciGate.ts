@@ -9,6 +9,7 @@ import { WORLD_TIERS } from '../src/content/endgame';
 import { V100_VERSION } from '../src/sim/v100Formulas';
 import { xpForLevel } from '../src/sim/xp';
 import { sortByLevelTierName } from '../src/utils/sortHelpers';
+import { getAbilityRoleTags } from '../src/sim/partyCombos';
 
 interface GateIssue {
   category: string;
@@ -167,6 +168,88 @@ if (!androidWf.includes(`'${expectedVer}'`) || !androidWf.includes(expectedVersi
   pushIssue('version-parity', `build-android.yml missing '${expectedVer}' / versionCode ${expectedVersionCode}.`);
 }
 
+// 7. Passive Slot Category Integrity Guard (all passives must link to a canonical skill category)
+const CANONICAL_PASSIVE_SLOT_CATEGORIES = new Set([
+  'gathering',
+  'magic',
+  'combat',
+  'rogue',
+  'social',
+  'support',
+]);
+let legacyProcessingPassiveCount = 0;
+for (const p of contentRegistry.passives.all()) {
+  const sk = contentRegistry.skills.get(p.skillId);
+  if (!sk) {
+    pushIssue('passive-category', `Passive "${p.id}" references missing skill "${p.skillId}".`);
+    continue;
+  }
+  if (sk.category === 'processing') {
+    legacyProcessingPassiveCount++;
+  } else if (!CANONICAL_PASSIVE_SLOT_CATEGORIES.has(sk.category)) {
+    pushIssue(
+      'passive-category',
+      `Passive "${p.id}" uses non-canonical skill category "${sk.category}" (skill "${sk.id}").`
+    );
+  }
+}
+
+// 8. Class Kit Integrity Guard (v1.4.1: 20 distinct skills per class, valid role tags, no duplicate effect signatures)
+const VALID_ROLE_TAGS = new Set([
+  'Primer',
+  'Detonator',
+  'Interrupt',
+  'Cleanse',
+  'Ward',
+  'Block',
+  'Sustain',
+]);
+for (const cls of contentRegistry.classes.all()) {
+  const kitIds = [...cls.coreAbilityIds, ...cls.subclasses.flatMap((s) => s.abilityIds)];
+  const uniqueIds = new Set(kitIds);
+  if (uniqueIds.size !== 20 || kitIds.length !== 20) {
+    pushIssue(
+      'class-kit',
+      `Class "${cls.id}" expected 20 distinct abilities (found ${kitIds.length} total, ${uniqueIds.size} unique).`
+    );
+  }
+  const seenSignatures = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const abId of uniqueIds) {
+    const ab = contentRegistry.abilities.get(abId);
+    if (!ab) {
+      pushIssue('class-kit', `Class "${cls.id}" references missing ability "${abId}".`);
+      continue;
+    }
+    const tags = getAbilityRoleTags(ab);
+    if (tags.length === 0) {
+      pushIssue('class-kit', `Ability "${abId}" in class "${cls.id}" has zero role tags.`);
+    }
+    for (const t of tags) {
+      if (!VALID_ROLE_TAGS.has(t)) {
+        pushIssue('class-kit', `Ability "${abId}" has invalid role tag "${t}".`);
+      }
+    }
+    const name = contentRegistry.strings.t(ab.nameKey);
+    if (seenNames.has(name)) {
+      pushIssue('class-kit', `Class "${cls.id}" has duplicate ability name "${name}" (${abId}).`);
+    }
+    seenNames.add(name);
+    const sig = [
+      ab.targeting,
+      ab.damageType ?? 'none',
+      ab.damageCoeff,
+      ab.healCoeff ?? 0,
+      ab.appliesStatus?.[0]?.statusId ?? 'none',
+      ab.cooldownTicks,
+    ].join('|');
+    if (seenSignatures.has(sig)) {
+      pushIssue('class-kit', `Class "${cls.id}" has duplicate effect signature "${sig}" (${abId}).`);
+    }
+    seenSignatures.add(sig);
+  }
+}
+
 if (issues.length > 0) {
   console.error(`Runewild CI Gate FAILED with ${issues.length} issue(s):`);
   for (const i of issues) {
@@ -181,5 +264,7 @@ console.log(
     `${lintReport.stats.items} items, ${lintReport.stats.recipes} recipes (${gatedRecipeCount} T2+ tool-gated), ` +
     `${contentRegistry.enemies.all().length} enemies, ${WORLD_TIERS.length} World Tiers, ` +
     `${Object.keys(SHIPPED_CONTENT_BUNDLE.idManifestLock.retiredIds ?? {}).length} retired aliases verified, ` +
+    `${contentRegistry.passives.all().length} passives verified (${legacyProcessingPassiveCount} legacy processing IDs preserved), ` +
+    `${contentRegistry.classes.all().length} classes x 20 unique skills (${contentRegistry.abilities.all().length} total abilities), ` +
     `Lv 1-500 XP curve finite & monotone.`
 );

@@ -623,6 +623,10 @@ export interface AbilityDef {
     target: 'self' | 'enemy';
   }[];
   summonId?: ContentId;
+  /** v1.4.1 explicit tactical role tags for ability bar, combos & CI validation. */
+  roleTags?: ('Primer' | 'Detonator' | 'Interrupt' | 'Cleanse' | 'Ward' | 'Block' | 'Sustain')[];
+  /** v1.4.1 AI threshold routing hint matching HeroAiThresholdConfig. */
+  aiRoleHint?: 'burst' | 'aoe' | 'dispel' | 'sustain' | 'interrupt' | 'utility';
 }
 
 export interface RaceDef {
@@ -1229,6 +1233,8 @@ export interface HeroAiThresholdConfig {
   aoeMinTargets?: number;
   prioritizeDispels?: boolean;
   healThresholdPct?: number;
+  /** v1.4.1 AI resource reserve % threshold below which builders/primers take priority over spenders. */
+  resourceReservePct?: number;
 }
 
 export interface PersistentPartyState {
@@ -1286,6 +1292,29 @@ export interface TalentSkillBonusPerRank {
   qsBonus?: number;
 }
 
+export interface TalentProcEffect {
+  trigger: 'on_crit' | 'on_kill' | 'on_interrupt' | 'low_resource' | 'on_block';
+  summary: string;
+  resourcePulsePct?: number;
+  damageBonusPct?: number;
+  shieldPct?: number;
+}
+
+export interface TalentResourceReservePerk {
+  reserveReductionPct?: number;
+  onKillResourcePulsePct?: number;
+  builderDamageBonusPct?: number;
+}
+
+export type TalentPassiveLaneTag =
+  | 'gathering'
+  | 'magic'
+  | 'guile_trade'
+  | 'lore_exploration'
+  | 'science_medicine'
+  | 'combat_training'
+  | 'active_only';
+
 export interface TalentNodeDef {
   id: ContentId;
   classId: ContentId;
@@ -1304,6 +1333,19 @@ export interface TalentNodeDef {
   subclassIndex?: 0 | 1;
   subclassId?: ContentId;
   abilityRefId?: ContentId;
+  /** Optional branching connector parents within the same tree (visual + pathing metadata; row gates remain authoritative). */
+  parentNodeIds?: ContentId[];
+  /** Optional split/choice node indicator for WoW-style branching silhouettes. */
+  isChoiceNode?: boolean;
+  choiceGroupId?: string;
+  /** Optional ability unlocked/amplified from the expanded 20-skill class kit. */
+  unlocksAbilityId?: ContentId;
+  /** Optional conditional / proc bonus payload for notables and keystones. */
+  procEffect?: TalentProcEffect;
+  /** Optional resource-reserve / on-kill pulse perk for full-auto rotation sustainability. */
+  resourceReservePerk?: TalentResourceReservePerk;
+  /** Eligible passive lane tag (crafting/workshop remains strictly active_only). */
+  passiveLaneTag?: TalentPassiveLaneTag;
   tree3Scope?: TalentTree3ScopeKey;
   resolvedSkillIds?: ContentId[];
   modifiersPerRank: Modifier[];
@@ -1515,6 +1557,8 @@ export interface CombatRuntimeState {
   /** v1.3.0 Primer / Detonator party combo state. */
   activeComboPrimer?: ActiveComboPrimer | null;
   lastComboTrigger?: ComboTriggerFlash | null;
+  /** v1.4.1 Deterministic recency tracker (last tick each ability was cast) for 8-slot rotation diversity. */
+  lastAbilityCastTick?: Record<ContentId, TickCount>;
 }
 
 export interface RacialChoiceState {

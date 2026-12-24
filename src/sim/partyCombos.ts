@@ -11,6 +11,14 @@ import type {
 } from '../types/schema';
 
 export type ComboRole = 'primer' | 'detonator' | 'none';
+export type AbilityRoleTag =
+  | 'Primer'
+  | 'Detonator'
+  | 'Interrupt'
+  | 'Cleanse'
+  | 'Ward'
+  | 'Block'
+  | 'Sustain';
 
 export interface AbilityComboProfile {
   tag: ComboTag;
@@ -60,6 +68,71 @@ export function getAbilityComboProfile(ability: AbilityDef): AbilityComboProfile
     return { tag: 'Sunder', role: 'detonator' };
   }
   return null;
+}
+
+/**
+ * Deterministic role tagging for all active/subclass/race abilities across the 8-slot bar,
+ * AI thresholds, and 3-tier mutation breakdowns.
+ */
+export function getAbilityRoleTags(ability: AbilityDef): AbilityRoleTag[] {
+  if (ability.roleTags && ability.roleTags.length > 0) {
+    return Array.from(new Set(ability.roleTags));
+  }
+  const tags = new Set<AbilityRoleTag>();
+  const hay = `${ability.id} ${ability.nameKey} ${ability.descriptionKey ?? ''}`.toLowerCase();
+  const profile = getAbilityComboProfile(ability);
+  if (profile?.role === 'primer') tags.add('Primer');
+  if (profile?.role === 'detonator') tags.add('Detonator');
+
+  if (
+    hay.includes('stun') ||
+    hay.includes('bash') ||
+    hay.includes('interrupt') ||
+    hay.includes('silence') ||
+    hay.includes('shock') ||
+    hay.includes('slam') ||
+    hay.includes('kick')
+  ) {
+    tags.add('Interrupt');
+  }
+  if (
+    hay.includes('cleanse') ||
+    hay.includes('dispel') ||
+    hay.includes('purge') ||
+    hay.includes('purify') ||
+    hay.includes('cure')
+  ) {
+    tags.add('Cleanse');
+  }
+  if (
+    hay.includes('block') ||
+    hay.includes('ward') ||
+    hay.includes('aegis') ||
+    hay.includes('bulwark') ||
+    hay.includes('guard') ||
+    hay.includes('barrier') ||
+    hay.includes('shield') ||
+    hay.includes('fortify')
+  ) {
+    tags.add('Ward');
+    tags.add('Block');
+  }
+  if (
+    (ability.healCoeff ?? 0) > 0 ||
+    hay.includes('mend') ||
+    hay.includes('heal') ||
+    hay.includes('renew') ||
+    hay.includes('wind') ||
+    hay.includes('drain') ||
+    hay.includes('siphon')
+  ) {
+    tags.add('Sustain');
+  }
+
+  if (tags.size === 0) {
+    tags.add(ability.damageCoeff >= 1.45 ? 'Detonator' : 'Primer');
+  }
+  return Array.from(tags);
 }
 
 export interface ComboResolution {

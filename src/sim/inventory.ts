@@ -71,6 +71,7 @@ import {
 } from './inventoryRules';
 import { findEquippedTool, getTierRank } from './itemTiers';
 import {
+  MAX_SLOTTED_ABILITIES,
   computeRaceClassStatBonuses,
   getDefaultResourcesForClass,
   getDefaultSlottedAbilitiesForClass,
@@ -1988,7 +1989,8 @@ export function respecClassOnDraft(params: {
     const subDef = targetClassDef.subclasses.find((s) => s.id === character.subclassId);
     const subAb = subDef?.abilityIds[0];
     if (subAb && !character.slottedAbilityIds.includes(subAb)) {
-      character.slottedAbilityIds[3] = subAb;
+      const emptyIdx = character.slottedAbilityIds.findIndex((x) => !x);
+      character.slottedAbilityIds[emptyIdx >= 0 ? emptyIdx : MAX_SLOTTED_ABILITIES - 1] = subAb;
     }
   }
 
@@ -2128,7 +2130,7 @@ export function selectSubclassOnDraft(params: {
       .filter((s) => s.id !== sub.id)
       .flatMap((s) => s.abilityIds)
   );
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_SLOTTED_ABILITIES; i++) {
     const cur = character.slottedAbilityIds[i];
     if (cur && otherSubAbilityIds.has(cur)) {
       character.slottedAbilityIds[i] = sub.abilityIds[0] ?? null;
@@ -2140,7 +2142,7 @@ export function selectSubclassOnDraft(params: {
     if (emptyIdx >= 0) {
       character.slottedAbilityIds[emptyIdx] = primarySubAb;
     } else {
-      character.slottedAbilityIds[3] = primarySubAb;
+      character.slottedAbilityIds[MAX_SLOTTED_ABILITIES - 1] = primarySubAb;
     }
   }
 

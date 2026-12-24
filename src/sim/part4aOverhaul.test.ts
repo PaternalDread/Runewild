@@ -278,7 +278,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     expect(ch.inventory.some((i) => i.itemId === 'item_copper_ore')).toBe(true);
   });
 
-  it('Req #6 & #17: Class Master NPC + Class Change Rune respec & subclass switch, plus 6 core + 2 subclass abilities for all 20 classes', () => {
+  it('Req #6 & #17: Class Master NPC + Class Change Rune respec & subclass switch, plus 16 core + 2x2 subclass abilities for all 20 classes', () => {
     expect(RESPEC_CLASS_GOLD_COST).toBe(0);
     const arbiter = contentRegistry.npcs.get('npc_class_master');
     expect(arbiter).toBeDefined();
@@ -290,7 +290,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
     let totalCore = 0;
     let totalSub = 0;
     for (const cls of contentRegistry.classes.all()) {
-      expect(cls.coreAbilityIds).toHaveLength(6);
+      expect(cls.coreAbilityIds).toHaveLength(16);
       totalCore += cls.coreAbilityIds.length;
       for (const abId of cls.coreAbilityIds) {
         expect(contentRegistry.abilities.get(abId)).toBeDefined();
@@ -304,7 +304,7 @@ describe('Pass 1 — Part 4A World Content, Class Master NPC & Core Systems Over
         }
       }
     }
-    expect(totalCore).toBe(120);
+    expect(totalCore).toBe(320);
     expect(totalSub).toBe(80);
 
     let state = createInitialSaveState({

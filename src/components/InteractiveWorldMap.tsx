@@ -433,7 +433,7 @@ export function InteractiveWorldMap({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
           {/* Interactive SVG Map Canvas */}
           <div className="xl:col-span-8 rounded-2xl border border-[var(--border-hairline)] bg-[#0b1220] overflow-hidden flex flex-col">
-            <div className="relative flex-1 min-h-[320px] sm:min-h-[380px]">
+            <div className={`relative flex-1 min-h-[320px] sm:min-h-[380px] ${scope.kind === 'frontier_sector' ? 'overflow-x-auto' : ''}`}>
               {scope.kind === 'continent' && (
                 <svg
                   role="img"
@@ -790,21 +790,31 @@ export function InteractiveWorldMap({
               )}
 
               {/* Frontier Sector Sub-Map */}
-              {scope.kind === 'frontier_sector' && (
+              {scope.kind === 'frontier_sector' && (() => {
+                const sectorSvgWidth = Math.max(640, 220 + activeSectorRegions.length * 112);
+                const maxRingDepth = Math.max(
+                  4,
+                  activeSectorRegions.reduce(
+                    (acc, reg, i) => Math.max(acc, reg.frontierMeta?.ringDepth ?? i + 1),
+                    4
+                  )
+                );
+                return (
                 <svg
                   role="img"
                   aria-label={`${FRONTIER_SECTOR_CONFIGS[scope.sector].name} Frontier Sector Map`}
-                  viewBox={mapViewBox}
+                  viewBox={`0 0 ${sectorSvgWidth} 380`}
+                  style={{ minWidth: sectorSvgWidth > 640 ? `${sectorSvgWidth}px` : undefined }}
                   className="w-full h-full min-h-[320px] sm:min-h-[380px] select-none"
                 >
-                  <rect x="-200" y="-150" width="1000" height="700" fill="#090f1c" />
+                  <rect x="-200" y="-150" width={sectorSvgWidth + 400} height="700" fill="#090f1c" />
                   {/* Concentric Ring Depth Arcs */}
-                  {[1, 2, 3, 4].map((ring) => (
+                  {Array.from({ length: maxRingDepth }, (_, i) => i + 1).map((ring) => (
                     <circle
                       key={`ring_${ring}`}
                       cx={68}
                       cy={190}
-                      r={ring * 120}
+                      r={ring * 112}
                       fill="none"
                       stroke="#d4af37"
                       strokeOpacity="0.16"
@@ -835,10 +845,11 @@ export function InteractiveWorldMap({
                     </text>
                   ) : (
                     activeSectorRegions.map((reg, idx) => {
-                      const rx = Math.min(545, 165 + idx * 105);
-                      const ry = 190 + (idx % 2 === 0 ? -42 : 42);
-                      const prevX = idx === 0 ? 68 : Math.min(545, 165 + (idx - 1) * 105);
-                      const prevY = idx === 0 ? 190 : 190 + ((idx - 1) % 2 === 0 ? -42 : 42);
+                      const rx = 165 + idx * 112;
+                      const ry = 190 + (idx % 2 === 0 ? -52 : 52);
+                      const prevX = idx === 0 ? 68 : 165 + (idx - 1) * 112;
+                      const prevY = idx === 0 ? 190 : 190 + ((idx - 1) % 2 === 0 ? -52 : 52);
+                      const labelY = idx % 2 === 0 ? ry - 24 : ry + 30;
                       const isHere = activeChar.currentRegionId === reg.id;
                       const isSelected = selectedRegion?.id === reg.id;
                       const safety = getSafetyMeta(reg.safetyProfile);
@@ -878,7 +889,7 @@ export function InteractiveWorldMap({
                             <text x={rx} y={ry + 3.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#f8fafc">
                               R{reg.frontierMeta?.ringDepth ?? idx + 1}
                             </text>
-                            <text x={rx} y={ry + 28} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#fde68a">
+                            <text x={rx} y={labelY} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#fde68a">
                               {reg.capitalName ?? reg.nameKey.slice(0, 14)}
                             </text>
                           </g>
@@ -887,7 +898,8 @@ export function InteractiveWorldMap({
                     })
                   )}
                 </svg>
-              )}
+                );
+              })()}
             </div>
 
             {/* Map Legend Footer */}

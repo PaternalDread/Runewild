@@ -50,7 +50,7 @@ describe('Part 3A — 10 Races, 20 Classes, 40 Subclasses, 14 Resources & 200 Sy
     expect(advanced).toHaveLength(14);
     expect(STARTER_CLASS_IDS).toHaveLength(6);
     for (const cls of classes) {
-      expect(cls.coreAbilityIds).toHaveLength(6);
+      expect(cls.coreAbilityIds).toHaveLength(16);
       expect(cls.subclasses).toHaveLength(2);
       for (const abId of cls.coreAbilityIds) {
         expect(contentRegistry.abilities.get(abId)).toBeDefined();

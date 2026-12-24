@@ -30,11 +30,11 @@ import {
 
 describe('v1.1.0 Pre-Release XP Curve, Multiplier Parity, Speed Clamp & T12 Coverage', () => {
   it('1. maintains strict 1.1.0 version parity across all surfaces', () => {
-    expect(pkg.version).toBe('1.4.0');
-    expect(APP_VERSION).toBe('1.4.0');
-    expect(CURRENT_CONTENT_VERSION).toBe('1.4.0');
-    expect(V100_VERSION).toBe('1.4.0');
-    expect(manifestLock.contentVersion).toBe('1.4.0');
+    expect(pkg.version).toBe('1.4.1');
+    expect(APP_VERSION).toBe('1.4.1');
+    expect(CURRENT_CONTENT_VERSION).toBe('1.4.1');
+    expect(V100_VERSION).toBe('1.4.1');
+    expect(manifestLock.contentVersion).toBe('1.4.1');
   });
 
   it('2. smooth piecewise XP curve removes 1.2x+ cliffs, eliminates exp=2.2 outliers, avoids 1e14 saturation, and preserves Lv 1-100', () => {

@@ -849,15 +849,17 @@ export function InventoryGearView({
                     </div>
                     <div className="space-y-1">
                       {entry.setDef.bonuses.map((bonus) => {
+                        const scope = bonus.bonusSlotScope ?? 'all';
                         const isActive = entry.activeBonuses.some(
                           (b) =>
                             b.requiredPieces === bonus.requiredPieces &&
+                            (b.bonusSlotScope ?? 'all') === scope &&
                             Boolean(b.requiresToolBeltSynergy) ===
                               Boolean(bonus.requiresToolBeltSynergy)
                         );
                         return (
                           <div
-                            key={`${entry.setId}-${bonus.requiredPieces}-${bonus.requiresToolBeltSynergy ? 'tb' : 'std'}`}
+                            key={`${entry.setId}-${bonus.requiredPieces}-${scope}-${bonus.requiresToolBeltSynergy ? 'tb' : 'std'}`}
                             className={`text-[11px] ${
                               isActive
                                 ? 'text-emerald-300 font-medium'

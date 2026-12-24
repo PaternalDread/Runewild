@@ -13,7 +13,10 @@ import type {
   TalentLoadoutKey,
   TalentNodeDef,
   TalentNodeKind,
+  TalentPassiveLaneTag,
   TalentPoolKind,
+  TalentProcEffect,
+  TalentResourceReservePerk,
   TalentTree3ScopeKey,
   TalentTreeDef,
   TalentTreeSlot,
@@ -28,7 +31,7 @@ export const TALENT_GRID_ROWS = 10 as const;
 export const TALENT_GRID_COLS = 4 as const;
 export const TALENT_POINTS_PER_ROW = 5 as const;
 export const TALENT_MAX_CLASS_LEVEL = 500 as const;
-export const TALENT_ACTIVE_ABILITY_SLOT_CAP = 4 as const;
+export const TALENT_ACTIVE_ABILITY_SLOT_CAP = 8 as const;
 
 export const COMBAT_TALENT_MILESTONES = [100, 200, 300, 500] as const;
 export const MASTERY_TALENT_MILESTONES = [100, 200, 300, 400, 500] as const;
@@ -435,15 +438,50 @@ function buildClassTalentTreesInternal(
     const nodes: TalentNodeDef[] = [];
     const subAbilities = subDef?.abilityIds ?? [];
 
+    const coreAbilities = classDef.coreAbilityIds ?? [];
+    const nodeIdFor = (r: number, c: number) => `tal_${classDef.id}_${slot}_r${r}_c${c}`;
+
+    const buildBranchParents = (row: number, col: number): ContentId[] => {
+      if (row === 1) return [];
+      if (row === 2) return col <= 2 ? [nodeIdFor(1, 1), nodeIdFor(1, 2)] : [nodeIdFor(1, 3), nodeIdFor(1, 4)];
+      if (row === 5 || row === 8) {
+        if (col === 2) return [nodeIdFor(row - 1, 1), nodeIdFor(row - 1, 2)];
+        if (col === 3) return [nodeIdFor(row - 1, 3), nodeIdFor(row - 1, 4)];
+        return [nodeIdFor(row - 1, col)];
+      }
+      if (row === 6 || row === 9) {
+        if (col <= 2) return [nodeIdFor(row - 1, 2)];
+        return [nodeIdFor(row - 1, 3)];
+      }
+      if (row === 10) {
+        if (col === 2) return [nodeIdFor(9, 1), nodeIdFor(9, 2)];
+        if (col === 3) return [nodeIdFor(9, 3), nodeIdFor(9, 4)];
+        return [nodeIdFor(9, col)];
+      }
+      return [nodeIdFor(row - 1, col)];
+    };
+
     for (let row = 1; row <= TALENT_GRID_ROWS; row++) {
       const theme = COMBAT_ROW_THEMES[row - 1];
       for (let col = 1; col <= TALENT_GRID_COLS; col++) {
         const { kind, maxRanks } = getNodeKindAndMaxRanks(row, col);
-        const id = `tal_${classDef.id}_${slot}_r${row}_c${col}`;
-        const abilityRefId =
-          subAbilities.length > 0 && (kind === 'notable' || kind === 'keystone' || col === 1)
-            ? subAbilities[(row + col) % subAbilities.length]
-            : undefined;
+        const id = nodeIdFor(row, col);
+        const parentNodeIds = buildBranchParents(row, col);
+        const isChoiceNode = (row === 4 || row === 7) && (col === 2 || col === 3);
+        const choiceGroupId = isChoiceNode ? `${classDef.id}_${slot}_choice_r${row}` : undefined;
+
+        // Wire BOTH the 16 expanded core abilities (20-skill class kit) AND the 4 subclass abilities
+        let abilityRefId: ContentId | undefined;
+        let unlocksAbilityId: ContentId | undefined;
+        if (subAbilities.length > 0 && (kind === 'keystone' || (kind === 'notable' && row >= 8))) {
+          abilityRefId = subAbilities[(row + col) % subAbilities.length];
+        } else if (coreAbilities.length > 0 && (col === 1 || col === 4 || isChoiceNode || kind === 'notable')) {
+          const idx = ((row - 1) * 2 + (col - 1) + subclassIndex * 3) % coreAbilities.length;
+          abilityRefId = coreAbilities[idx];
+          if (row >= 2 && (isChoiceNode || kind === 'notable' || (row % 2 === 0 && col === 1))) {
+            unlocksAbilityId = coreAbilities[idx];
+          }
+        }
         const abObj = abilityRefId ? registry.abilities.get(abilityRefId) : undefined;
         const abLabel = abObj ? registry.strings.t(abObj.nameKey) : undefined;
 
@@ -453,16 +491,75 @@ function buildClassTalentTreesInternal(
             ? `${subName}: ${col === 2 ? 'Apex Doctrine' : 'Ascendant Oath'}`
             : kind === 'notable'
               ? `${subName} ${baseTitle}`
-              : `${baseTitle} ${col % 2 === 1 ? 'I' : 'II'}`;
+              : isChoiceNode
+                ? `${baseTitle} (${col === 2 ? 'Aggressive' : 'Measured'})`
+                : `${baseTitle} ${col % 2 === 1 ? 'I' : 'II'}`;
 
         const modifiersPerRank = buildCombatNodeModifiers(row, col, kind, primaryAttr);
         const modSummary = modifiersPerRank
           .map((m) => `+${m.value} ${m.stat}`)
           .join(', ');
         const synergyTag = synergyWeaponTags[(row + col) % synergyWeaponTags.length];
+
+        let procEffect: TalentProcEffect | undefined;
+        if (kind === 'keystone') {
+          procEffect =
+            col === 2
+              ? {
+                  trigger: 'on_kill',
+                  summary: 'Zero-Delay Momentum: kills pulse +6% class resource and boost next burst +8%.',
+                  resourcePulsePct: 6,
+                  damageBonusPct: 8,
+                }
+              : {
+                  trigger: 'on_crit',
+                  summary: 'Sovereign Surge: crits restore +3% primary resource and grant a light ward.',
+                  resourcePulsePct: 3,
+                  shieldPct: 4,
+                };
+        } else if (kind === 'notable') {
+          procEffect =
+            row === 5
+              ? {
+                  trigger: 'low_resource',
+                  summary: 'Measured Flow: builders/primers deal +10% bonus damage when resource is low.',
+                  damageBonusPct: 10,
+                }
+              : row === 8
+                ? {
+                    trigger: 'on_interrupt',
+                    summary: 'Counter-Cadence: interrupts pulse +5% resource and stagger enemy recovery.',
+                    resourcePulsePct: 5,
+                  }
+                : {
+                    trigger: 'on_block',
+                    summary: 'Retaliation Guard: blocks fortify Guard Rating and feed steady resolve.',
+                    shieldPct: 3,
+                    resourcePulsePct: 2,
+                  };
+        }
+
+        let resourceReservePerk: TalentResourceReservePerk | undefined;
+        if (row === 3 && col === 2) {
+          resourceReservePerk = { reserveReductionPct: 5, builderDamageBonusPct: 4 };
+        } else if (row === 6 && col === 3) {
+          resourceReservePerk = { onKillResourcePulsePct: 3, builderDamageBonusPct: 5 };
+        } else if (row === 7 && col === 2) {
+          resourceReservePerk = { reserveReductionPct: 6, onKillResourcePulsePct: 2 };
+        } else if (kind === 'keystone' && col === 2) {
+          resourceReservePerk = { onKillResourcePulsePct: 5, reserveReductionPct: 5, builderDamageBonusPct: 6 };
+        }
+
+        const extraNotes: string[] = [];
+        if (unlocksAbilityId && abLabel) extraNotes.push(`Kit unlock/amp: ${abLabel}`);
+        if (procEffect) extraNotes.push(`Proc (${procEffect.trigger.replace('_', ' ')})`);
+        if (resourceReservePerk?.onKillResourcePulsePct) {
+          extraNotes.push(`+${resourceReservePerk.onKillResourcePulsePct}% on-kill resource pulse/rank-scaled`);
+        }
+
         const description = abLabel
-          ? `Enhances ${abLabel} passive cadence (${modSummary} per rank). Synergy tag: ${synergyTag} (optional).`
-          : `Refines ${subName} fundamentals (${modSummary} per rank). Synergy tag: ${synergyTag} (optional).`;
+          ? `Enhances ${abLabel} (${modSummary} per rank).${extraNotes.length ? ` ${extraNotes.join(' · ')}.` : ''} Synergy tag: ${synergyTag} (optional).`
+          : `Refines ${subName} fundamentals (${modSummary} per rank).${extraNotes.length ? ` ${extraNotes.join(' · ')}.` : ''} Synergy tag: ${synergyTag} (optional).`;
 
         nodes.push({
           id,
@@ -476,10 +573,25 @@ function buildClassTalentTreesInternal(
           requiredTreePoints: (row - 1) * TALENT_POINTS_PER_ROW,
           name,
           description,
-          synergyTags: [synergyTag, subDef?.id ?? slot, 'synergy_only'],
+          synergyTags: Array.from(
+            new Set([
+              synergyTag,
+              subDef?.id ?? slot,
+              ...(isChoiceNode ? ['choice_split'] : []),
+              ...(unlocksAbilityId ? ['kit_20_link'] : []),
+              'synergy_only',
+            ])
+          ),
           subclassIndex,
           subclassId: subDef?.id,
           abilityRefId,
+          parentNodeIds,
+          isChoiceNode,
+          choiceGroupId,
+          unlocksAbilityId,
+          procEffect,
+          resourceReservePerk,
+          passiveLaneTag: 'combat_training',
           modifiersPerRank,
         });
       }
@@ -504,12 +616,51 @@ function buildClassTalentTreesInternal(
   const dynamicScopes = resolveTree3DynamicScopes(registry);
   const tree3Nodes: TalentNodeDef[] = [];
 
+  const tree3IdFor = (r: number, c: number) => `tal_${classDef.id}_tree3_r${r}_c${c}`;
+  const tree3PassiveLaneFor = (scopeKey: TalentTree3ScopeKey, col: number): TalentPassiveLaneTag => {
+    if (scopeKey === 'guile_trade') return 'guile_trade';
+    if (scopeKey === 'lore_exploration') return 'lore_exploration';
+    if (scopeKey === 'science_medicine') return 'science_medicine';
+    if (scopeKey === 'combat_utility') return 'combat_training';
+    // In crafting_gathering, only Gathering & Magic lanes are passive-eligible; Processing/Workshop stay active-only!
+    if (col === 1 || col === 2) return 'gathering';
+    if (col === 4) return 'magic';
+    return 'active_only';
+  };
+
   for (let row = 1; row <= TALENT_GRID_ROWS; row++) {
     const scopeKey = TREE3_ROW_SCOPES[row - 1];
     const scope = dynamicScopes[scopeKey];
     for (let col = 1; col <= TALENT_GRID_COLS; col++) {
       const { kind, maxRanks } = getNodeKindAndMaxRanks(row, col);
-      const id = `tal_${classDef.id}_tree3_r${row}_c${col}`;
+      const id = tree3IdFor(row, col);
+      const parentNodeIds: ContentId[] =
+        row === 1
+          ? []
+          : row === 2
+            ? col <= 2
+              ? [tree3IdFor(1, 1), tree3IdFor(1, 2)]
+              : [tree3IdFor(1, 3), tree3IdFor(1, 4)]
+            : row === 5 || row === 8
+              ? col === 2
+                ? [tree3IdFor(row - 1, 1), tree3IdFor(row - 1, 2)]
+                : col === 3
+                  ? [tree3IdFor(row - 1, 3), tree3IdFor(row - 1, 4)]
+                  : [tree3IdFor(row - 1, col)]
+              : row === 6 || row === 9
+                ? col <= 2
+                  ? [tree3IdFor(row - 1, 2)]
+                  : [tree3IdFor(row - 1, 3)]
+                : row === 10
+                  ? col === 2
+                    ? [tree3IdFor(9, 1), tree3IdFor(9, 2)]
+                    : col === 3
+                      ? [tree3IdFor(9, 3), tree3IdFor(9, 4)]
+                      : [tree3IdFor(9, col)]
+                  : [tree3IdFor(row - 1, col)];
+      const isChoiceNode = (row === 4 || row === 7) && (col === 2 || col === 3);
+      const choiceGroupId = isChoiceNode ? `${classDef.id}_tree3_choice_r${row}` : undefined;
+      const passiveLaneTag = tree3PassiveLaneFor(scopeKey, col);
       const scale = kind === 'keystone' ? 2.5 : kind === 'notable' ? 1.6 : 1;
       const rowScale = 1 + (row - 1) * 0.15;
 
@@ -577,6 +728,11 @@ function buildClassTalentTreesInternal(
           )
         : scope.skillIds;
 
+      const laneNote =
+        passiveLaneTag === 'active_only'
+          ? 'Workshop/Crafting active-only (not passive-slot eligible).'
+          : `Passive lane eligible: ${passiveLaneTag.replace('_', ' ')}.`;
+
       tree3Nodes.push({
         id,
         classId: classDef.id,
@@ -588,8 +744,29 @@ function buildClassTalentTreesInternal(
         maxRanks,
         requiredTreePoints: (row - 1) * TALENT_POINTS_PER_ROW,
         name,
-        description: `${scope.label} cross-loadout mastery (${bonusParts.join(', ')} per rank; ${effectiveSkillIds.length} live skills).`,
-        synergyTags: [scopeKey, ...scope.matchedTags.slice(0, 3), 'cross_loadout', 'synergy_only'],
+        description: `${scope.label} cross-loadout mastery (${bonusParts.join(', ')} per rank; ${effectiveSkillIds.length} live skills). ${laneNote}`,
+        synergyTags: Array.from(
+          new Set([
+            scopeKey,
+            passiveLaneTag,
+            ...(isChoiceNode ? ['choice_split'] : []),
+            ...scope.matchedTags.slice(0, 2),
+            'cross_loadout',
+            'synergy_only',
+          ])
+        ),
+        parentNodeIds,
+        isChoiceNode,
+        choiceGroupId,
+        passiveLaneTag,
+        procEffect:
+          kind === 'keystone'
+            ? {
+                trigger: 'on_kill',
+                summary: 'Omni-Discipline: keeps passive lanes humming while granting +2% resource pulse on combat kills.',
+                resourcePulsePct: 2,
+              }
+            : undefined,
         tree3Scope: scopeKey,
         resolvedSkillIds: effectiveSkillIds,
         modifiersPerRank,
@@ -1765,4 +1942,51 @@ export function sanitizeCharacterTalentsInPlace(
       bp.loadout = key;
     }
   }
+}
+
+/**
+ * Pure aggregation of active talent resource-reserve, on-kill pulse, and builder-bonus perks
+ * for the zero-delay full-auto rotation engine.
+ */
+export function computeTalentCombatResourcePerks(
+  character: CharacterState,
+  registry: ContentRegistry = contentRegistry
+): {
+  reserveReductionPct: number;
+  onKillResourcePulsePct: number;
+  builderDamageBonusPct: number;
+} {
+  const tState = character.talents;
+  if (!tState) {
+    return { reserveReductionPct: 0, onKillResourcePulsePct: 0, builderDamageBonusPct: 0 };
+  }
+  const key = getActiveTalentLoadoutKey(character);
+  const alloc = tState.activeByLoadout?.[key];
+  if (!alloc) {
+    return { reserveReductionPct: 0, onKillResourcePulsePct: 0, builderDamageBonusPct: 0 };
+  }
+  const nodeMap = getTalentNodeMapForClass(character.classId, registry);
+  let reserveReductionPct = 0;
+  let onKillResourcePulsePct = 0;
+  let builderDamageBonusPct = 0;
+  for (const [nodeId, rawRanks] of Object.entries(alloc)) {
+    const ranks = Math.max(0, Math.floor(rawRanks || 0));
+    if (ranks <= 0) continue;
+    const node = nodeMap.get(nodeId);
+    if (!node) continue;
+    const ratio = ranks / Math.max(1, node.maxRanks);
+    if (node.resourceReservePerk) {
+      reserveReductionPct += (node.resourceReservePerk.reserveReductionPct ?? 0) * ratio;
+      onKillResourcePulsePct += (node.resourceReservePerk.onKillResourcePulsePct ?? 0) * ratio;
+      builderDamageBonusPct += (node.resourceReservePerk.builderDamageBonusPct ?? 0) * ratio;
+    }
+    if (node.procEffect?.trigger === 'on_kill' && node.procEffect.resourcePulsePct) {
+      onKillResourcePulsePct += node.procEffect.resourcePulsePct * ratio;
+    }
+  }
+  return {
+    reserveReductionPct: Math.min(20, Math.round(reserveReductionPct * 100) / 100),
+    onKillResourcePulsePct: Math.min(25, Math.round(onKillResourcePulsePct * 100) / 100),
+    builderDamageBonusPct: Math.min(30, Math.round(builderDamageBonusPct * 100) / 100),
+  };
 }

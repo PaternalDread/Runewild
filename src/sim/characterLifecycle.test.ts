@@ -31,6 +31,10 @@ describe('Part A — First-Run Creation, Delete Character & Real MVP Race/Class 
       'ab_mage_ember_burn',
       'ab_mage_frost_ward',
       'ab_mage_ley_mend',
+      'ab_mage_aether_nova',
+      'ab_mage_mana_conduit',
+      'ab_mage_frost_lance',
+      'ab_mage_astral_comet',
     ]);
     expect(active.inventory.some((i) => i.itemId === 'item_apprentice_wand')).toBe(true);
     expect(

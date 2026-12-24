@@ -4,14 +4,20 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   CheckCircle2,
+  CircleDot,
+  GitBranch,
   Lock,
   Play,
   RotateCcw,
+  Shield,
   Sparkles,
+  Star,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { contentRegistry } from '../registry/contentRegistry';
+import { getAbilityRoleTags } from '../sim/partyCombos';
 import {
   TALENT_GRID_ROWS,
   TALENT_POINTS_PER_ROW,
@@ -29,6 +35,7 @@ import type {
   GameIntent,
   TalentLoadoutKey,
   TalentNodeDef,
+  TalentPassiveLaneTag,
   TalentTreeSlot,
 } from '../types/schema';
 
@@ -36,6 +43,38 @@ interface TalentsPanelProps {
   character: CharacterState;
   sendIntent: (intent: GameIntent) => void;
   onClose?: () => void;
+}
+
+const ROW_HEIGHT = 76;
+const ROW_GAP = 14;
+const GRAPH_HEIGHT = TALENT_GRID_ROWS * ROW_HEIGHT + (TALENT_GRID_ROWS - 1) * ROW_GAP;
+const GRAPH_VIEW_WIDTH = 640;
+
+function getNodeCenterSvg(row: number, col: number): { x: number; y: number } {
+  const colWidth = GRAPH_VIEW_WIDTH / 4;
+  return {
+    x: (col - 0.5) * colWidth,
+    y: (row - 1) * (ROW_HEIGHT + ROW_GAP) + ROW_HEIGHT / 2,
+  };
+}
+
+function formatPassiveLaneLabel(tag: TalentPassiveLaneTag): string {
+  switch (tag) {
+    case 'gathering':
+      return 'Gathering (Passive-Eligible)';
+    case 'magic':
+      return 'Magic (Passive-Eligible)';
+    case 'guile_trade':
+      return 'Guile & Trade (Passive-Eligible)';
+    case 'lore_exploration':
+      return 'Lore & Exploration (Passive-Eligible)';
+    case 'science_medicine':
+      return 'Science & Medicine (Passive-Eligible)';
+    case 'combat_training':
+      return 'Combat Training (Passive-Eligible)';
+    case 'active_only':
+      return 'Crafting / Workshop (Active-Only)';
+  }
 }
 
 export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelProps) {
@@ -80,7 +119,10 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
   const savedBlueprint = character.talents?.rebirthBlueprints?.[activeLoadout];
   const savedBlueprintPoints = useMemo(() => {
     if (!savedBlueprint) return 0;
-    return Object.values(savedBlueprint.nodes).reduce((sum, v) => sum + Math.max(0, Math.floor(v || 0)), 0);
+    return Object.values(savedBlueprint.nodes).reduce(
+      (sum, v) => sum + Math.max(0, Math.floor(v || 0)),
+      0
+    );
   }, [savedBlueprint]);
 
   const activeTree = trees.find((t) => t.slot === selectedTreeSlot) ?? trees[0];
@@ -131,6 +173,60 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
     activeTree.slot === 'tree3' ||
     classLv >= (activeTree.unlockClassLevel ?? 20);
 
+  // Build deterministic SVG connector edges for the branching graph
+  const branchEdges = useMemo(() => {
+    if (!activeTree) return [];
+    const byId = new Map<string, TalentNodeDef>();
+    for (const n of activeTree.nodes) byId.set(n.id, n);
+
+    const edges: {
+      key: string;
+      d: string;
+      state: 'locked' | 'open' | 'active' | 'maxed';
+    }[] = [];
+
+    for (const child of activeTree.nodes) {
+      const parents = child.parentNodeIds ?? [];
+      const childRanks = Math.max(0, Math.floor(allocation[child.id] ?? 0));
+      const childMaxed = childRanks >= child.maxRanks;
+      const rowUnlocked = treeSpent >= child.requiredTreePoints;
+      const to = getNodeCenterSvg(child.row, child.col);
+
+      for (const pid of parents) {
+        const parent = byId.get(pid);
+        if (!parent) continue;
+        const parentRanks = Math.max(0, Math.floor(allocation[parent.id] ?? 0));
+        const parentMaxed = parentRanks >= parent.maxRanks;
+        const from = getNodeCenterSvg(parent.row, parent.col);
+        const midY = (from.y + to.y) / 2;
+        const d = `M ${from.x} ${from.y} C ${from.x} ${midY}, ${to.x} ${midY}, ${to.x} ${to.y}`;
+        const state: 'locked' | 'open' | 'active' | 'maxed' =
+          parentMaxed && childMaxed
+            ? 'maxed'
+            : parentRanks > 0 && childRanks > 0
+              ? 'active'
+              : parentRanks > 0 || rowUnlocked
+                ? 'open'
+                : 'locked';
+        edges.push({ key: `${pid}->${child.id}`, d, state });
+      }
+    }
+    return edges;
+  }, [activeTree, allocation, treeSpent]);
+
+  const linkedAbility = useMemo(() => {
+    const abId = selectedNode?.unlocksAbilityId ?? selectedNode?.abilityRefId;
+    if (!abId) return null;
+    const def = contentRegistry.abilities.get(abId);
+    if (!def) return null;
+    return {
+      def,
+      name: contentRegistry.strings.t(def.nameKey),
+      desc: contentRegistry.strings.t(def.descriptionKey),
+      tags: getAbilityRoleTags(def),
+    };
+  }, [selectedNode]);
+
   return (
     <div
       data-testid="talents-panel"
@@ -142,11 +238,11 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
           <div className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-[var(--accent-gold)]" />
             <h3 className="font-display text-base font-bold">
-              Class Talents — 3-Tree Mastery (Lv {classLv} / 500)
+              Class Talents — 3-Tree Branching Mastery (Lv {classLv} / 500)
             </h3>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
-            4 active ability slots remain fixed; talents enhance passives, notables, and cross-loadout mastery. Weapon &amp; armor tags are synergy-only, never hard requirements.
+            8 active ability slots supported; branching nodes unlock &amp; amplify skills from your 20-skill class pool, procs, resource-reserve perks, and eligible passive lanes (crafting/workshop stay active-only). Weapon &amp; armor tags are synergy-only, never hard requirements.
           </p>
         </div>
 
@@ -398,33 +494,159 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
         </div>
       )}
 
-      {/* 10 Rows x 4 Columns Talent Grid + Node Inspector */}
+      {/* Colorblind-safe Silhouette & State Legend */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block h-2.5 w-2.5 rounded-sm border border-[var(--text-secondary)]" />
+            Standard (0/5)
+          </span>
+          <span className="inline-flex items-center gap-1 text-sky-300">
+            <GitBranch className="h-3 w-3" />
+            Split Choice
+          </span>
+          <span className="inline-flex items-center gap-1 text-indigo-300">
+            <span className="inline-block h-2.5 w-2.5 rotate-45 border border-indigo-300" />
+            Notable (0/3)
+          </span>
+          <span className="inline-flex items-center gap-1 text-[var(--accent-gold)] font-semibold">
+            <Star className="h-3 w-3" />
+            KEYSTONE (0/1)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <Lock className="h-3 w-3" /> Locked
+          </span>
+          <span className="inline-flex items-center gap-1 text-sky-300">
+            <CircleDot className="h-3 w-3" /> Available
+          </span>
+          <span className="inline-flex items-center gap-1 text-amber-300">
+            <Zap className="h-3 w-3" /> Allocated
+          </span>
+          <span className="inline-flex items-center gap-1 text-emerald-300">
+            <CheckCircle2 className="h-3 w-3" /> Maxed
+          </span>
+        </div>
+      </div>
+
+      {/* WoW-Style Branching 10-Row x 4-Column Connector Graph + Right Inspector */}
       {activeTree && (
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px] gap-4">
-          <div className="space-y-2" data-testid={`talent-grid-${activeTree.slot}`}>
-            {Array.from({ length: TALENT_GRID_ROWS }, (_, idx) => {
-              const row = idx + 1;
-              const reqPts = (row - 1) * TALENT_POINTS_PER_ROW;
-              const rowUnlocked = treeSpent >= reqPts;
-              const rowNodes = activeTree.nodes.filter((n) => n.row === row);
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-4">
+          <div className="overflow-x-auto pb-1">
+            <div
+              className="flex gap-2.5 min-w-[580px]"
+              data-testid={`talent-grid-${activeTree.slot}`}
+            >
+              {/* Left Row-Gate Requirement Markers Rail */}
+              <div
+                className="flex flex-col w-[62px] shrink-0"
+                style={{ gap: `${ROW_GAP}px` }}
+              >
+                {Array.from({ length: TALENT_GRID_ROWS }, (_, idx) => {
+                  const row = idx + 1;
+                  const reqPts = (row - 1) * TALENT_POINTS_PER_ROW;
+                  const rowUnlocked = treeSpent >= reqPts;
+                  const progressPct =
+                    reqPts === 0 ? 100 : Math.min(100, Math.round((treeSpent / reqPts) * 100));
+                  return (
+                    <div
+                      key={`gate_${row}`}
+                      style={{ height: `${ROW_HEIGHT}px` }}
+                      className={`rounded-xl border px-1.5 py-2 flex flex-col items-center justify-center text-center font-mono-num text-[10px] gap-1 ${
+                        rowUnlocked
+                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-200'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <span className="font-bold flex items-center gap-0.5">
+                        {rowUnlocked ? (
+                          <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400" />
+                        ) : (
+                          <Lock className="h-2.5 w-2.5" />
+                        )}
+                        R{row}
+                      </span>
+                      <span>{reqPts}p</span>
+                      <div className="w-full h-1 rounded-full bg-black/35 overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${
+                            rowUnlocked ? 'bg-emerald-400' : 'bg-amber-400/70'
+                          }`}
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
-              return (
-                <div
-                  key={row}
-                  className="grid grid-cols-[54px_repeat(4,minmax(0,1fr))] gap-2 items-stretch"
+              {/* Branching Graph Canvas (SVG connectors + positioned silhouette nodes) */}
+              <div
+                className="relative flex-1 rounded-2xl border border-[var(--border-hairline)] bg-[#0b101b]/90 p-0"
+                style={{ height: `${GRAPH_HEIGHT}px` }}
+              >
+                <svg
+                  role="img"
+                  aria-label={`${activeTree.name} branching connector graph`}
+                  viewBox={`0 0 ${GRAPH_VIEW_WIDTH} ${GRAPH_HEIGHT}`}
+                  preserveAspectRatio="none"
+                  data-testid={`talent-connectors-${activeTree.slot}`}
+                  className="absolute inset-0 w-full h-full pointer-events-none"
                 >
-                  <div
-                    className={`rounded-lg border px-1.5 py-2 flex flex-col items-center justify-center text-center font-mono-num text-[10px] ${
-                      rowUnlocked
-                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <span className="font-bold">R{row}</span>
-                    <span>{reqPts}p</span>
-                  </div>
+                  {branchEdges.map((edge) => {
+                    const stroke =
+                      edge.state === 'maxed'
+                        ? '#10b981'
+                        : edge.state === 'active'
+                          ? '#f59e0b'
+                          : edge.state === 'open'
+                            ? '#38bdf8'
+                            : '#475569';
+                    const strokeWidth =
+                      edge.state === 'maxed' || edge.state === 'active' ? 3.2 : edge.state === 'open' ? 2 : 1.5;
+                    const opacity =
+                      edge.state === 'maxed' || edge.state === 'active'
+                        ? 0.95
+                        : edge.state === 'open'
+                          ? 0.5
+                          : 0.35;
+                    return (
+                      <g key={edge.key}>
+                        {(edge.state === 'active' || edge.state === 'maxed') && (
+                          <path
+                            d={edge.d}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={7}
+                            strokeOpacity={0.18}
+                            strokeLinecap="round"
+                          />
+                        )}
+                        <path
+                          d={edge.d}
+                          fill="none"
+                          stroke={stroke}
+                          strokeWidth={strokeWidth}
+                          strokeOpacity={opacity}
+                          strokeDasharray={edge.state === 'locked' ? '6 5' : undefined}
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
 
-                  {rowNodes.map((node) => {
+                {/* Node Tiles Layer */}
+                <div
+                  className="relative z-10 grid grid-cols-4 h-full px-2"
+                  style={{
+                    gridTemplateRows: `repeat(${TALENT_GRID_ROWS}, ${ROW_HEIGHT}px)`,
+                    rowGap: `${ROW_GAP}px`,
+                    columnGap: '10px',
+                  }}
+                >
+                  {activeTree.nodes.map((node) => {
                     const ranks = Math.max(0, Math.floor(allocation[node.id] ?? 0));
                     const allocCheck = canAllocateTalentNode({
                       character,
@@ -434,11 +656,32 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
                     });
                     const isPicked = selectedNode?.id === node.id;
                     const maxed = ranks >= node.maxRanks;
+                    const rowUnlocked = treeSpent >= node.requiredTreePoints;
                     const subUnlocked = isTalentNodeSubclassUnlocked(
                       node,
                       character,
                       contentRegistry
                     );
+                    const pct = Math.round((ranks / Math.max(1, node.maxRanks)) * 100);
+
+                    const silhouetteClass =
+                      node.kind === 'keystone'
+                        ? 'rounded-[18px] border-2 shadow-[0_0_16px_rgba(245,158,11,0.18)]'
+                        : node.kind === 'notable'
+                          ? 'rounded-2xl border-2 border-double'
+                          : node.isChoiceNode
+                            ? 'rounded-lg border-2 border-dashed'
+                            : 'rounded-xl border';
+
+                    const stateClass = isPicked
+                      ? 'ring-2 ring-[var(--accent-gold)] border-[var(--accent-gold)] bg-[#1d2233]'
+                      : maxed
+                        ? 'border-emerald-400 bg-emerald-950/85'
+                        : ranks > 0
+                          ? 'border-amber-400 bg-amber-950/75'
+                          : rowUnlocked
+                            ? 'border-sky-400/50 bg-[#141c2c] hover:border-[var(--accent-gold)]'
+                            : 'border-slate-700 bg-[#0e1420]/90 opacity-65';
 
                     return (
                       <button
@@ -467,70 +710,96 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
                             });
                           }
                         }}
-                        className={`rounded-xl border p-2 text-left transition-colors flex flex-col justify-between min-h-[58px] ${
-                          isPicked
-                            ? 'ring-1 ring-[var(--accent-gold)] border-[var(--accent-gold)]'
-                            : maxed
-                              ? 'border-emerald-500/55 bg-emerald-500/15'
-                              : ranks > 0
-                                ? 'border-[var(--accent-gold)]/60 bg-[var(--accent-gold)]/10'
-                                : rowUnlocked
-                                  ? 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--accent-gold)]/50'
-                                  : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] opacity-55'
-                        }`}
+                        className={`p-2 text-left transition-colors flex flex-col justify-between h-full overflow-hidden ${silhouetteClass} ${stateClass}`}
                       >
                         <div className="flex items-start justify-between gap-1">
-                          <span className="text-[11px] font-semibold leading-tight line-clamp-2">
+                          <span className="text-[10.5px] font-semibold leading-tight line-clamp-2 text-[var(--text-primary)]">
                             {node.name}
                           </span>
-                          {node.kind === 'keystone' && (
-                            <span className="text-[9px] font-bold uppercase text-[var(--accent-gold)] shrink-0">
-                              Key
-                            </span>
-                          )}
-                          {node.kind === 'notable' && (
-                            <span className="text-[9px] font-bold uppercase text-sky-300 shrink-0">
-                              Not
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between gap-1 mt-1 font-mono-num text-[10px]">
-                          <span
-                            className={
-                              maxed
-                                ? 'text-emerald-300 font-bold'
-                                : ranks > 0
-                                  ? 'text-[var(--accent-gold)] font-bold'
-                                  : 'text-[var(--text-secondary)]'
-                            }
-                          >
-                            {ranks}/{node.maxRanks}
+                          <span className="shrink-0 mt-0.5">
+                            {maxed ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : ranks > 0 ? (
+                              <Zap className="h-3.5 w-3.5 text-amber-400" />
+                            ) : rowUnlocked ? (
+                              <CircleDot className="h-3.5 w-3.5 text-sky-400" />
+                            ) : (
+                              <Lock className="h-3 w-3 text-slate-400" />
+                            )}
                           </span>
-                          {!subUnlocked && ranks > 0 && (
-                            <span className="text-[9px] text-sky-300">Pre-alloc</span>
-                          )}
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-1 font-mono-num text-[9.5px]">
+                            <span
+                              className={
+                                maxed
+                                  ? 'text-emerald-300 font-bold'
+                                  : ranks > 0
+                                    ? 'text-amber-300 font-bold'
+                                    : 'text-[var(--text-secondary)]'
+                              }
+                            >
+                              {ranks}/{node.maxRanks}
+                            </span>
+                            {node.kind === 'keystone' ? (
+                              <span className="inline-flex items-center gap-0.5 text-[var(--accent-gold)] font-bold uppercase">
+                                <Star className="h-2.5 w-2.5" /> KEY
+                              </span>
+                            ) : node.kind === 'notable' ? (
+                              <span className="text-indigo-300 font-bold uppercase">◆ NOT</span>
+                            ) : node.isChoiceNode ? (
+                              <span className="inline-flex items-center gap-0.5 text-sky-300 font-bold uppercase">
+                                <GitBranch className="h-2.5 w-2.5" /> Split
+                              </span>
+                            ) : !subUnlocked && ranks > 0 ? (
+                              <span className="text-sky-300">Pre</span>
+                            ) : null}
+                          </div>
+                          <div className="h-1 w-full rounded-full bg-black/45 overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                maxed ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
                         </div>
                       </button>
                     );
                   })}
                 </div>
-              );
-            })}
+              </div>
+            </div>
           </div>
 
-          {/* Node Details Inspector */}
+          {/* Right-Hand Node Details Inspector */}
           {selectedNode && (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3 h-fit">
+            <div
+              data-testid="talent-node-inspector"
+              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-3 h-fit xl:sticky xl:top-3"
+            >
               <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-sm font-bold">{selectedNode.name}</span>
-                  <span className="font-mono-num text-xs font-bold text-[var(--accent-gold)]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      {selectedNode.kind === 'keystone' && (
+                        <Star className="h-4 w-4 text-[var(--accent-gold)] shrink-0" />
+                      )}
+                      {selectedNode.isChoiceNode && (
+                        <GitBranch className="h-4 w-4 text-sky-300 shrink-0" />
+                      )}
+                      <span className="font-display text-sm font-bold">{selectedNode.name}</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] capitalize mt-0.5">
+                      Row {selectedNode.row} · Col {selectedNode.col} ·{' '}
+                      {selectedNode.isChoiceNode ? 'split choice' : selectedNode.kind} ·{' '}
+                      {selectedNode.pool} pool (Req {selectedNode.requiredTreePoints}p)
+                    </div>
+                  </div>
+                  <span className="font-mono-num text-xs font-bold text-[var(--accent-gold)] shrink-0">
                     {allocation[selectedNode.id] ?? 0}/{selectedNode.maxRanks}
                   </span>
-                </div>
-                <div className="text-[11px] text-[var(--text-secondary)] capitalize">
-                  Row {selectedNode.row} · Col {selectedNode.col} · {selectedNode.kind} ·{' '}
-                  {selectedNode.pool} pool (Req {selectedNode.requiredTreePoints} pts in tree)
                 </div>
               </div>
 
@@ -538,8 +807,119 @@ export function TalentsPanel({ character, sendIntent, onClose }: TalentsPanelPro
                 {selectedNode.description}
               </p>
 
+              {/* Linked 20-Skill Class Pool Ability */}
+              {linkedAbility && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                    <Sparkles className="h-3 w-3" />
+                    {selectedNode.unlocksAbilityId
+                      ? 'Unlocks / Amplifies Class Skill'
+                      : 'Amplifies Class Skill'}
+                  </div>
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    {linkedAbility.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    {linkedAbility.desc}
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {linkedAbility.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="px-1.5 py-0.5 rounded bg-black/30 border border-amber-400/25 text-[10px] font-semibold text-amber-200"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Conditional Proc Effect */}
+              {selectedNode.procEffect && (
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1">
+                    <Zap className="h-3 w-3" />
+                    Proc · {selectedNode.procEffect.trigger.replace('_', ' ')}
+                  </div>
+                  <p className="text-[11px] text-sky-100/90">
+                    {selectedNode.procEffect.summary}
+                  </p>
+                </div>
+              )}
+
+              {/* Resource-Reserve / On-Kill Pulse Perk */}
+              {selectedNode.resourceReservePerk && (
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                    <Shield className="h-3 w-3" />
+                    Resource-Reserve &amp; Zero-Delay Perk
+                  </div>
+                  <ul className="text-[11px] text-emerald-100/90 space-y-0.5">
+                    {selectedNode.resourceReservePerk.onKillResourcePulsePct !== undefined && (
+                      <li>
+                        +{selectedNode.resourceReservePerk.onKillResourcePulsePct}% on-kill resource pulse (at max rank)
+                      </li>
+                    )}
+                    {selectedNode.resourceReservePerk.reserveReductionPct !== undefined && (
+                      <li>
+                        -{selectedNode.resourceReservePerk.reserveReductionPct}% AI reserve threshold (more spender uptime)
+                      </li>
+                    )}
+                    {selectedNode.resourceReservePerk.builderDamageBonusPct !== undefined && (
+                      <li>
+                        +{selectedNode.resourceReservePerk.builderDamageBonusPct}% builder / primer damage
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
+              {/* Eligible Passive Lane Tag */}
+              {selectedNode.passiveLaneTag && (
+                <div
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                    selectedNode.passiveLaneTag === 'active_only'
+                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  }`}
+                >
+                  {formatPassiveLaneLabel(selectedNode.passiveLaneTag)}
+                </div>
+              )}
+
+              {/* Connected Branch Parents */}
+              {selectedNode.parentNodeIds && selectedNode.parentNodeIds.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Branch Connections
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {selectedNode.parentNodeIds.map((pid) => {
+                      const pNode = nodeMap.get(pid);
+                      if (!pNode) return null;
+                      const pRanks = Math.max(0, Math.floor(allocation[pid] ?? 0));
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          onClick={() => setSelectedNodeId(pid)}
+                          className={`px-2 py-0.5 rounded border text-[10px] ${
+                            pRanks > 0
+                              ? 'border-amber-400/50 bg-amber-500/10 text-amber-200'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {pNode.name} ({pRanks}/{pNode.maxRanks})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-1">
-                {selectedNode.synergyTags.map((tag) => (
+                {Array.from(new Set(selectedNode.synergyTags)).map((tag) => (
                   <span
                     key={tag}
                     className="px-2 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-secondary)]"

@@ -12,6 +12,7 @@ export interface ChunkedAdvanceResult {
   state: SaveState;
   events: SimEvent[];
   chunksRun: number;
+  aborted?: boolean;
 }
 
 export function advanceStateChunkedSync(
@@ -55,6 +56,7 @@ export async function advanceStateChunkedAsync(
     chunkSize?: number;
     onProgress?: (doneTicks: number, totalTicks: number) => void;
     yieldFn?: () => Promise<void>;
+    shouldAbort?: () => boolean;
   }
 ): Promise<ChunkedAdvanceResult> {
   const safeTotal = Math.max(0, Math.floor(totalTicks));
@@ -72,6 +74,9 @@ export async function advanceStateChunkedAsync(
   let chunksRun = 0;
 
   while (done < safeTotal) {
+    if (options?.shouldAbort?.()) {
+      return { state: curState, events: allEvents, chunksRun, aborted: true };
+    }
     const step = Math.min(safeTotal - done, chunkSize);
     const res = advanceState(curState, step, registry, {
       isOffline: options?.isOffline ?? true,
@@ -82,11 +87,13 @@ export async function advanceStateChunkedAsync(
     }
     done += step;
     chunksRun += 1;
-    options?.onProgress?.(done, safeTotal);
+    if (!options?.shouldAbort?.()) {
+      options?.onProgress?.(done, safeTotal);
+    }
     if (done < safeTotal) {
       await yieldTick();
     }
   }
 
-  return { state: curState, events: allEvents, chunksRun };
+  return { state: curState, events: allEvents, chunksRun, aborted: false };
 }

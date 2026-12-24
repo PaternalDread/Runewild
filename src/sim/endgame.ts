@@ -32,7 +32,11 @@ import {
   syncEarnedPassiveUnlocksInPlace,
   syncLegacyPassiveSlotsInPlace,
 } from './passives';
-import { getDefaultResourcesForClass, getDefaultSlottedAbilitiesForClass } from './raceClass';
+import {
+  MAX_SLOTTED_ABILITIES,
+  getDefaultResourcesForClass,
+  getDefaultSlottedAbilitiesForClass,
+} from './raceClass';
 import { recordPrestigeStatInPlace } from './stats';
 import {
   CANONICAL_SKILL_CATEGORIES,
@@ -1600,7 +1604,7 @@ export function applyRebirthAccountBlueprintOnDraft(params: {
     };
     if (Array.isArray(snap.slottedAbilityIds) && snap.slottedAbilityIds.length > 0) {
       const nextBar: (ContentId | null)[] = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < MAX_SLOTTED_ABILITIES; i++) {
         const abId = snap.slottedAbilityIds[i] ?? null;
         nextBar.push(abId && registry.abilities.get(abId) ? abId : null);
       }

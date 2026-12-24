@@ -10,6 +10,7 @@ import {
   PART4A_EXTRA_CORE_BY_CLASS,
   PART4A_EXTRA_SUBCLASS_ABILITY,
 } from '../combat/part4aAbilities';
+import { V141_EXTRA_CORE_BY_CLASS } from '../combat/v141ClassExpansion';
 
 interface SubclassSpec {
   id: ContentId;
@@ -83,7 +84,11 @@ function buildClass(spec: ClassBuilderSpec): ClassDef {
     isStarter: spec.isStarter,
     unlockConditions: spec.unlockConditions,
     goldUnlockCost: undefined,
-    coreAbilityIds: [...spec.coreAbilityIds, ...extraCore],
+    coreAbilityIds: [
+      ...spec.coreAbilityIds,
+      ...extraCore,
+      ...(V141_EXTRA_CORE_BY_CLASS[spec.id] ?? []),
+    ],
     subclasses: subs,
     skillBonuses: spec.skillBonuses.map(([skillId, xpPct, qsBonus]) => ({
       skillId,

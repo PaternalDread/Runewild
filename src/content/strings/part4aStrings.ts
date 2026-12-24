@@ -1,4 +1,5 @@
 import { PART4A_ABILITY_STRINGS } from '../combat/part4aAbilities';
+import { V141_ABILITY_STRINGS } from '../combat/v141ClassExpansion';
 import { PART4A_ENEMY_NAMES } from '../enemies/part4aEnemies';
 import { PART4A_LORE_STRINGS } from '../lore/part4aLore';
 
@@ -6,6 +7,7 @@ export const PART4A_STRINGS: Record<string, string> = {
   ...PART4A_LORE_STRINGS,
   ...PART4A_ENEMY_NAMES,
   ...PART4A_ABILITY_STRINGS,
+  ...V141_ABILITY_STRINGS,
 
   // Class Change Rune & Recipe
   'item.class_change_rune.name': 'Class Change Rune',

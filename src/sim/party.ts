@@ -1,6 +1,7 @@
 import type { ContentRegistry } from '../registry/contentRegistry';
 import { contentRegistry } from '../registry/contentRegistry';
 import { getCharacterMaxInventorySlots } from './inventoryRules';
+import { MAX_SLOTTED_ABILITIES } from './raceClass';
 import type {
   AccountState,
   CharacterState,
@@ -717,7 +718,7 @@ export function applyPartyPresetOnDraft(params: {
       // Restore ability bar (validated against registry)
       if (Array.isArray(snap.slottedAbilityIds) && snap.slottedAbilityIds.length > 0) {
         const nextBar: (ContentId | null)[] = [];
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < MAX_SLOTTED_ABILITIES; i++) {
           const abId = snap.slottedAbilityIds[i] ?? null;
           nextBar.push(abId && registry.abilities.get(abId) ? abId : null);
         }

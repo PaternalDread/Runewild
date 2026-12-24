@@ -5,6 +5,7 @@ import App from '../App';
 import { InteractiveWorldMap } from './InteractiveWorldMap';
 import { MasterLoreCodex } from './MasterLoreCodex';
 import { LoreCodexView, WorldMapView } from './OverflowViews';
+import { TalentsPanel } from './TalentsPanel';
 import { contentRegistry } from '../registry/contentRegistry';
 import { dispatchIntent } from '../sim/engine';
 import { createInitialSaveState } from '../sim/stateFactory';
@@ -123,6 +124,30 @@ describe('Part 4B UI — Interactive World Map, 3-Pane Master Lore Codex & Full 
 
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain('Runewild');
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders WoW-style branching TalentsPanel SVG connectors, silhouettes, and node inspector with 0 console errors/warnings', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const state = createInitialSaveState({ seed: 9014, classId: 'warrior', skipFirstRunModal: true });
+    const activeChar = state.characters[state.activeCharacterId];
+    activeChar.classLevels.warrior = { level: 500, xp: 0 };
+
+    const html = renderToStaticMarkup(
+      createElement(TalentsPanel, {
+        character: activeChar,
+        sendIntent: () => {},
+      })
+    );
+
+    expect(html).toContain('talent-connectors-tree1');
+    expect(html).toContain('talent-node-inspector');
+    expect(html).toContain('KEY');
+    expect(html).toContain('Split');
+    expect(html).toContain('8 active ability slots supported');
     expect(errSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
   });

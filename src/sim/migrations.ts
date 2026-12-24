@@ -15,7 +15,7 @@ import {
 } from './inventoryRules';
 import { isCombatPartyMode, syncPartyMemberStatesInPlace } from './party';
 import { syncEarnedPassiveUnlocksInPlace, syncLegacyPassiveSlotsInPlace } from './passives';
-import { STARTER_CLASS_IDS } from './raceClass';
+import { MAX_SLOTTED_ABILITIES, STARTER_CLASS_IDS } from './raceClass';
 import { createEmptyAccountStats, createEmptyCharacterStats } from './stats';
 import {
   CURRENT_CONTENT_VERSION,
@@ -1205,6 +1205,36 @@ export function runV110MigrationPipelineInPlace(
       ch.skillMutations = cleaned;
     } else {
       delete ch.skillMutations;
+    }
+  }
+  // v1.4.1 Normalize active combat ability bars to 8 slots across characters, presets & Blueprints (idempotent)
+  const padBarTo8 = (rawBar: (string | null)[] | undefined): (string | null)[] => {
+    const out: (string | null)[] = [];
+    for (let i = 0; i < MAX_SLOTTED_ABILITIES; i++) {
+      const abId = Array.isArray(rawBar) ? (rawBar[i] ?? null) : null;
+      out.push(abId && registry.abilities.get(abId) ? abId : null);
+    }
+    return out;
+  };
+  for (const ch of Object.values(state.characters)) {
+    if (!ch) continue;
+    ch.slottedAbilityIds = padBarTo8(ch.slottedAbilityIds);
+  }
+  if (Array.isArray(state.account.partyPresets)) {
+    for (const preset of state.account.partyPresets) {
+      if (!preset.memberSnapshots) continue;
+      for (const snap of Object.values(preset.memberSnapshots)) {
+        if (snap && Array.isArray(snap.slottedAbilityIds)) {
+          snap.slottedAbilityIds = padBarTo8(snap.slottedAbilityIds);
+        }
+      }
+    }
+  }
+  if (state.account.rebirthAccountBlueprint?.characterLoadouts) {
+    for (const snap of Object.values(state.account.rebirthAccountBlueprint.characterLoadouts)) {
+      if (snap && Array.isArray(snap.slottedAbilityIds)) {
+        snap.slottedAbilityIds = padBarTo8(snap.slottedAbilityIds);
+      }
     }
   }
   return state;

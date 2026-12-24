@@ -42,7 +42,7 @@ describe('Runewild v1.1.2 — Universal File Save, Respawn, Leader-Follow, Tool 
     expect(filename).toBe('runewild-save-2026-12-22.json');
     expect(envelope.format).toBe('runewild-save');
     expect(envelope.schemaVersion).toBe(2);
-    expect(envelope.contentVersion).toBe('1.4.0');
+    expect(envelope.contentVersion).toBe('1.4.1');
     expect(envelope.payload.account.pendingActivityFeedEntries).toHaveLength(EXPORT_ACTIVITY_FEED_CAP);
     // Live state must remain untouched
     expect(state.account.pendingActivityFeedEntries).toHaveLength(80);
@@ -59,7 +59,7 @@ describe('Runewild v1.1.2 — Universal File Save, Respawn, Leader-Follow, Tool 
     expect(parsed.ok).toBe(true);
     expect(parsed.sourceFormat).toBe('json-v2');
     expect(parsed.checksumValid).toBe(true);
-    expect(parsed.state?.contentVersion).toBe('1.4.0');
+    expect(parsed.state?.contentVersion).toBe('1.4.1');
   });
 
   it('rejects tampered SHA-256 save envelopes and supports legacy RW1 fallback', () => {

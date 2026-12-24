@@ -8,7 +8,7 @@ export interface HotkeyEntry {
 
 export const DESKTOP_HOTKEYS: readonly HotkeyEntry[] = [
   { keys: 'Space', label: 'Pause / Resume simulation', group: 'Combat & Sim' },
-  { keys: '1 – 4', label: 'Trigger combat ability slots 1–4', group: 'Combat & Sim' },
+  { keys: '1 – 8', label: 'Trigger combat ability slots 1–8', group: 'Combat & Sim' },
   { keys: 'G', label: 'Open Skills view', group: 'Navigation' },
   { keys: 'C', label: 'Open Combat view', group: 'Navigation' },
   { keys: 'I / B', label: 'Open Inventory & Bank', group: 'Navigation' },
